@@ -241,7 +241,9 @@ function Workspace({ client, tab }: { client: ClientInfo; tab: string }) {
 			>
 				{tab === "overview" && <Overview client={client} />}
 				{tab === "execute" && <ExecutePanel clientId={client.clientId} />}
-				{tab === "files" && <FilesPanel clientId={client.clientId} />}
+				{tab === "files" && (
+					<FilesPanel clientId={client.clientId} client={client} />
+				)}
 				{tab === "frp" && <FrpPanel clientId={client.clientId} />}
 				{tab === "tailnet" && (
 					<MachineTailnetPanel clientId={client.clientId} />

@@ -1,13 +1,15 @@
+import type { ClientInfo, FileEntry } from "@vcpdeck/shared";
 import {
-	ChevronLeft,
-	ChevronRight,
-	File,
-	Folder,
 	CheckCircle2,
+	Eye,
+	EyeOff,
+	File,
+	FilePlus,
+	Folder,
 	FolderPlus,
+	Link2,
 	LoaderCircle,
-	Maximize2,
-	Minimize2,
+	ChevronLeft,
 	RefreshCw,
 	Upload,
 	X,
@@ -24,6 +26,9 @@ import { startBrowserDownload } from "@/api/download-file";
 import { uploadDirect, uploadFile } from "@/api/upload-file";
 import { useFileBrowser } from "@/api/hooks/use-file-browser";
 import { ConfirmTargetDialog } from "@/components/confirm-target-dialog";
+import { formatFileError } from "@/components/files/file-error-message";
+import { FilePathBar } from "@/components/files/file-path-bar";
+import { FileViewerDialog } from "@/components/files/file-viewer-dialog";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -34,12 +39,6 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-type FileEntry = {
-	name: string;
-	kind: "file" | "dir";
-	size: number;
-	mtime: string;
-};
 
 type PendingUpload = {
 	file: File;
@@ -56,14 +55,43 @@ type UploadState = {
 	message?: string;
 };
 
-export function FilesPanel({ clientId }: { clientId: string }) {
+function isPreviewMediaName(name: string): boolean {
+	return /\.(png|jpe?g|webp|gif|svg|avif|bmp|ico|pdf|mp3|wav|ogg|mp4|webm)$/i.test(
+		name,
+	);
+}
+
+export function FilesPanel({
+	clientId,
+	client,
+}: {
+	clientId: string;
+	client?: ClientInfo;
+}) {
 	const sdk = useSdk();
 	const browser = useFileBrowser(clientId);
+
 	const [confirmDelete, setConfirmDelete] = useState(false);
-	const [confirmOverwrite, setConfirmOverwrite] = useState(false);
+	const [deleteTarget, setDeleteTarget] = useState<FileEntry | null>(null);
+	const [deleteBusy, setDeleteBusy] = useState(false);
+	const [deleteError, setDeleteError] = useState("");
+
 	const [newDirectoryOpen, setNewDirectoryOpen] = useState(false);
 	const [newDirectory, setNewDirectory] = useState("");
+	const [newFileOpen, setNewFileOpen] = useState(false);
+	const [newFileName, setNewFileName] = useState("");
+	const [createFileError, setCreateFileError] = useState("");
+
+	const [renameTarget, setRenameTarget] = useState<FileEntry | null>(null);
+	const [renameDraft, setRenameDraft] = useState("");
+	const [renameError, setRenameError] = useState("");
+
+	const [moveTarget, setMoveTarget] = useState<FileEntry | null>(null);
 	const [destination, setDestination] = useState("");
+	const [moveError, setMoveError] = useState("");
+	const [confirmOverwrite, setConfirmOverwrite] = useState(false);
+	const [overwriteBusy, setOverwriteBusy] = useState(false);
+
 	const [contextMenu, setContextMenu] = useState<{
 		x: number;
 		y: number;
@@ -74,19 +102,24 @@ export function FilesPanel({ clientId }: { clientId: string }) {
 		y: number;
 	} | null>(null);
 	const menuRef = useRef<HTMLDivElement>(null);
-	const [exportError, setExportError] = useState("");
-	const [exportNotice, setExportNotice] = useState("");
+
+	const [actionError, setActionError] = useState("");
+	const [actionNotice, setActionNotice] = useState("");
+	const [dragActive, setDragActive] = useState(false);
+
 	const [uploadConfirm, setUploadConfirm] = useState<PendingUpload | null>(
 		null,
 	);
 	const [uploadState, setUploadState] = useState<UploadState | null>(null);
 	const uploadInputRef = useRef<HTMLInputElement>(null);
 	const uploadControllerRef = useRef<AbortController | null>(null);
+
 	const [viewEntry, setViewEntry] = useState<{
 		entry: FileEntry;
 		rootDir: string;
 		path: string;
 	} | null>(null);
+
 	useLayoutEffect(() => {
 		if (!contextMenu || !menuRef.current) return;
 		const { width, height } = menuRef.current.getBoundingClientRect();
@@ -98,15 +131,23 @@ export function FilesPanel({ clientId }: { clientId: string }) {
 
 	useEffect(() => () => uploadControllerRef.current?.abort(), []);
 
-	const entry = browser.selectedEntry ?? contextMenu?.entry ?? null;
-	const relativePath =
-		browser.path === "."
-			? (entry?.name ?? "")
-			: `${browser.path}/${entry?.name ?? ""}`;
+	const entry =
+		deleteTarget ??
+		moveTarget ??
+		renameTarget ??
+		browser.selectedEntry ??
+		contextMenu?.entry ??
+		null;
+
+	function entryRelativePath(item: FileEntry | null): string {
+		if (!item) return "";
+		return browser.path === "." ? item.name : `${browser.path}/${item.name}`;
+	}
+
+	const relativePath = entryRelativePath(entry);
 	const fullTarget = browser.selectedRoot
 		? joinDisplayPath(browser.selectedRoot, relativePath)
 		: relativePath;
-	const breadcrumbs = browser.path === "." ? [] : browser.path.split("/");
 
 	function uploadTargetPath(filename: string): string {
 		return browser.path === "." ? filename : `${browser.path}/${filename}`;
@@ -118,20 +159,9 @@ export function FilesPanel({ clientId }: { clientId: string }) {
 			: `${window.location.origin}${url}`;
 	}
 
-	function errorDetails(reason: unknown): { code: string; message: string } {
-		if (typeof reason === "object" && reason !== null) {
-			const value = reason as Record<string, unknown>;
-			return {
-				code: typeof value.errorCode === "string" ? value.errorCode : "",
-				message:
-					typeof value.errorMessage === "string"
-						? value.errorMessage
-						: reason instanceof Error
-							? reason.message
-							: String(reason),
-			};
-		}
-		return { code: "", message: String(reason) };
+	function showNotice(msg: string) {
+		setActionNotice(msg);
+		window.setTimeout(() => setActionNotice(""), 2500);
 	}
 
 	async function runImport(
@@ -185,7 +215,6 @@ export function FilesPanel({ clientId }: { clientId: string }) {
 				);
 				uploadedFileId = session.fileId;
 				if (session.upload.kind === "direct") {
-					// 直传：分片 PUT 到阿里云 OSS，进度节流并串行上报，避免旧请求覆盖新进度
 					let lastReportAt = 0;
 					let reportedLoaded = 0;
 					let reportQueue = Promise.resolve();
@@ -274,7 +303,7 @@ export function FilesPanel({ clientId }: { clientId: string }) {
 				});
 			}
 			if (job.status !== "done") {
-				const details = errorDetails(job);
+				const details = formatFileError(job);
 				if (details.code === "PATH_CONFLICT" && uploadedFileId) {
 					setUploadConfirm({ file, targetPath, fileId: uploadedFileId });
 					return;
@@ -284,7 +313,7 @@ export function FilesPanel({ clientId }: { clientId: string }) {
 					filename: file.name,
 					loaded: 0,
 					total: file.size,
-					message: details.message || details.code || `任务状态：${job.status}`,
+					message: details.message,
 				});
 				return;
 			}
@@ -297,7 +326,7 @@ export function FilesPanel({ clientId }: { clientId: string }) {
 			browser.refresh();
 		} catch (reason) {
 			if (controller.signal.aborted) return;
-			const details = errorDetails(reason);
+			const details = formatFileError(reason);
 			if (details.code === "PATH_CONFLICT" && uploadedFileId) {
 				setUploadConfirm({ file, targetPath, fileId: uploadedFileId });
 				return;
@@ -307,7 +336,7 @@ export function FilesPanel({ clientId }: { clientId: string }) {
 				filename: file.name,
 				loaded: 0,
 				total: file.size,
-				message: details.message || details.code || "上传失败",
+				message: details.message,
 			});
 		}
 	}
@@ -329,39 +358,123 @@ export function FilesPanel({ clientId }: { clientId: string }) {
 			browser.path === "."
 				? newDirectory.trim()
 				: `${browser.path}/${newDirectory.trim()}`;
-		await sdk.files.mkdir(clientId, { rootDir: browser.selectedRoot, path });
-		setNewDirectory("");
-		setNewDirectoryOpen(false);
-		browser.refresh();
+		try {
+			await sdk.files.mkdir(clientId, { rootDir: browser.selectedRoot, path });
+			setNewDirectory("");
+			setNewDirectoryOpen(false);
+			browser.refresh();
+		} catch (reason) {
+			setActionError(formatFileError(reason).message);
+		}
 	}
 
-	async function deleteSelected() {
-		if (!browser.selectedRoot || !entry) return;
-		await sdk.files.delete(clientId, {
-			rootDir: browser.selectedRoot,
-			path: relativePath,
-			recursive: entry.kind === "dir",
-		});
+	async function createNewFile() {
+		if (!browser.selectedRoot || !newFileName.trim()) return;
+		const path =
+			browser.path === "."
+				? newFileName.trim()
+				: `${browser.path}/${newFileName.trim()}`;
+		setCreateFileError("");
+		try {
+			if (typeof sdk.files.createFile === "function") {
+				await sdk.files.createFile(clientId, {
+					rootDir: browser.selectedRoot,
+					path,
+					content: "",
+				});
+			} else {
+				await sdk.files.writeText(clientId, {
+					rootDir: browser.selectedRoot,
+					path,
+					content: "",
+					createOnly: true,
+				});
+			}
+			setNewFileName("");
+			setNewFileOpen(false);
+			browser.refresh();
+		} catch (reason) {
+			setCreateFileError(formatFileError(reason).message);
+		}
 	}
 
-	async function moveSelected(overwrite = false) {
-		if (!browser.selectedRoot || !entry || !destination.trim()) return;
+	function openDeleteFor(item: FileEntry) {
+		setDeleteTarget(item);
+		setDeleteError("");
+		setConfirmDelete(true);
+	}
+
+	async function executeDelete() {
+		const target = deleteTarget ?? entry;
+		if (!browser.selectedRoot || !target) return;
+		setDeleteBusy(true);
+		setDeleteError("");
+		try {
+			await sdk.files.delete(clientId, {
+				rootDir: browser.selectedRoot,
+				path: entryRelativePath(target),
+				recursive: target.kind === "dir",
+			});
+			setConfirmDelete(false);
+			setDeleteTarget(null);
+			browser.refresh();
+		} catch (reason) {
+			setDeleteError(formatFileError(reason).message);
+		} finally {
+			setDeleteBusy(false);
+		}
+	}
+
+	async function submitRename() {
+		if (!browser.selectedRoot || !renameTarget || !renameDraft.trim()) return;
+		const newName = renameDraft.trim();
+		if (newName === renameTarget.name) {
+			setRenameTarget(null);
+			return;
+		}
+		const source = entryRelativePath(renameTarget);
+		const destPath =
+			browser.path === "." ? newName : `${browser.path}/${newName}`;
+		setRenameError("");
 		try {
 			await sdk.files.move(clientId, {
 				rootDir: browser.selectedRoot,
-				source: relativePath,
+				source,
+				destination: destPath,
+				overwrite: false,
+			});
+			setRenameTarget(null);
+			setRenameDraft("");
+			browser.refresh();
+		} catch (reason) {
+			setRenameError(formatFileError(reason).message);
+		}
+	}
+
+	async function submitMove(overwrite = false) {
+		if (!browser.selectedRoot || !moveTarget || !destination.trim()) return;
+		setMoveError("");
+		setOverwriteBusy(overwrite);
+		try {
+			await sdk.files.move(clientId, {
+				rootDir: browser.selectedRoot,
+				source: entryRelativePath(moveTarget),
 				destination: destination.trim(),
 				overwrite,
 			});
+			setConfirmOverwrite(false);
+			setMoveTarget(null);
 			setDestination("");
 			browser.refresh();
 		} catch (reason) {
-			const code =
-				typeof reason === "object" && reason !== null && "errorCode" in reason
-					? String(reason.errorCode)
-					: "";
-			if (code === "PATH_CONFLICT") setConfirmOverwrite(true);
-			else throw reason;
+			const details = formatFileError(reason);
+			if (details.code === "PATH_CONFLICT" && !overwrite) {
+				setConfirmOverwrite(true);
+			} else {
+				setMoveError(details.message);
+			}
+		} finally {
+			setOverwriteBusy(false);
 		}
 	}
 
@@ -377,11 +490,18 @@ export function FilesPanel({ clientId }: { clientId: string }) {
 		[browser.selectedRoot, browser.path],
 	);
 
-	// 排序：目录在前，文件在后，各自按名称排序
-	const sorted = [...browser.entries].sort((a, b) => {
+	// 过滤隐藏文件并排序：目录在前，文件在后，各自按名称排序
+	const visibleEntries = browser.showHidden
+		? browser.entries
+		: browser.entries.filter((item) => !item.name.startsWith("."));
+
+	const sorted = [...visibleEntries].sort((a, b) => {
 		if (a.kind !== b.kind) return a.kind === "dir" ? -1 : 1;
 		return a.name.localeCompare(b.name);
 	});
+
+	const isTopLevelDirDelete =
+		browser.path === "." && (deleteTarget ?? entry)?.kind === "dir";
 
 	return (
 		<div data-testid="file-browser-panel" className="h-full min-h-0">
@@ -389,121 +509,134 @@ export function FilesPanel({ clientId }: { clientId: string }) {
 				data-testid="file-browser-layout"
 				className="grid h-full min-h-[24rem] gap-4 lg:grid-cols-[13rem_1fr]"
 			>
-				{/* 左侧：文件根 */}
+				{/* 左侧：文件根 + 常用快捷入口 */}
 				<Card className="flex min-h-0 flex-col overflow-hidden">
-					<CardHeader>
+					<CardHeader className="pb-2">
 						<CardTitle>文件根</CardTitle>
 					</CardHeader>
-					<CardContent className="min-h-0 flex-1 space-y-2 overflow-y-auto">
-						{browser.loading && browser.roots.length === 0 && (
-							<p aria-busy="true" className="text-sm text-muted-foreground">
-								正在发现文件根…
-							</p>
+					<CardContent className="min-h-0 flex-1 space-y-4 overflow-y-auto">
+						<div className="space-y-1">
+							{browser.loading && browser.roots.length === 0 && (
+								<p aria-busy="true" className="text-sm text-muted-foreground">
+									正在发现文件根…
+								</p>
+							)}
+							{browser.roots.map((root) => (
+								<Button
+									key={root}
+									className="w-full justify-start font-mono"
+									variant={
+										browser.selectedRoot === root && browser.path === "."
+											? "secondary"
+											: "ghost"
+									}
+									onClick={() => browser.selectRoot(root)}
+								>
+									<Folder className="size-4" />
+									{root}
+								</Button>
+							))}
+						</div>
+
+						{browser.shortcuts.length > 0 && (
+							<div className="space-y-1 border-t border-border/60 pt-3">
+								<p className="px-2 pb-1 text-xs font-medium text-muted-foreground">
+									快捷入口
+								</p>
+								{browser.shortcuts.map((sc) => (
+									<Button
+										key={`${sc.rootDir}:${sc.path}`}
+										size="sm"
+										className="w-full justify-start text-xs"
+										variant="ghost"
+										onClick={() => browser.selectRoot(sc.rootDir, sc.path)}
+									>
+										<Folder className="size-3.5 text-muted-foreground" />
+										<span className="truncate">{sc.label}</span>
+									</Button>
+								))}
+							</div>
 						)}
-						{browser.roots.map((root) => (
-							<Button
-								key={root}
-								className="w-full justify-start font-mono"
-								variant={browser.selectedRoot === root ? "secondary" : "ghost"}
-								onClick={() => browser.selectRoot(root)}
-							>
-								<Folder className="size-4" />
-								{root}
-							</Button>
-						))}
 					</CardContent>
 				</Card>
 
 				{/* 右侧：文件列表 */}
-				<Card className="relative flex min-h-0 flex-col overflow-hidden">
+				<Card
+					className="relative flex min-h-0 flex-col overflow-hidden"
+					onDragOver={(event) => {
+						if (!browser.selectedRoot) return;
+						event.preventDefault();
+						setDragActive(true);
+					}}
+					onDragLeave={(event) => {
+						if (
+							event.currentTarget.contains(event.relatedTarget as Node | null)
+						) {
+							return;
+						}
+						setDragActive(false);
+					}}
+					onDrop={(event) => {
+						event.preventDefault();
+						setDragActive(false);
+						if (!browser.selectedRoot) return;
+						const file = event.dataTransfer.files?.[0];
+						if (file) selectUpload(file);
+					}}
+				>
 					<CardHeader className="border-b border-border/60 px-5 py-3">
-						{browser.selectedRoot ? (
-							<nav
-								aria-label="当前目录"
-								className="flex min-w-0 items-center gap-1 overflow-x-auto text-sm"
-							>
-								<button
-									type="button"
-									aria-label={`转到 ${browser.selectedRoot}`}
-									className="shrink-0 rounded-md px-2 py-1 font-mono font-semibold hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-									onClick={() => browser.goTo(".")}
-								>
-									{browser.selectedRoot}
-								</button>
-								{breadcrumbs.map((segment, index) => {
-									const target = breadcrumbs.slice(0, index + 1).join("/");
-									const current = index === breadcrumbs.length - 1;
-									return (
-										<span
-											key={target}
-											className="flex shrink-0 items-center gap-1"
-										>
-											<ChevronRight className="size-3.5 text-muted-foreground" />
-											<button
-												type="button"
-												aria-label={`转到 ${segment}`}
-												aria-current={current ? "page" : undefined}
-												className={`rounded-md px-2 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${current ? "font-semibold text-foreground" : "text-muted-foreground hover:bg-secondary hover:text-foreground"}`}
-												onClick={() => browser.goTo(target)}
-											>
-												{segment}
-											</button>
-										</span>
-									);
-								})}
-							</nav>
-						) : (
-							<CardTitle className="text-base">选择文件根</CardTitle>
-						)}
+						<FilePathBar
+							selectedRoot={browser.selectedRoot}
+							path={browser.path}
+							executionContext={browser.executionContext}
+							client={client}
+							onGoTo={browser.goTo}
+							onNavigateAbsolute={browser.navigateAbsolute}
+						/>
 					</CardHeader>
+
 					<CardContent className="flex min-h-0 flex-1 flex-col pt-3">
-						{(() => {
-							const err = browser.error;
-							const errCode =
-								err && typeof err === "object" && "errorCode" in err
-									? String(err.errorCode)
-									: null;
-							const errMsg =
-								err &&
-								typeof err === "object" &&
-								"errorMessage" in err &&
-								err.errorMessage
-									? String(err.errorMessage)
-									: null;
-							return err !== undefined ? (
-								<div
-									role="alert"
-									className="mb-4 rounded border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-400"
-								>
-									无法读取目录
-									{errCode && (
-										<code className="ml-2 rounded bg-red-500/20 px-1">
-											{errCode}
-										</code>
-									)}
-									{errMsg && <span className="ml-2 opacity-80">{errMsg}</span>}
-								</div>
-							) : null;
-						})()}
-						{exportError && (
+						{browser.error !== undefined && (
 							<div
 								role="alert"
 								className="mb-4 rounded border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-400"
 							>
-								导出下载失败：{exportError}
+								无法读取目录：
+								{(() => {
+									const d = formatFileError(browser.error);
+									return (
+										<>
+											{d.code && (
+												<code className="mx-1 rounded bg-red-500/20 px-1">
+													{d.code}
+												</code>
+											)}
+											<span>{d.message}</span>
+										</>
+									);
+								})()}
 							</div>
 						)}
-						{exportNotice && (
+						{actionError && (
+							<div
+								role="alert"
+								className="mb-4 rounded border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-400"
+							>
+								操作失败：{actionError}
+							</div>
+						)}
+						{actionNotice && (
 							<div
 								role="status"
 								className="mb-4 rounded border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-400"
 							>
-								{exportNotice}
+								{actionNotice}
 							</div>
 						)}
+
 						{browser.selectedRoot && (
 							<>
-								<div className="mb-3 flex items-center gap-1">
+								<div className="mb-3 flex flex-wrap items-center gap-1">
 									<input
 										ref={uploadInputRef}
 										type="file"
@@ -549,17 +682,55 @@ export function FilesPanel({ clientId }: { clientId: string }) {
 										size="sm"
 										variant="ghost"
 										className="w-9 px-0"
+										aria-label="新建文件"
+										title="新建文件"
+										onClick={() => {
+											setCreateFileError("");
+											setNewFileOpen(true);
+										}}
+									>
+										<FilePlus className="size-4" />
+									</Button>
+									<Button
+										size="sm"
+										variant="ghost"
+										className="w-9 px-0"
 										aria-label="新建文件夹"
 										title="新建文件夹"
 										onClick={() => setNewDirectoryOpen(true)}
 									>
 										<FolderPlus className="size-4" />
 									</Button>
+									<Button
+										size="sm"
+										variant="ghost"
+										className="ml-auto gap-1.5 text-xs text-muted-foreground"
+										aria-label={
+											browser.showHidden ? "隐藏点文件" : "显示点文件"
+										}
+										onClick={() => browser.setShowHidden((prev) => !prev)}
+									>
+										{browser.showHidden ? (
+											<Eye className="size-3.5" />
+										) : (
+											<EyeOff className="size-3.5" />
+										)}
+										<span className="hidden sm:inline">
+											{browser.showHidden ? "隐藏文件已显示" : "隐藏文件已折叠"}
+										</span>
+									</Button>
 								</div>
+
 								{uploadState && (
 									<div
 										role={uploadState.phase === "error" ? "alert" : "status"}
-										className={`mb-3 rounded border px-3 py-2 text-sm ${uploadState.phase === "error" ? "border-red-500/40 bg-red-500/10 text-red-400" : uploadState.phase === "done" ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-400" : "border-border bg-secondary/30 text-muted-foreground"}`}
+										className={`mb-3 rounded border px-3 py-2 text-sm ${
+											uploadState.phase === "error"
+												? "border-red-500/40 bg-red-500/10 text-red-400"
+												: uploadState.phase === "done"
+													? "border-emerald-500/40 bg-emerald-500/10 text-emerald-400"
+													: "border-border bg-secondary/30 text-muted-foreground"
+										}`}
 									>
 										<div className="flex items-center justify-between gap-2">
 											<div className="flex min-w-0 items-center gap-2">
@@ -608,11 +779,19 @@ export function FilesPanel({ clientId }: { clientId: string }) {
 											)}
 									</div>
 								)}
+
 								<div
 									data-testid="file-list-region"
 									aria-busy={browser.loading}
-									className={`relative min-h-32 flex-1 divide-y divide-border/60 overflow-y-auto lg:min-h-0 ${browser.loading ? "pointer-events-none" : ""}`}
+									className={`relative min-h-32 flex-1 divide-y divide-border/60 overflow-y-auto lg:min-h-0 ${
+										browser.loading ? "pointer-events-none" : ""
+									}`}
 								>
+									{sorted.length === 0 && !browser.loading && (
+										<p className="py-8 text-center text-sm text-muted-foreground">
+											当前目录为空
+										</p>
+									)}
 									{sorted.map((item) => {
 										const selected =
 											browser.selectedEntry?.name === item.name &&
@@ -654,10 +833,48 @@ export function FilesPanel({ clientId }: { clientId: string }) {
 													) : (
 														<File className="size-4 shrink-0 text-muted-foreground" />
 													)}
-													<span className="truncate">{item.name}</span>
+													<span
+														className={`truncate ${
+															item.brokenSymlink
+																? "text-muted-foreground line-through"
+																: ""
+														}`}
+													>
+														{item.name}
+													</span>
+													{item.isSymlink && (
+														<span
+															title={
+																item.linkTarget
+																	? `符号链接 → ${item.linkTarget}`
+																	: "符号链接"
+															}
+															className="inline-flex shrink-0 items-center gap-1 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
+														>
+															<Link2 className="size-3" />
+															{item.linkTarget
+																? `→ ${item.linkTarget}`
+																: "symlink"}
+															{item.brokenSymlink ? " (失效)" : ""}
+														</span>
+													)}
 												</span>
-												<span className="shrink-0 text-xs text-muted-foreground">
-													{item.kind === "dir" ? "目录" : formatSize(item.size)}
+												<span className="flex shrink-0 items-center gap-4 text-xs text-muted-foreground">
+													{item.mode && (
+														<span className="hidden font-mono md:inline">
+															{item.mode}
+														</span>
+													)}
+													{item.owner && (
+														<span className="hidden font-mono lg:inline">
+															{item.owner}
+														</span>
+													)}
+													<span className="w-16 text-right tabular-nums">
+														{item.kind === "dir"
+															? "目录"
+															: formatSize(item.size)}
+													</span>
 												</span>
 											</div>
 										);
@@ -666,6 +883,13 @@ export function FilesPanel({ clientId }: { clientId: string }) {
 							</>
 						)}
 					</CardContent>
+
+					{dragActive && (
+						<div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-lg border-2 border-dashed border-primary bg-background/85 text-sm font-medium text-primary backdrop-blur-[2px]">
+							释放鼠标立即上传到当前远程目录
+						</div>
+					)}
+
 					{browser.loading && (
 						<div
 							role="status"
@@ -696,7 +920,7 @@ export function FilesPanel({ clientId }: { clientId: string }) {
 						ref={menuRef}
 						role="menu"
 						aria-label={`${contextMenu.entry.name} 操作`}
-						className="absolute z-50 min-w-40 rounded-lg border border-border bg-background p-1.5 text-foreground shadow-2xl ring-1 ring-black/10"
+						className="absolute z-50 min-w-44 rounded-lg border border-border bg-background p-1.5 text-foreground shadow-2xl ring-1 ring-black/10"
 						style={{
 							left: menuPosition?.x ?? contextMenu.x,
 							top: menuPosition?.y ?? contextMenu.y,
@@ -704,55 +928,83 @@ export function FilesPanel({ clientId }: { clientId: string }) {
 					>
 						{contextMenu.entry.kind === "file" && (
 							<MenuItem
-								label="查看 / 编辑"
+								label={
+									isPreviewMediaName(contextMenu.entry.name)
+										? "预览"
+										: "查看 / 编辑"
+								}
 								onClick={() => openViewer(contextMenu.entry)}
 								close={() => setContextMenu(null)}
 							/>
 						)}
 						<MenuItem
-							label="移动"
+							label="重命名"
 							onClick={() => {
-								setDestination(relativePath);
+								setRenameTarget(contextMenu.entry);
+								setRenameDraft(contextMenu.entry.name);
+								setRenameError("");
 							}}
 							close={() => setContextMenu(null)}
 						/>
 						<MenuItem
-							label="导出下载"
-							onClick={async () => {
-								const e = contextMenu.entry;
-								const rp =
-									browser.path === "." ? e.name : `${browser.path}/${e.name}`;
-								setExportError("");
-								try {
-									const exported = await sdk.files.export(clientId, {
-										rootDir: browser.selectedRoot!,
-										path: rp,
-									});
-									startBrowserDownload(
-										sdk.storage.downloadUrl(exported.key),
-										e.name,
-									);
-									setExportNotice("正在开始下载，请查看浏览器下载栏");
-									window.setTimeout(() => setExportNotice(""), 2500);
-								} catch (err) {
-									setExportError(
-										err instanceof Error ? err.message : String(err),
-									);
-								}
+							label="移动到"
+							onClick={() => {
+								setMoveTarget(contextMenu.entry);
+								setDestination(entryRelativePath(contextMenu.entry));
+								setMoveError("");
 							}}
 							close={() => setContextMenu(null)}
 						/>
+						<MenuItem
+							label="复制路径"
+							onClick={() => {
+								if (!browser.selectedRoot) return;
+								const p = joinDisplayPath(
+									browser.selectedRoot,
+									entryRelativePath(contextMenu.entry),
+								);
+								void navigator.clipboard?.writeText(p).then(() => {
+									showNotice(`已复制路径：${p}`);
+								});
+							}}
+							close={() => setContextMenu(null)}
+						/>
+						{contextMenu.entry.kind === "file" && (
+							<MenuItem
+								label="导出下载"
+								onClick={async () => {
+									const e = contextMenu.entry;
+									const rp = entryRelativePath(e);
+									setActionError("");
+									try {
+										const exported = await sdk.files.export(clientId, {
+											rootDir: browser.selectedRoot!,
+											path: rp,
+										});
+										startBrowserDownload(
+											sdk.storage.downloadUrl(exported.key),
+											e.name,
+										);
+										showNotice("正在开始下载，请查看浏览器下载栏");
+									} catch (err) {
+										setActionError(formatFileError(err).message);
+									}
+								}}
+								close={() => setContextMenu(null)}
+							/>
+						)}
 						<div className="my-1 border-t border-border" />
 						<MenuItem
 							label="删除"
 							danger
-							onClick={() => setConfirmDelete(true)}
+							onClick={() => openDeleteFor(contextMenu.entry)}
 							close={() => setContextMenu(null)}
 						/>
 					</div>
 				</div>
 			)}
 
+			{/* 新建文件夹 */}
 			<Dialog
 				open={newDirectoryOpen}
 				onOpenChange={(open) => {
@@ -796,41 +1048,216 @@ export function FilesPanel({ clientId }: { clientId: string }) {
 				</DialogContent>
 			</Dialog>
 
-			{/* 移动目标输入 */}
-			{browser.selectedRoot && entry && destination && (
-				<div className="mt-4 flex gap-2">
-					<Input
-						aria-label="目标路径"
-						value={destination}
-						onChange={(event) => setDestination(event.target.value)}
-					/>
-					<Button onClick={() => void moveSelected(false)}>确认移动</Button>
-				</div>
-			)}
+			{/* 新建文件 */}
+			<Dialog
+				open={newFileOpen}
+				onOpenChange={(open) => {
+					setNewFileOpen(open);
+					if (!open) {
+						setNewFileName("");
+						setCreateFileError("");
+					}
+				}}
+			>
+				<DialogContent>
+					<form
+						onSubmit={(event) => {
+							event.preventDefault();
+							void createNewFile();
+						}}
+					>
+						<DialogTitle>新建文件</DialogTitle>
+						<DialogDescription>在当前目录中创建一个空白文件。</DialogDescription>
+						<div className="mt-5 space-y-2">
+							<Label htmlFor="new-file">文件名称</Label>
+							<Input
+								id="new-file"
+								value={newFileName}
+								onChange={(event) => setNewFileName(event.target.value)}
+								autoFocus
+								autoComplete="off"
+							/>
+						</div>
+						{createFileError && (
+							<p role="alert" className="mt-3 text-sm text-red-400">
+								{createFileError}
+							</p>
+						)}
+						<div className="mt-6 flex justify-end gap-2">
+							<Button
+								type="button"
+								size="sm"
+								variant="ghost"
+								onClick={() => setNewFileOpen(false)}
+							>
+								取消
+							</Button>
+							<Button type="submit" size="sm" disabled={!newFileName.trim()}>
+								创建
+							</Button>
+						</div>
+					</form>
+				</DialogContent>
+			</Dialog>
 
-			{/* 删除确认 */}
+			{/* 重命名 */}
+			<Dialog
+				open={renameTarget !== null}
+				onOpenChange={(open) => {
+					if (!open) {
+						setRenameTarget(null);
+						setRenameDraft("");
+						setRenameError("");
+					}
+				}}
+			>
+				<DialogContent>
+					<form
+						onSubmit={(event) => {
+							event.preventDefault();
+							void submitRename();
+						}}
+					>
+						<DialogTitle>重命名</DialogTitle>
+						<DialogDescription>
+							修改{" "}
+							<strong className="font-mono text-foreground">
+								{renameTarget?.name}
+							</strong>{" "}
+							的名称。
+						</DialogDescription>
+						<div className="mt-5 space-y-2">
+							<Label htmlFor="rename-input">新名称</Label>
+							<Input
+								id="rename-input"
+								value={renameDraft}
+								onChange={(event) => setRenameDraft(event.target.value)}
+								autoFocus
+								autoComplete="off"
+							/>
+						</div>
+						{renameError && (
+							<p role="alert" className="mt-3 text-sm text-red-400">
+								{renameError}
+							</p>
+						)}
+						<div className="mt-6 flex justify-end gap-2">
+							<Button
+								type="button"
+								size="sm"
+								variant="ghost"
+								onClick={() => setRenameTarget(null)}
+							>
+								取消
+							</Button>
+							<Button type="submit" size="sm" disabled={!renameDraft.trim()}>
+								保存重命名
+							</Button>
+						</div>
+					</form>
+				</DialogContent>
+			</Dialog>
+
+			{/* 移动到弹窗 */}
+			<Dialog
+				open={moveTarget !== null && !confirmOverwrite}
+				onOpenChange={(open) => {
+					if (!open) {
+						setMoveTarget(null);
+						setDestination("");
+						setMoveError("");
+					}
+				}}
+			>
+				<DialogContent>
+					<form
+						onSubmit={(event) => {
+							event.preventDefault();
+							void submitMove(false);
+						}}
+					>
+						<DialogTitle>移动到</DialogTitle>
+						<DialogDescription>
+							输入相对于根路径{" "}
+							<code className="font-mono">{browser.selectedRoot}</code>{" "}
+							的目标路径。
+						</DialogDescription>
+						<div className="mt-5 space-y-2">
+							<Label htmlFor="move-destination">目标路径</Label>
+							<Input
+								id="move-destination"
+								value={destination}
+								onChange={(event) => setDestination(event.target.value)}
+								autoFocus
+								autoComplete="off"
+							/>
+						</div>
+						{moveError && (
+							<p role="alert" className="mt-3 text-sm text-red-400">
+								{moveError}
+							</p>
+						)}
+						<div className="mt-6 flex justify-end gap-2">
+							<Button
+								type="button"
+								size="sm"
+								variant="ghost"
+								onClick={() => setMoveTarget(null)}
+							>
+								取消
+							</Button>
+							<Button type="submit" size="sm" disabled={!destination.trim()}>
+								确认移动
+							</Button>
+						</div>
+					</form>
+				</DialogContent>
+			</Dialog>
+
+			{/* 分级轻确认：删除 & 覆盖 */}
 			{browser.selectedRoot && entry && (
 				<>
 					<ConfirmTargetDialog
 						open={confirmDelete}
+						mode="confirm"
 						target={fullTarget}
 						title={`删除${entry.kind === "dir" ? "目录" : "文件"}`}
-						onOpenChange={setConfirmDelete}
-						onConfirm={async () => {
-							await deleteSelected();
-							setConfirmDelete(false);
-							browser.refresh();
+						description={
+							<span>
+								此操作不可撤销
+								{entry.kind === "dir" ? "（将递归删除目录下全部内容）" : ""}
+								{browser.executionContext?.elevated
+									? `，将以 ${browser.executionContext.runAs} 超管权限执行：`
+									: "："}
+							</span>
+						}
+						confirmCheckboxLabel={
+							isTopLevelDirDelete
+								? "我确认以超管权限递归删除该顶层目录及其下全部内容"
+								: undefined
+						}
+						busy={deleteBusy}
+						error={deleteError}
+						onOpenChange={(open) => {
+							setConfirmDelete(open);
+							if (!open) {
+								setDeleteTarget(null);
+								setDeleteError("");
+							}
 						}}
+						onConfirm={executeDelete}
 					/>
 					<ConfirmTargetDialog
 						open={confirmOverwrite}
+						mode="confirm"
+						confirmLabel="确认覆盖"
 						target={joinDisplayPath(browser.selectedRoot, destination)}
 						title="覆盖目标"
+						description={<span>目标已存在，是否覆盖？</span>}
+						busy={overwriteBusy}
+						error={moveError}
 						onOpenChange={setConfirmOverwrite}
-						onConfirm={async () => {
-							await moveSelected(true);
-							setConfirmOverwrite(false);
-						}}
+						onConfirm={() => submitMove(true)}
 					/>
 				</>
 			)}
@@ -883,7 +1310,7 @@ export function FilesPanel({ clientId }: { clientId: string }) {
 				</DialogContent>
 			</Dialog>
 
-			{/* 文件查看 / 编辑弹窗 */}
+			{/* 文件查看 / 编辑 / 预览弹窗 */}
 			{viewEntry && (
 				<FileViewerDialog
 					clientId={clientId}
@@ -892,7 +1319,7 @@ export function FilesPanel({ clientId }: { clientId: string }) {
 					entry={viewEntry.entry}
 					onClose={() => setViewEntry(null)}
 					onChanged={browser.refresh}
-					onDelete={() => setConfirmDelete(true)}
+					onDelete={() => openDeleteFor(viewEntry.entry)}
 				/>
 			)}
 		</div>
@@ -915,7 +1342,9 @@ function MenuItem({
 		<button
 			type="button"
 			role="menuitem"
-			className={`min-h-10 w-full rounded-md px-3 py-2 text-left text-sm transition-colors ${danger ? "text-red-400 hover:bg-red-500/15" : "hover:bg-secondary"}`}
+			className={`min-h-10 w-full rounded-md px-3 py-2 text-left text-sm transition-colors ${
+				danger ? "text-red-400 hover:bg-red-500/15" : "hover:bg-secondary"
+			}`}
 			onClick={() => {
 				onClick();
 				close();
@@ -926,206 +1355,9 @@ function MenuItem({
 	);
 }
 
-// ── 文件查看 / 编辑弹窗 ──
-function FileViewerDialog({
-	clientId,
-	rootDir,
-	path,
-	entry,
-	onClose,
-	onChanged,
-	onDelete,
-}: {
-	clientId: string;
-	rootDir: string;
-	path: string;
-	entry: FileEntry;
-	onClose: () => void;
-	onChanged: () => void;
-	onDelete?: () => void;
-}) {
-	const sdk = useSdk();
-	const [fullscreen, setFullscreen] = useState(false);
-	const [content, setContent] = useState("");
-	const [message, setMessage] = useState("");
-	const [loading, setLoading] = useState(true);
-	const [saving, setSaving] = useState(false);
-	const textareaRef = useRef<HTMLTextAreaElement>(null);
-
-	useEffect(() => {
-		const controller = new AbortController();
-		setMessage("");
-		setLoading(true);
-		sdk.files
-			.readText(clientId, rootDir, path, 262144, controller.signal)
-			.then((result) => setContent(result.content))
-			.catch((reason: unknown) => {
-				if (controller.signal.aborted) return;
-				const code =
-					typeof reason === "object" && reason !== null && "errorCode" in reason
-						? String(reason.errorCode)
-						: "";
-				setMessage(
-					code === "SIZE_EXCEEDED"
-						? "文本超过 256 KiB，请使用导出下载"
-						: "无法读取文件内容，请重试或使用导出下载",
-				);
-			})
-			.finally(() => {
-				if (!controller.signal.aborted) setLoading(false);
-			});
-		return () => controller.abort();
-	}, [clientId, rootDir, path, sdk]);
-
-	useEffect(() => {
-		function onKey(e: KeyboardEvent) {
-			if (e.key === "Escape") onClose();
-			if (e.ctrlKey && e.key === "s") {
-				e.preventDefault();
-				void handleSave();
-			}
-		}
-		document.addEventListener("keydown", onKey);
-		return () => document.removeEventListener("keydown", onKey);
-	}, [content]);
-
-	async function handleSave() {
-		setSaving(true);
-		try {
-			await sdk.files.writeText(clientId, {
-				rootDir,
-				path,
-				content,
-			});
-			onChanged();
-		} finally {
-			setSaving(false);
-		}
-	}
-
-	return (
-		// biome-ignore lint/a11y/useKeyWithClickEvents: 遮罩点击关闭为有意设计
-		// biome-ignore lint/a11y/noStaticElementInteractions: 同上
-		<div
-			className={`fixed inset-0 z-50 flex items-center justify-center bg-black/50 ${
-				fullscreen ? "p-0" : "p-6"
-			}`}
-			onClick={(e) => {
-				if (e.target === e.currentTarget) onClose();
-			}}
-		>
-			<div
-				className={`flex flex-col rounded-lg border border-border bg-card shadow-2xl ${
-					fullscreen
-						? "h-full w-full rounded-none"
-						: "max-h-[90vh] w-full max-w-4xl"
-				}`}
-			>
-				{/* 标题栏 */}
-				<div className="flex items-center justify-between border-b border-border px-4 py-3">
-					<div>
-						<h2 className="font-semibold">{entry.name}</h2>
-						<p className="text-xs text-muted-foreground">
-							{formatSize(entry.size)} · {entry.mtime}
-						</p>
-					</div>
-					<div className="flex items-center gap-1">
-						<Button
-							size="icon"
-							variant="ghost"
-							aria-label={fullscreen ? "退出最大化" : "最大化"}
-							onClick={() => setFullscreen(!fullscreen)}
-						>
-							{fullscreen ? (
-								<Minimize2 className="size-4" />
-							) : (
-								<Maximize2 className="size-4" />
-							)}
-						</Button>
-						<Button
-							size="icon"
-							variant="ghost"
-							aria-label="关闭"
-							onClick={onClose}
-						>
-							<X className="size-4" />
-						</Button>
-					</div>
-				</div>
-
-				{/* 内容区 */}
-				<div className="flex min-h-80 flex-1 overflow-hidden bg-background/50">
-					{loading ? (
-						<div
-							aria-busy="true"
-							className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground"
-						>
-							<LoaderCircle className="size-4 animate-spin" />
-							正在读取文件…
-						</div>
-					) : message ? (
-						<div className="flex flex-1 items-center justify-center p-12">
-							<p role="alert" className="text-sm text-amber-400">
-								{message}
-							</p>
-						</div>
-					) : (
-						<textarea
-							ref={textareaRef}
-							aria-label="文件内容"
-							className="min-h-80 w-full flex-1 resize-none bg-transparent p-4 font-mono text-sm leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-							value={content}
-							onChange={(event) => setContent(event.target.value)}
-							spellCheck={false}
-						/>
-					)}
-				</div>
-
-				{/* 底部操作栏 */}
-				<div className="flex items-center justify-between border-t border-border px-4 py-3">
-					<div className="flex gap-2">
-						{!message && (
-							<Button size="sm" disabled={saving} onClick={handleSave}>
-								{saving ? "保存中…" : "保存 (Ctrl+S)"}
-							</Button>
-						)}
-						<Button
-							size="sm"
-							variant="outline"
-							onClick={async () => {
-								const exported = await sdk.files.export(clientId, {
-									rootDir,
-									path,
-								});
-								startBrowserDownload(
-									sdk.storage.downloadUrl(exported.key),
-									entry.name,
-								);
-							}}
-						>
-							导出下载
-						</Button>
-						<Button
-							size="sm"
-							variant="destructive"
-							onClick={() => {
-								onClose();
-								onDelete?.();
-							}}
-						>
-							删除
-						</Button>
-					</div>
-					<span className="text-xs text-muted-foreground">Esc 关闭</span>
-				</div>
-			</div>
-		</div>
-	);
-}
-
 // ── 工具函数 ──
 function joinDisplayPath(root: string, relative: string): string {
-	if (!relative) return root;
+	if (!relative || relative === ".") return root;
 	const separator = root.includes("\\") ? "\\" : "/";
 	return `${root.replace(/[\\/]$/, "")}${separator}${relative.replaceAll("/", separator)}`;
 }

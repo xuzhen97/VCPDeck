@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import type { ActorContext, JobStatus } from "@vcpdeck/shared";
 import { JobService } from "./job.service.js";
+import { FileEphemeralStoreService } from "./file-ephemeral-store.service.js";
 import type { PrismaService } from "../prisma/prisma.service.js";
 import type { JobScheduler } from "./job.scheduler.js";
 import type { FileService } from "../file/file.service.js";
@@ -432,6 +433,7 @@ describe("JobService.list()", () => {
 					"file.list",
 					"file.stat",
 					"file.readText",
+					"file.readRange",
 					"frp.list",
 				],
 			},
@@ -1065,5 +1067,141 @@ describe("JobService.reconcileOrphanedJobs()（心跳租约对账）", () => {
 
 		expect(prisma.job.findMany).not.toHaveBeenCalled();
 		expect(prisma.job.update).not.toHaveBeenCalled();
+	});
+});
+
+describe("JobService 文件正文脱敏与预览有效期 (ADR-0066)", () => {
+	const actor: ActorContext = {
+		identityId: "id-1",
+		displayName: "测试用户",
+		isAdmin: false,
+		credentialId: null,
+		sessionId: "s-1",
+		source: "web",
+		requestId: "req-1",
+	};
+
+	it("file.writeText 与 file.readText 正文不写入 SQLite，详情查询由内存回填", async () => {
+		const store = new FileEphemeralStoreService();
+		try {
+			const prisma = mockPrisma([]) as any;
+			prisma.client.findUnique.mockResolvedValue({
+				id: "c1",
+				online: true,
+				capabilities: JSON.stringify(["file.read", "file.write"]),
+			});
+			prisma.job.create.mockResolvedValue({});
+			prisma.job.update.mockResolvedValue({
+				id: "job-read",
+				clientId: "c1",
+				createdAt: new Date(),
+				finishedAt: new Date(),
+			});
+			const scheduler = {
+				tryDispatch: vi.fn().mockResolvedValue(null),
+				onFinished: vi.fn().mockResolvedValue(null),
+			} as any;
+			const fileService = { createPending: vi.fn() } as any;
+			const storage = { getBackendConfig: vi.fn().mockResolvedValue({ kind: "local" }) } as any;
+			const service = new JobService(
+				prisma,
+				scheduler,
+				fileService,
+				storage,
+				undefined,
+				undefined,
+				undefined,
+				store,
+			);
+
+			const created = await service.create(
+				{
+					clientId: "c1",
+					type: "file.writeText",
+					payload: { rootDir: "/", path: "etc/secret.env", content: "SECRET=123" },
+				},
+				actor,
+			);
+			const persistedPayload = JSON.parse(
+				prisma.job.create.mock.calls[0][0].data.payload,
+			);
+			expect(persistedPayload.content).toBeUndefined();
+			expect(persistedPayload.contentBytes).toBe(10);
+			expect(store.takeWriteContent(created.result.jobId)).toBe("SECRET=123");
+
+			await service.markDone("job-read", "file.readText", {
+				content: "TOP_SECRET",
+				size: 10,
+				mtimeMs: 1000,
+			});
+			const persistedResult = JSON.parse(
+				prisma.job.update.mock.calls[0][0].data.result,
+			);
+			expect(persistedResult.content).toBeUndefined();
+			expect(persistedResult.size).toBe(10);
+
+			prisma.job.findUnique.mockResolvedValue({
+				id: "job-read",
+				clientId: "c1",
+				type: "file.readText",
+				status: "done",
+				payload: JSON.stringify({ rootDir: "/", path: "etc/secret.env" }),
+				result: JSON.stringify(persistedResult),
+				progress: null,
+				timeout: null,
+				errorCode: null,
+				errorMessage: null,
+				createdAt: new Date(),
+				startedAt: new Date(),
+				finishedAt: new Date(),
+				createdByIdentityId: "id-1",
+				createdByName: "测试用户",
+				createdVia: "web",
+				client: { hostname: "host", name: null },
+			});
+			const detail = await service.findById("job-read");
+			expect(detail?.result).toMatchObject({ content: "TOP_SECRET", size: 10 });
+		} finally {
+			store.onModuleDestroy();
+		}
+	});
+
+	it("file.export purpose=preview 创建 15 分钟过期的 File 记录", async () => {
+		const prisma = mockPrisma([]) as any;
+		prisma.client.findUnique.mockResolvedValue({
+			id: "c1",
+			online: true,
+			capabilities: JSON.stringify(["file.read"]),
+		});
+		const fileService = {
+			createPending: vi.fn().mockResolvedValue({
+				fileId: "f1",
+				key: "k1",
+				uploadUrl: "/api/storage/upload/k1",
+				expiresAt: 1,
+			}),
+		} as any;
+		const storage = { getBackendConfig: vi.fn().mockResolvedValue({ kind: "local" }) } as any;
+		const scheduler = { tryDispatch: vi.fn().mockResolvedValue(null) } as any;
+		const service = new JobService(prisma, scheduler, fileService, storage);
+
+		await service.create(
+			{
+				clientId: "c1",
+				type: "file.export",
+				payload: { rootDir: "/", path: "tmp/a.png", purpose: "preview" },
+			},
+			actor,
+		);
+
+		expect(fileService.createPending).toHaveBeenCalledWith(
+			expect.any(String),
+			"c1",
+			expect.objectContaining({ filename: "a.png" }),
+			expect.objectContaining({
+				purpose: "preview",
+				expiresAt: expect.any(Date),
+			}),
+		);
 	});
 });

@@ -12,6 +12,8 @@ vi.mock("node:os", () => ({
 const mockFsFns = vi.hoisted(() => ({
 	readdir: vi.fn(),
 	stat: vi.fn(),
+	lstat: vi.fn(),
+	readlink: vi.fn(),
 	readFile: vi.fn(),
 	writeFile: vi.fn(),
 	mkdir: vi.fn(),
@@ -19,6 +21,11 @@ const mockFsFns = vi.hoisted(() => ({
 	rename: vi.fn(),
 	realpath: vi.fn(),
 	access: vi.fn(),
+	chmod: vi.fn(),
+	chown: vi.fn(),
+	cp: vi.fn(),
+	open: vi.fn(),
+	unlink: vi.fn(),
 }));
 vi.mock("node:fs/promises", () => ({ ...mockFsFns, default: mockFsFns }));
 
@@ -36,9 +43,12 @@ function stats(
 ) {
 	return {
 		size,
+		mode: 0o100644,
 		isDirectory: () => isDir,
 		isFile: () => !isDir,
+		isSymbolicLink: () => false,
 		mtime,
+		mtimeMs: mtime.getTime(),
 	} as any;
 }
 
@@ -60,17 +70,17 @@ function mockRealpathIdentity() {
 describe("resolveSafePath", () => {
 	beforeEach(() => vi.clearAllMocks());
 
-	it("保留根路径自身", async () => {
+	it("保留根路径自身并维持原始大小写", async () => {
 		mockRealpathIdentity();
 		const result = await resolveSafePath("C:\\", ".");
-		expect(result).toBe("c:/");
+		expect(result).toBe("C:/");
 	});
 
 	it("允许根路径内的子目录", async () => {
 		mockRealpathIdentity();
 		const result = await resolveSafePath("C:\\", "Users");
-		expect(result).toContain("c:");
-		expect(result).toContain("users");
+		expect(result).toContain("C:");
+		expect(result).toContain("Users");
 	});
 
 	it("拒绝逃逸根路径的上溯", async () => {
@@ -80,10 +90,10 @@ describe("resolveSafePath", () => {
 		).rejects.toMatchObject({ code: FileErrorCode.PATH_NOT_ALLOWED });
 	});
 
-	it("realpath 抛出异常时不阻止路径返回", async () => {
+	it("realpath 抛出 ENOENT 时不阻止路径返回", async () => {
 		vi.mocked(fs.realpath).mockRejectedValue(new Error("ENOENT"));
 		const result = await resolveSafePath("D:\\", "work");
-		expect(result).toContain("d:");
+		expect(result).toContain("D:");
 		expect(result).toContain("work");
 	});
 });
@@ -100,7 +110,7 @@ describe("handleFileOp — file.list", () => {
 			dirent("readme.txt", false),
 			dirent("work", true),
 		] as any);
-		vi.mocked(fs.stat)
+		vi.mocked(fs.lstat)
 			.mockResolvedValueOnce(stats(100, false))
 			.mockResolvedValueOnce(stats(0, true));
 
@@ -134,7 +144,7 @@ describe("handleFileOp — file.list", () => {
 			dirent("pagefile.sys", false),
 			dirent("Users", true),
 		] as any);
-		vi.mocked(fs.stat)
+		vi.mocked(fs.lstat)
 			// pagefile.sys → EACCES
 			.mockRejectedValueOnce(
 				Object.assign(new Error("Access is denied"), { code: "EACCES" }),
@@ -170,7 +180,7 @@ describe("handleFileOp — file.list", () => {
 			dirent("pagefile.sys", false),
 			dirent("swapfile.sys", false),
 		] as any);
-		vi.mocked(fs.stat)
+		vi.mocked(fs.lstat)
 			.mockRejectedValueOnce(
 				Object.assign(new Error("Access is denied"), { code: "EACCES" }),
 			)
@@ -223,7 +233,7 @@ describe("handleFileOp — 其他类型", () => {
 
 	it("file.stat 返回正确元数据", async () => {
 		mockRealpathIdentity();
-		vi.mocked(fs.stat).mockResolvedValue(stats(2048, false));
+		vi.mocked(fs.lstat).mockResolvedValue(stats(2048, false));
 
 		const socket = mockSocket();
 		await handleFileOp(

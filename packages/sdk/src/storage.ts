@@ -48,6 +48,9 @@ export function createStorageApi(client: Pick<VcpDeckClient, "request">) {
 		/** 构造受鉴权的稳定下载地址；不提前签发临时 URL。 */
 		downloadUrl: (key: string) =>
 			`/api/storage/download-redirect/${encodeURIComponent(key)}`,
+		/** 构造受鉴权的安全内联预览地址。 */
+		previewUrl: (key: string) =>
+			`/api/storage/preview/${encodeURIComponent(key)}`,
 		createDownloadToken: (
 			input: { key: string; ttlSeconds?: number },
 			signal?: AbortSignal,

@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
+import { Readable } from "node:stream";
 import { StorageController } from "./storage.controller.js";
+import { IS_PUBLIC_KEY } from "../auth/public.decorator.js";
 
 function makeController() {
 	const storageService = {
 		createDownloadToken: vi.fn(),
+		currentKind: vi.fn(() => "local"),
+		openLocalPreview: vi.fn(),
 	};
 	return {
 		controller: new StorageController(storageService as never),
@@ -16,6 +20,7 @@ function makeResponse() {
 		status: vi.fn(),
 		setHeader: vi.fn(),
 		end: vi.fn(),
+		destroy: vi.fn(),
 	};
 }
 
@@ -76,5 +81,46 @@ describe("StorageController", () => {
 			"Location",
 			"/api/storage/download/local-key?expires=123&sig=abc",
 		);
+	});
+
+	it("preview 端点受鉴权保护，Local 输出 inline/nosniff 与 SVG 沙箱策略", async () => {
+		const isPublic = Reflect.getMetadata(
+			IS_PUBLIC_KEY,
+			StorageController.prototype.preview,
+		);
+		expect(isPublic).toBeUndefined();
+
+		const { controller, storageService } = makeController();
+		const stream = Readable.from(["<svg/>"]);
+		const pipe = vi.spyOn(stream, "pipe").mockImplementation((dest: any) => dest);
+		storageService.openLocalPreview.mockResolvedValue({
+			status: 200,
+			stream,
+			size: 6,
+			filename: "diagram.svg",
+			contentLength: 6,
+		});
+		const response = makeResponse();
+
+		await controller.preview(
+			"uuid/diagram.svg",
+			{ headers: {} } as never,
+			response as never,
+		);
+
+		expect(response.status).toHaveBeenCalledWith(200);
+		expect(response.setHeader).toHaveBeenCalledWith(
+			"Content-Type",
+			"image/svg+xml",
+		);
+		expect(response.setHeader).toHaveBeenCalledWith(
+			"X-Content-Type-Options",
+			"nosniff",
+		);
+		expect(response.setHeader).toHaveBeenCalledWith(
+			"Content-Security-Policy",
+			"sandbox; default-src 'none'",
+		);
+		expect(pipe).toHaveBeenCalledWith(response);
 	});
 });

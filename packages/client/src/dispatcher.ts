@@ -69,6 +69,7 @@ export function dispatch(job: JobDispatch, socket: Socket) {
 		case "file.list":
 		case "file.stat":
 		case "file.readText":
+		case "file.readRange":
 		case "file.writeText":
 		case "file.mkdir":
 		case "file.delete":

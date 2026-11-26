@@ -3,11 +3,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { Transform, type Readable } from "node:stream";
 import { STORAGE_PROVIDERS } from "./providers/providers.registry.js";
 import { AlibabaStorageProvider } from "./providers/alibaba-storage.provider.js";
-import type {
-	StorageProvider,
-	FileMeta,
-	FileEntry,
+import {
+	StorageObjectNotFoundError,
+	type StorageProvider,
+	type FileMeta,
+	type FileEntry,
 } from "./providers/storage-provider.interface.js";
+import { LocalStorageProvider } from "./providers/local-storage.provider.js";
 // biome-ignore lint/style/useImportType: NestJS DI needs runtime class reference
 import { PrismaService } from "../prisma/prisma.service.js";
 
@@ -559,6 +561,75 @@ export class StorageService implements OnModuleInit {
 			select: { filename: true },
 		});
 		return file?.filename ?? null;
+	}
+
+	/** 打开本地存储对象的安全内联预览流（支持 HTTP Range 分段）。 */
+	async openLocalPreview(
+		key: string,
+		rangeHeader?: string,
+	): Promise<
+		| { status: 416; size: number }
+		| {
+				status: 200 | 206;
+				stream: Readable;
+				size: number;
+				filename: string;
+				contentLength: number;
+				contentRange?: string;
+		  }
+	> {
+		const p = this.getProvider();
+		if (!(p instanceof LocalStorageProvider)) {
+			throw new StorageObjectNotFoundError();
+		}
+		const meta = await p.statKey(key);
+		const filename = (await this.resolveFilename(key)) ?? meta.filename;
+		if (rangeHeader) {
+			const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+			if (!match || (match[1] === "" && match[2] === "")) {
+				return { status: 416, size: meta.size };
+			}
+			let start: number;
+			let end: number;
+			if (match[1] === "") {
+				const suffix = Number.parseInt(match[2]!, 10);
+				if (!Number.isFinite(suffix) || suffix <= 0) {
+					return { status: 416, size: meta.size };
+				}
+				start = Math.max(0, meta.size - suffix);
+				end = meta.size - 1;
+			} else {
+				start = Number.parseInt(match[1]!, 10);
+				end =
+					match[2] === ""
+						? meta.size - 1
+						: Math.min(meta.size - 1, Number.parseInt(match[2]!, 10));
+			}
+			if (
+				meta.size === 0 ||
+				start < 0 ||
+				start >= meta.size ||
+				end < start
+			) {
+				return { status: 416, size: meta.size };
+			}
+			return {
+				status: 206,
+				stream: p.downloadRange(key, start, end),
+				size: meta.size,
+				filename,
+				contentLength: end - start + 1,
+				contentRange: `bytes ${start}-${end}/${meta.size}`,
+			};
+		}
+		const { stream } = await p.download(key);
+		return {
+			status: 200,
+			stream,
+			size: meta.size,
+			filename,
+			contentLength: meta.size,
+		};
 	}
 
 	/** 删除文件 */

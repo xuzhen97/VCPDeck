@@ -23,7 +23,8 @@ import type {
 import { FileService } from "../file/file.service.js";
 import { StorageService } from "../storage/storage.service.js";
 import { TailnetKeyService } from "../tailnet/tailnet-key.service.js";
-import { randomUUID } from "node:crypto";
+import { FileEphemeralStoreService } from "./file-ephemeral-store.service.js";
+import { createHash, randomUUID } from "node:crypto";
 import type { UploadTarget } from "@vcpdeck/shared";
 
 /** 已脱离 Job 的 Agent 类型:通用 Job 入口一律排除。 */
@@ -60,7 +61,7 @@ function isVersionAtLeast(version: string, minimum: string): boolean {
 	return true;
 }
 
-const FILE_READ_TYPES = ["file.list", "file.stat", "file.readText", "file.export", "file.roots"];
+const FILE_READ_TYPES = ["file.list", "file.stat", "file.readText", "file.readRange", "file.export", "file.roots"];
 const FILE_WRITE_TYPES = [
 	"file.writeText",
 	"file.mkdir",
@@ -125,6 +126,8 @@ export class JobService {
     @Optional() @Inject(JobLogService) private readonly jobLog?: JobLogService,
     // Tailnet 凭据预留/终结（ADR-0062）；测试可不传
     @Optional() @Inject(TailnetKeyService) private readonly tailnetKeys?: TailnetKeyService,
+    // 文件读写正文有界内存暂存（ADR-0066）；测试可不传
+    @Optional() @Inject(FileEphemeralStoreService) private readonly ephemeralStore?: FileEphemeralStoreService,
   ) {}
 
   /** 创建等待浏览器上传的文件导入会话。 */
@@ -398,15 +401,20 @@ export class JobService {
       return this.createTailnetJob(params, actor, client);
     }
     if (params.type === "file.export") {
-      const p = params.payload as { path: string; rootDir: string };
-      const { fileId, key, uploadUrl, expiresAt } =
-        await this.fileService.createPending(jobId, params.clientId, {
-          jobId,
-          clientId: params.clientId,
-          filename:
-            p.path.split(/[/\\]/).pop() || "file",
-          size: 0,
-        });
+      const p = params.payload as { path: string; rootDir: string; purpose?: string };
+      const isPreview = p.purpose === "preview";
+      const fileMeta = {
+        jobId,
+        clientId: params.clientId,
+        filename: p.path.split(/[/\\]/).pop() || "file",
+        size: 0,
+      };
+      const { fileId, key, uploadUrl, expiresAt } = isPreview
+        ? await this.fileService.createPending(jobId, params.clientId, fileMeta, {
+            purpose: "preview",
+            expiresAt: new Date(Date.now() + 15 * 60 * 1000),
+          })
+        : await this.fileService.createPending(jobId, params.clientId, fileMeta);
       const backend = await this.storage.getBackendConfig();
       if (backend.kind === "alibaba") {
         // 直连后端：Client stat 文件后协商直传会话（size 未知，无法预创建分片任务）
@@ -433,6 +441,26 @@ export class JobService {
           },
         };
       }
+    } else if (
+      params.type === "file.writeText" &&
+      this.ephemeralStore &&
+      typeof finalPayload.content === "string"
+    ) {
+      const content = finalPayload.content;
+      this.ephemeralStore.putWriteContent(jobId, content);
+      finalPayload = {
+        rootDir: finalPayload.rootDir,
+        path: finalPayload.path,
+        contentBytes: Buffer.byteLength(content, "utf8"),
+        contentSha256: createHash("sha256").update(content, "utf8").digest("hex"),
+        ...(finalPayload.expectedMtimeMs !== undefined
+          ? { expectedMtimeMs: finalPayload.expectedMtimeMs }
+          : {}),
+        ...(finalPayload.force !== undefined ? { force: finalPayload.force } : {}),
+        ...(finalPayload.createOnly !== undefined
+          ? { createOnly: finalPayload.createOnly }
+          : {}),
+      };
     } else if (params.type === "file.import") {
       const p = params.payload as {
         targetPath: string;
@@ -688,17 +716,29 @@ export class JobService {
       return this.scheduler.onFinished(finalized.job.clientId);
     }
 
+    let persistedResult = result;
+    if (
+      (type === "file.readText" || type === "file.readRange") &&
+      effectiveStatus === "done" &&
+      this.ephemeralStore &&
+      typeof result?.content === "string"
+    ) {
+      this.ephemeralStore.putReadContent(jobId, result.content);
+      const { content: _redacted, ...rest } = result;
+      persistedResult = rest;
+    }
+
     const job = await this.prisma.job.update({
       where: { id: jobId },
       data: {
         status: effectiveStatus,
-        result: JSON.stringify(result),
+        result: JSON.stringify(persistedResult),
         errorCode: (result.errorCode as string) ?? null,
         errorMessage: (result.errorMessage as string) ?? null,
         finishedAt: new Date(),
       },
     });
-    await this.recordSettled(job, result, effectiveStatus);
+    await this.recordSettled(job, persistedResult, effectiveStatus);
     return this.scheduler.onFinished(job.clientId);
   }
 
@@ -961,6 +1001,7 @@ export class JobService {
     }
 
     if (job.status === "pending" || job.status === "waiting_input") {
+      this.ephemeralStore?.deleteWriteContent(jobId);
       await this.prisma.job.update({
         where: { id: jobId },
         data: { status: "cancelled", finishedAt: new Date() },
@@ -1005,6 +1046,7 @@ export class JobService {
           "file.list",
           "file.stat",
           "file.readText",
+          "file.readRange",
           "frp.list",
         ],
       };
@@ -1046,7 +1088,24 @@ export class JobService {
       },
     });
     if (!job) return null;
-    return toJobInfo(job);
+    const info = toJobInfo(job);
+    if (
+      (job.type === "file.readText" || job.type === "file.readRange") &&
+      job.status === "done" &&
+      this.ephemeralStore
+    ) {
+      const content = this.ephemeralStore.getReadContent(job.id);
+      if (content !== undefined) {
+        return {
+          ...info,
+          result: {
+            ...(info.result && typeof info.result === "object" ? info.result : {}),
+            content,
+          },
+        };
+      }
+    }
+    return info;
   }
 
   /** `job:log` 相位上报的归属校验：返回 Job 所属 clientId，不存在返回 null。 */

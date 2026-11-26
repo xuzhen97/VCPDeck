@@ -33,8 +33,9 @@ function loadOrCreateClientId(): string {
 	}
 }
 
-export const CLIENT_ID =
-	process.env.VCPDECK_CLIENT_ID || loadOrCreateClientId();
+export const CLIENT_ID = process.argv.includes("--fs-helper")
+	? "fs-helper"
+	: process.env.VCPDECK_CLIENT_ID || loadOrCreateClientId();
 
 /**
  * 构造机器注册消息。

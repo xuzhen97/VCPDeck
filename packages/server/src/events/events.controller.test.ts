@@ -531,3 +531,37 @@ describe("EventsController 操作者注解", () => {
 		});
 	});
 });
+
+describe("EventsController file.* payload 严格校验", () => {
+	it("拒绝未知字段与空字节路径并返回 400", async () => {
+		const { controller, jobService } = makeController();
+		(jobService as unknown as { create: ReturnType<typeof vi.fn> }).create =
+			vi.fn();
+		const actor = { identityId: "id-1", source: "web" };
+
+		await expect(
+			controller.createJob(
+				{
+					clientId: "c1",
+					type: "file.list",
+					payload: { rootDir: "/", path: "etc\0passwd" },
+				},
+				actor as never,
+			),
+		).rejects.toMatchObject({ status: 400 });
+
+		await expect(
+			controller.createJob(
+				{
+					clientId: "c1",
+					type: "file.delete",
+					payload: { rootDir: "/", path: "tmp/a", unexpected: true },
+				},
+				actor as never,
+			),
+		).rejects.toMatchObject({ status: 400 });
+		expect(
+			(jobService as unknown as { create: ReturnType<typeof vi.fn> }).create,
+		).not.toHaveBeenCalled();
+	});
+});

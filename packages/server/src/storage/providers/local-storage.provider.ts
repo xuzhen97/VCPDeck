@@ -1,7 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, unlink, stat } from "node:fs/promises";
-import { resolve, dirname } from "node:path";
+import { resolve, dirname, sep } from "node:path";
 import { randomUUID, createHmac } from "node:crypto";
 import { pipeline } from "node:stream/promises";
 import type { Readable } from "node:stream";
@@ -83,6 +83,43 @@ export class LocalStorageProvider implements StorageProvider {
 				createdAt: st.birthtime,
 			},
 		};
+	}
+
+	/** 校验并解析本地对象路径，防止 key 越界逃逸 baseDir。 */
+	private resolveSafeKeyPath(key: string): string {
+		const filePath = resolve(this.baseDir, key);
+		const cmpBase =
+			process.platform === "win32" ? this.baseDir.toLowerCase() : this.baseDir;
+		const cmpPath =
+			process.platform === "win32" ? filePath.toLowerCase() : filePath;
+		const prefix = cmpBase.endsWith(sep) ? cmpBase : `${cmpBase}${sep}`;
+		if (cmpPath !== cmpBase && !cmpPath.startsWith(prefix)) {
+			throw new StorageObjectNotFoundError();
+		}
+		return filePath;
+	}
+
+	/** 读取本地存储对象大小与文件名（供 Range 预览使用）。 */
+	async statKey(key: string): Promise<{ size: number; filename: string }> {
+		const filePath = this.resolveSafeKeyPath(key);
+		try {
+			const st = await stat(filePath);
+			return {
+				size: st.size,
+				filename: key.split("/").pop() || key,
+			};
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+				throw new StorageObjectNotFoundError();
+			}
+			throw error;
+		}
+	}
+
+	/** 按字节范围流式读取本地对象。 */
+	downloadRange(key: string, start: number, end: number): Readable {
+		const filePath = this.resolveSafeKeyPath(key);
+		return createReadStream(filePath, { start, end });
 	}
 
 	async delete(key: string): Promise<void> {

@@ -2496,6 +2496,241 @@ var require_machine_register = __commonJS({
   }
 });
 
+// ../shared/dist/files.js
+var require_files = __commonJS({
+  "../shared/dist/files.js"(exports2) {
+    "use strict";
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.FILE_PATH_MAX_LENGTH = exports2.FILE_PREVIEW_MAX_BYTES = exports2.FILE_RANGE_MAX_BYTES = exports2.FILE_TEXT_MAX_BYTES = void 0;
+    exports2.parseFileJobPayload = parseFileJobPayload;
+    exports2.FILE_TEXT_MAX_BYTES = 2 * 1024 * 1024;
+    exports2.FILE_RANGE_MAX_BYTES = 512 * 1024;
+    exports2.FILE_PREVIEW_MAX_BYTES = 50 * 1024 * 1024;
+    exports2.FILE_PATH_MAX_LENGTH = 4096;
+    var textEncoder = new TextEncoder();
+    function isPlainObject(value) {
+      return typeof value === "object" && value !== null && !Array.isArray(value);
+    }
+    function assertAllowedKeys(obj, allowed, type) {
+      const set = new Set(allowed);
+      for (const key of Object.keys(obj)) {
+        if (!set.has(key)) {
+          throw new Error(`${type} payload contains unknown field "${key}"`);
+        }
+      }
+    }
+    function requirePathString(value, field) {
+      if (typeof value !== "string" || value.length === 0 || value.length > exports2.FILE_PATH_MAX_LENGTH || value.includes("\0")) {
+        throw new Error(`${field} must be a valid non-empty path string`);
+      }
+      return value;
+    }
+    function requireBoolean(value, field) {
+      if (typeof value !== "boolean") {
+        throw new Error(`${field} must be a boolean`);
+      }
+      return value;
+    }
+    function validateFileRefObject(value, field) {
+      if (!isPlainObject(value)) {
+        throw new Error(`${field} must be an object`);
+      }
+      if (typeof value.id !== "string" || value.id.length === 0) {
+        throw new Error(`${field}.id must be a non-empty string`);
+      }
+      if (typeof value.key !== "string") {
+        throw new Error(`${field}.key must be a string`);
+      }
+      if (typeof value.url !== "string") {
+        throw new Error(`${field}.url must be a string`);
+      }
+      if (value.method !== "GET" && value.method !== "PUT") {
+        throw new Error(`${field}.method must be GET or PUT`);
+      }
+      if (typeof value.expiresAt !== "number" || !Number.isFinite(value.expiresAt)) {
+        throw new Error(`${field}.expiresAt must be a finite number`);
+      }
+      if (value.direct !== void 0 && typeof value.direct !== "boolean") {
+        throw new Error(`${field}.direct must be a boolean`);
+      }
+      return value;
+    }
+    function parseFileJobPayload(type, raw, stage = "request") {
+      if (!isPlainObject(raw)) {
+        throw new Error(`${type} payload must be an object`);
+      }
+      switch (type) {
+        case "file.roots": {
+          assertAllowedKeys(raw, [], type);
+          return {};
+        }
+        case "file.list":
+        case "file.stat":
+        case "file.mkdir": {
+          assertAllowedKeys(raw, ["rootDir", "path"], type);
+          return {
+            rootDir: requirePathString(raw.rootDir, "rootDir"),
+            path: requirePathString(raw.path, "path")
+          };
+        }
+        case "file.readText": {
+          assertAllowedKeys(raw, ["rootDir", "path", "maxBytes"], type);
+          const normalized = {
+            rootDir: requirePathString(raw.rootDir, "rootDir"),
+            path: requirePathString(raw.path, "path")
+          };
+          if (raw.maxBytes !== void 0) {
+            if (typeof raw.maxBytes !== "number" || !Number.isInteger(raw.maxBytes) || raw.maxBytes < 1 || raw.maxBytes > exports2.FILE_TEXT_MAX_BYTES) {
+              throw new Error(`maxBytes must be an integer between 1 and ${exports2.FILE_TEXT_MAX_BYTES}`);
+            }
+            normalized.maxBytes = raw.maxBytes;
+          }
+          return normalized;
+        }
+        case "file.readRange": {
+          assertAllowedKeys(raw, ["rootDir", "path", "offset", "length", "fromEnd"], type);
+          const normalized = {
+            rootDir: requirePathString(raw.rootDir, "rootDir"),
+            path: requirePathString(raw.path, "path")
+          };
+          if (raw.offset !== void 0) {
+            if (typeof raw.offset !== "number" || !Number.isInteger(raw.offset) || raw.offset < 0) {
+              throw new Error("offset must be a non-negative integer");
+            }
+            normalized.offset = raw.offset;
+          }
+          if (raw.length !== void 0) {
+            if (typeof raw.length !== "number" || !Number.isInteger(raw.length) || raw.length < 1 || raw.length > exports2.FILE_RANGE_MAX_BYTES) {
+              throw new Error(`length must be an integer between 1 and ${exports2.FILE_RANGE_MAX_BYTES}`);
+            }
+            normalized.length = raw.length;
+          }
+          if (raw.fromEnd !== void 0) {
+            normalized.fromEnd = requireBoolean(raw.fromEnd, "fromEnd");
+          }
+          return normalized;
+        }
+        case "file.writeText": {
+          assertAllowedKeys(raw, [
+            "rootDir",
+            "path",
+            "content",
+            "expectedMtimeMs",
+            "force",
+            "createOnly"
+          ], type);
+          if (typeof raw.content !== "string") {
+            throw new Error("content must be a string");
+          }
+          const byteLength = textEncoder.encode(raw.content).byteLength;
+          if (byteLength > exports2.FILE_TEXT_MAX_BYTES) {
+            throw new Error(`content exceeds maximum allowed size (${exports2.FILE_TEXT_MAX_BYTES} bytes)`);
+          }
+          const normalized = {
+            rootDir: requirePathString(raw.rootDir, "rootDir"),
+            path: requirePathString(raw.path, "path"),
+            content: raw.content
+          };
+          if (raw.expectedMtimeMs !== void 0) {
+            if (typeof raw.expectedMtimeMs !== "number" || !Number.isFinite(raw.expectedMtimeMs) || raw.expectedMtimeMs < 0) {
+              throw new Error("expectedMtimeMs must be a non-negative number");
+            }
+            normalized.expectedMtimeMs = raw.expectedMtimeMs;
+          }
+          if (raw.force !== void 0) {
+            normalized.force = requireBoolean(raw.force, "force");
+          }
+          if (raw.createOnly !== void 0) {
+            normalized.createOnly = requireBoolean(raw.createOnly, "createOnly");
+          }
+          return normalized;
+        }
+        case "file.delete": {
+          assertAllowedKeys(raw, ["rootDir", "path", "recursive"], type);
+          const normalized = {
+            rootDir: requirePathString(raw.rootDir, "rootDir"),
+            path: requirePathString(raw.path, "path")
+          };
+          if (raw.recursive !== void 0) {
+            normalized.recursive = requireBoolean(raw.recursive, "recursive");
+          }
+          return normalized;
+        }
+        case "file.move": {
+          assertAllowedKeys(raw, ["rootDir", "source", "destination", "overwrite"], type);
+          const normalized = {
+            rootDir: requirePathString(raw.rootDir, "rootDir"),
+            source: requirePathString(raw.source, "source"),
+            destination: requirePathString(raw.destination, "destination")
+          };
+          if (raw.overwrite !== void 0) {
+            normalized.overwrite = requireBoolean(raw.overwrite, "overwrite");
+          }
+          return normalized;
+        }
+        case "file.export": {
+          const allowed = stage === "dispatch" ? ["rootDir", "path", "purpose", "uploadRef"] : ["rootDir", "path", "purpose"];
+          assertAllowedKeys(raw, allowed, type);
+          const normalized = {
+            rootDir: requirePathString(raw.rootDir, "rootDir"),
+            path: requirePathString(raw.path, "path")
+          };
+          if (raw.purpose !== void 0) {
+            if (raw.purpose !== "download" && raw.purpose !== "preview") {
+              throw new Error("purpose must be download or preview");
+            }
+            normalized.purpose = raw.purpose;
+          }
+          if (stage === "dispatch") {
+            normalized.uploadRef = validateFileRefObject(raw.uploadRef, "uploadRef");
+          }
+          return normalized;
+        }
+        case "file.import": {
+          const allowed = stage === "dispatch" ? [
+            "rootDir",
+            "targetPath",
+            "fileId",
+            "overwrite",
+            "downloadRef",
+            "size",
+            "storageKind"
+          ] : ["rootDir", "targetPath", "fileId", "overwrite"];
+          assertAllowedKeys(raw, allowed, type);
+          const normalized = {
+            rootDir: requirePathString(raw.rootDir, "rootDir"),
+            targetPath: requirePathString(raw.targetPath, "targetPath")
+          };
+          if (stage === "request") {
+            normalized.fileId = requirePathString(raw.fileId, "fileId");
+          } else if (raw.fileId !== void 0) {
+            normalized.fileId = requirePathString(raw.fileId, "fileId");
+          }
+          if (raw.overwrite !== void 0) {
+            normalized.overwrite = requireBoolean(raw.overwrite, "overwrite");
+          }
+          if (stage === "dispatch") {
+            normalized.downloadRef = validateFileRefObject(raw.downloadRef, "downloadRef");
+            if (typeof raw.size !== "number" || !Number.isInteger(raw.size) || raw.size < 0) {
+              throw new Error("size must be a non-negative integer");
+            }
+            normalized.size = raw.size;
+            if (raw.storageKind !== void 0) {
+              if (typeof raw.storageKind !== "string") {
+                throw new Error("storageKind must be a string");
+              }
+              normalized.storageKind = raw.storageKind;
+            }
+          }
+          return normalized;
+        }
+        default:
+          throw new Error(`Unknown file job type: ${type}`);
+      }
+    }
+  }
+});
+
 // ../shared/dist/feature.js
 var require_feature = __commonJS({
   "../shared/dist/feature.js"(exports2) {
@@ -3946,7 +4181,7 @@ var require_dist = __commonJS({
     };
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.ReleaseArtifactErrorCode = exports2.CONTROL_PROTOCOL_VERSION = exports2.isReleaseArchiveAvailable = exports2.platformFromOs = exports2.parseReleaseUploadPartRefresh = exports2.parseReleaseUploadCreateInput = exports2.parseReleaseUploadComplete = exports2.ReleaseUploadErrorCode = exports2.ReleaseStatus = exports2.ReleaseClientState = exports2.parseJobLogLine = exports2.JobLogProtocolError = exports2.JOB_LOG_SERVER_EVENTS = exports2.JOB_LOG_LIMITS = exports2.JOB_LOG_LEVELS = exports2.JOB_LOG_CLIENT_EVENTS = exports2.parseTailnetStatus = exports2.parseTailnetSnapshot = exports2.parseTailnetSecretResponse = exports2.parseTailnetSecretRequest = exports2.parseTailnetKeyInput = exports2.parseTailnetKeyInfo = exports2.parseTailnetJobResult = exports2.parseTailnetJobPayload = exports2.parseTailnetCapability = exports2.isTailnetErrorCode = exports2.assertTailnetSecretUsable = exports2.TAILNET_PROTOCOL_VERSION = exports2.TAILNET_ERROR_CODES = exports2.TAILNET_CAPABILITY = exports2.parseGitSshTargetInput = exports2.parseGitSshCommand = exports2.parseGitSshCapability = exports2.parseGitSshAck = exports2.isGitSshTargetState = exports2.isGitSshFailureCode = exports2.GitSshProtocolError = exports2.GIT_SSH_TARGET_STATES = exports2.GIT_SSH_PROTOCOL_VERSION = exports2.GIT_SSH_MAX_TARGETS = exports2.GIT_SSH_FAILURE_CODES = exports2.parseClientInstallerPlatform = exports2.parseClientInstallerNameUpdate = exports2.parseClientInstallerConfigUpdate = exports2.ClientInstallerErrorCode = exports2.parseClientAnnotationsInput = exports2.parseClientAnnotations = exports2.hasClientAnnotations = exports2.describeTransportError = exports2.VERSION = void 0;
-    exports2.parseFeatureVerificationReport = exports2.parseFeatureUpdateInput = exports2.parseFeatureInvocation = exports2.parseFeatureInputs = exports2.parseFeatureCreateInput = exports2.parseFeatureContract = exports2.getFeatureFreshness = exports2.FeatureProtocolError = exports2.FEATURE_VERIFICATION_SOURCES = exports2.FEATURE_STATUSES = exports2.FEATURE_STALE_AFTER_DAYS = exports2.FEATURE_SCOPES = exports2.FEATURE_ERROR_CODES = exports2.parseFrpRuntimeStateReport = exports2.parseFrpRuntimeStateAck = exports2.parseFrpReconcileResult = exports2.parseFrpReconcilePayload = exports2.parseFrpCapabilityStatus = exports2.FRP_RECONCILE_PROTOCOL_VERSION = exports2.StorageShareErrorCode = exports2.FrpJobType = exports2.FrpProtocolError = exports2.FRP_ERROR_CODES = exports2.FRP_MAPPING_STATUSES = exports2.StorageProviderKind = exports2.AuthErrorCode = exports2.FileErrorCode = exports2.parsePrivilegedCapabilityStatus = exports2.parseMachineRegister = exports2.parseMachineInstallation = exports2.parseRemoteDevCapabilityStatus = exports2.parseAcpCapabilityStatus = exports2.getClientInstallationCompliance = exports2.PrivilegedCapabilityMode = exports2.MachineInstallationMode = exports2.ClientInstallationComplianceReason = exports2.JobStatus = exports2.JobType = exports2.Events = exports2.parseReleaseDeltaManifest = exports2.parseReleaseFileEntry = exports2.canonicalReleaseManifestJson = exports2.isSafeReleaseFilePath = void 0;
+    exports2.parseFeatureVerificationReport = exports2.parseFeatureUpdateInput = exports2.parseFeatureInvocation = exports2.parseFeatureInputs = exports2.parseFeatureCreateInput = exports2.parseFeatureContract = exports2.getFeatureFreshness = exports2.FeatureProtocolError = exports2.FEATURE_VERIFICATION_SOURCES = exports2.FEATURE_STATUSES = exports2.FEATURE_STALE_AFTER_DAYS = exports2.FEATURE_SCOPES = exports2.FEATURE_ERROR_CODES = exports2.parseFrpRuntimeStateReport = exports2.parseFrpRuntimeStateAck = exports2.parseFrpReconcileResult = exports2.parseFrpReconcilePayload = exports2.parseFrpCapabilityStatus = exports2.FRP_RECONCILE_PROTOCOL_VERSION = exports2.StorageShareErrorCode = exports2.FrpJobType = exports2.FrpProtocolError = exports2.FRP_ERROR_CODES = exports2.FRP_MAPPING_STATUSES = exports2.StorageProviderKind = exports2.AuthErrorCode = exports2.FileErrorCode = exports2.parseFileJobPayload = exports2.FILE_TEXT_MAX_BYTES = exports2.FILE_RANGE_MAX_BYTES = exports2.FILE_PREVIEW_MAX_BYTES = exports2.FILE_PATH_MAX_LENGTH = exports2.parsePrivilegedCapabilityStatus = exports2.parseMachineRegister = exports2.parseMachineInstallation = exports2.parseRemoteDevCapabilityStatus = exports2.parseAcpCapabilityStatus = exports2.getClientInstallationCompliance = exports2.PrivilegedCapabilityMode = exports2.MachineInstallationMode = exports2.ClientInstallationComplianceReason = exports2.JobStatus = exports2.JobType = exports2.Events = exports2.parseReleaseDeltaManifest = exports2.parseReleaseFileEntry = exports2.canonicalReleaseManifestJson = exports2.isSafeReleaseFilePath = void 0;
     exports2.parseFrpOperationTimeout = parseFrpOperationTimeout;
     exports2.parseFrpMappingCreateRequest = parseFrpMappingCreateRequest;
     var version_js_1 = require_version();
@@ -4176,6 +4411,7 @@ var require_dist = __commonJS({
       JobType2["FILE_LIST"] = "file.list";
       JobType2["FILE_STAT"] = "file.stat";
       JobType2["FILE_READ_TEXT"] = "file.readText";
+      JobType2["FILE_READ_RANGE"] = "file.readRange";
       JobType2["FILE_WRITE_TEXT"] = "file.writeText";
       JobType2["FILE_MKDIR"] = "file.mkdir";
       JobType2["FILE_DELETE"] = "file.delete";
@@ -4228,13 +4464,37 @@ var require_dist = __commonJS({
     Object.defineProperty(exports2, "parsePrivilegedCapabilityStatus", { enumerable: true, get: function() {
       return machine_register_js_1.parsePrivilegedCapabilityStatus;
     } });
+    var files_js_1 = require_files();
+    Object.defineProperty(exports2, "FILE_PATH_MAX_LENGTH", { enumerable: true, get: function() {
+      return files_js_1.FILE_PATH_MAX_LENGTH;
+    } });
+    Object.defineProperty(exports2, "FILE_PREVIEW_MAX_BYTES", { enumerable: true, get: function() {
+      return files_js_1.FILE_PREVIEW_MAX_BYTES;
+    } });
+    Object.defineProperty(exports2, "FILE_RANGE_MAX_BYTES", { enumerable: true, get: function() {
+      return files_js_1.FILE_RANGE_MAX_BYTES;
+    } });
+    Object.defineProperty(exports2, "FILE_TEXT_MAX_BYTES", { enumerable: true, get: function() {
+      return files_js_1.FILE_TEXT_MAX_BYTES;
+    } });
+    Object.defineProperty(exports2, "parseFileJobPayload", { enumerable: true, get: function() {
+      return files_js_1.parseFileJobPayload;
+    } });
     exports2.FileErrorCode = {
       PATH_NOT_FOUND: "PATH_NOT_FOUND",
       PATH_NOT_ALLOWED: "PATH_NOT_ALLOWED",
       PATH_CONFLICT: "PATH_CONFLICT",
       IO_ERROR: "IO_ERROR",
       SIZE_EXCEEDED: "SIZE_EXCEEDED",
-      SHA256_MISMATCH: "SHA256_MISMATCH"
+      SHA256_MISMATCH: "SHA256_MISMATCH",
+      PROTECTED_PATH: "PROTECTED_PATH",
+      PERMISSION_DENIED: "PERMISSION_DENIED",
+      FILE_BUSY: "FILE_BUSY",
+      FILE_MODIFIED: "FILE_MODIFIED",
+      BINARY_FILE: "BINARY_FILE",
+      UNSUPPORTED_FILE_TYPE: "UNSUPPORTED_FILE_TYPE",
+      ELEVATION_UNAVAILABLE: "ELEVATION_UNAVAILABLE",
+      EPHEMERAL_CONTENT_LOST: "EPHEMERAL_CONTENT_LOST"
     };
     exports2.AuthErrorCode = {
       AUTH_REQUIRED: "AUTH_REQUIRED",
@@ -4542,10 +4802,15 @@ function createFeaturesApi(client) {
 }
 
 // ../sdk/dist/files.js
+var import_shared = __toESM(require_dist(), 1);
+var FAST_FILE_POLL_DELAYS = [80, 150, 300, 600, 1e3, 2e3];
 function createFilesApi(client, jobs) {
-  async function run(input, signal) {
+  async function run(input, signal, fast = true) {
     const created = await jobs.create(input, signal);
-    const job = await jobs.wait(created.jobId, { signal });
+    const job = await jobs.wait(created.jobId, {
+      signal,
+      ...fast ? { delays: FAST_FILE_POLL_DELAYS } : {}
+    });
     if (job.status !== "done")
       throw job;
     return job.result;
@@ -4562,24 +4827,43 @@ function createFilesApi(client, jobs) {
     /** 直传分片进度上报（节流由调用方控制） */
     updateUploadProgress: (jobId, loaded, signal) => client.request("POST", `/api/files/upload-sessions/${encodeURIComponent(jobId)}/progress`, { loaded }, signal),
     roots: async (clientId, signal) => (await run({ clientId, type: "file.roots", payload: {} }, signal)).roots,
+    /** 获取根目录列表、常用快捷入口与 Client 真实执行身份摘要。 */
+    rootsInfo: (clientId, signal) => run({ clientId, type: "file.roots", payload: {} }, signal),
     list: (clientId, rootDir, path2, signal) => run({ clientId, type: "file.list", payload: { rootDir, path: path2 } }, signal),
     stat: (clientId, rootDir, path2, signal) => run({ clientId, type: "file.stat", payload: { rootDir, path: path2 } }, signal),
-    readText: (clientId, rootDir, path2, maxBytes = 262144, signal) => run({
+    readText: (clientId, rootDir, path2, maxBytes = import_shared.FILE_TEXT_MAX_BYTES, signal) => run({
       clientId,
       type: "file.readText",
       payload: { rootDir, path: path2, maxBytes }
     }, signal),
+    /** 分段/尾查只读接口，用于大日志文件秒开与翻页。 */
+    readRange: (clientId, payload, signal) => run({
+      clientId,
+      type: "file.readRange",
+      payload: { ...payload }
+    }, signal),
     writeText: (clientId, payload, signal) => run({ clientId, type: "file.writeText", payload }, signal),
+    /** 创建新文件（若目标已存在则返回 PATH_CONFLICT）。 */
+    createFile: (clientId, payload, signal) => run({
+      clientId,
+      type: "file.writeText",
+      payload: {
+        rootDir: payload.rootDir,
+        path: payload.path,
+        content: payload.content ?? "",
+        createOnly: true
+      }
+    }, signal),
     mkdir: (clientId, payload, signal) => run({ clientId, type: "file.mkdir", payload }, signal),
     delete: (clientId, payload, signal) => run({ clientId, type: "file.delete", payload }, signal),
     move: (clientId, payload, signal) => run({ clientId, type: "file.move", payload }, signal),
-    export: (clientId, payload, signal) => run({ clientId, type: "file.export", payload }, signal),
-    import: (clientId, payload, signal) => run({ clientId, type: "file.import", payload }, signal)
+    export: (clientId, payload, signal) => run({ clientId, type: "file.export", payload }, signal, false),
+    import: (clientId, payload, signal) => run({ clientId, type: "file.import", payload }, signal, false)
   };
 }
 
 // ../sdk/dist/frp.js
-var import_shared = __toESM(require_dist(), 1);
+var import_shared2 = __toESM(require_dist(), 1);
 var FrpOperationError = class extends Error {
   code;
   constructor(code, message) {
@@ -4610,7 +4894,7 @@ function createFrpApi(client, jobs) {
       if (!mapping.operationJobId)
         throw new Error("Server \u672A\u8FD4\u56DE FRP operationJobId");
       const job = await jobs.wait(mapping.operationJobId, options);
-      if (job.status !== import_shared.JobStatus.DONE) {
+      if (job.status !== import_shared2.JobStatus.DONE) {
         throw new FrpOperationError(job.errorCode ?? "FRP_OPERATION_FAILED", job.errorMessage ?? "FRP \u6620\u5C04\u521B\u5EFA\u5931\u8D25");
       }
       return client.request("GET", `/api/frp/mappings/${encodeURIComponent(mapping.id)}`, void 0, options.signal);
@@ -4636,7 +4920,7 @@ function createFrpApi(client, jobs) {
       if (!mapping.operationJobId)
         throw new Error("Server \u672A\u8FD4\u56DE FRP operationJobId");
       const job = await jobs.wait(mapping.operationJobId, options);
-      if (job.status !== import_shared.JobStatus.DONE) {
+      if (job.status !== import_shared2.JobStatus.DONE) {
         throw new FrpOperationError(job.errorCode ?? "FRP_OPERATION_FAILED", job.errorMessage ?? "FRP \u6620\u5C04\u5220\u9664\u5931\u8D25");
       }
       return { id, deleted: true };
@@ -4796,6 +5080,8 @@ function createStorageApi(client) {
     createUploadToken: (input, signal) => client.request("POST", "/api/storage/upload-token", input, signal),
     /** 构造受鉴权的稳定下载地址；不提前签发临时 URL。 */
     downloadUrl: (key) => `/api/storage/download-redirect/${encodeURIComponent(key)}`,
+    /** 构造受鉴权的安全内联预览地址。 */
+    previewUrl: (key) => `/api/storage/preview/${encodeURIComponent(key)}`,
     createDownloadToken: (input, signal) => client.request("POST", "/api/storage/download-token", input, signal),
     delete: (key, signal) => client.request("DELETE", `/api/storage/raw/${encodeURIComponent(key)}`, void 0, signal),
     setBackend: (input, signal) => client.request("PUT", "/api/storage/config", input, signal)
@@ -4867,7 +5153,7 @@ function createTasksApi(client, nextId = randomUUID) {
 }
 
 // ../sdk/dist/tailnet.js
-var import_shared2 = __toESM(require_dist(), 1);
+var import_shared3 = __toESM(require_dist(), 1);
 function isRecord(value) {
   return typeof value === "object" && value !== null;
 }
@@ -4882,7 +5168,7 @@ function parseKeysPage(raw) {
     throw new Error("Tailnet \u5206\u9875\u54CD\u5E94\u4E0D\u5408\u6CD5");
   }
   return {
-    data: raw.data.map((item) => (0, import_shared2.parseTailnetKeyInfo)(item)),
+    data: raw.data.map((item) => (0, import_shared3.parseTailnetKeyInfo)(item)),
     total: requireCount(raw.total, "total"),
     page: requireCount(raw.page, "page"),
     pageSize: requireCount(raw.pageSize, "pageSize"),
@@ -4893,8 +5179,8 @@ function createTailnetApi(client) {
   return {
     /** 导入一枚凭据并保存密文；返回不含正文的投影。 */
     importKey: async (input, signal) => {
-      const parsed = (0, import_shared2.parseTailnetKeyInput)(input);
-      return (0, import_shared2.parseTailnetKeyInfo)(await client.request("POST", "/api/tailnet/keys", {
+      const parsed = (0, import_shared3.parseTailnetKeyInput)(input);
+      return (0, import_shared3.parseTailnetKeyInfo)(await client.request("POST", "/api/tailnet/keys", {
         name: parsed.name,
         authKey: parsed.authKey,
         declaredReuse: parsed.declaredReuse,
@@ -4920,7 +5206,7 @@ function createTailnetApi(client) {
       return { deleted: true };
     },
     /** 机器 Tailnet 观测与能力状态；离线机器返回历史快照。 */
-    status: async (clientId, signal) => (0, import_shared2.parseTailnetStatus)(await client.request("GET", `/api/tailnet/clients/${encodeURIComponent(clientId)}`, void 0, signal)),
+    status: async (clientId, signal) => (0, import_shared3.parseTailnetStatus)(await client.request("GET", `/api/tailnet/clients/${encodeURIComponent(clientId)}`, void 0, signal)),
     /** 发起管理 Job；正文由 SDK 显式构造，绝不透传调用方多余字段。 */
     manage: async (clientId, payload, signal) => {
       let body;

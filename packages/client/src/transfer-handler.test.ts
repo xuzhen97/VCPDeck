@@ -12,9 +12,21 @@ vi.mock("node:os", () => ({
 
 const mockFsPromises = vi.hoisted(() => ({
 	stat: vi.fn(),
+	lstat: vi.fn(),
+	readlink: vi.fn(),
 	realpath: vi.fn(async (p: string) => p),
 	unlink: vi.fn(),
 	rename: vi.fn(),
+	open: vi.fn(),
+	chmod: vi.fn(),
+	chown: vi.fn(),
+	cp: vi.fn(),
+	readdir: vi.fn(),
+	readFile: vi.fn(),
+	writeFile: vi.fn(),
+	mkdir: vi.fn(),
+	rm: vi.fn(),
+	access: vi.fn(),
 }));
 vi.mock("node:fs/promises", () => ({
 	...mockFsPromises,
@@ -556,6 +568,36 @@ describe("handleTransfer file.export", () => {
 		expect(error.message).toContain("Part size mismatch");
 		expect(error.message).toContain("RequestId=req-400");
 	});
+
+	it("file.export 拒绝非普通文件并返回 UNSUPPORTED_FILE_TYPE", async () => {
+		mockFsPromises.stat.mockResolvedValue({
+			size: 0,
+			isFile: () => false,
+		});
+		const socket = mockSocket();
+
+		await handleTransfer(exportJob(), socket);
+
+		expect(errorCalls(socket)[0]?.[1].error.code).toBe(
+			"UNSUPPORTED_FILE_TYPE",
+		);
+	});
+
+	it("file.export purpose=preview 超过 50 MiB 上限返回 SIZE_EXCEEDED", async () => {
+		mockFsPromises.stat.mockResolvedValue({
+			size: 51 * 1024 * 1024,
+			isFile: () => true,
+		});
+		const socket = mockSocket();
+		const job = exportJob();
+
+		await handleTransfer(
+			{ ...job, payload: { ...job.payload, purpose: "preview" } },
+			socket,
+		);
+
+		expect(errorCalls(socket)[0]?.[1].error.code).toBe("SIZE_EXCEEDED");
+	});
 });
 
 describe("handleTransfer file.import", () => {
@@ -589,10 +631,10 @@ describe("handleTransfer file.import", () => {
 
 		await handleTransfer(importJob(true), socket);
 
-		expect(mockFsPromises.unlink).toHaveBeenCalledWith("c:/root/a.txt");
+		expect(mockFsPromises.unlink).toHaveBeenCalledWith("C:/root/a.txt");
 		expect(mockFsPromises.rename).toHaveBeenCalledWith(
 			expect.stringContaining("a.txt.vcpdeck-tmp-"),
-			"c:/root/a.txt",
+			"C:/root/a.txt",
 		);
 		expect(doneCalls(socket)[0]?.[1].result).toMatchObject({
 			key: "k",

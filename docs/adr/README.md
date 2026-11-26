@@ -1,6 +1,6 @@
 # 架构决策记录（ADR）
 
-> 维护责任：架构维护者｜最后核验：2026-11-14
+> 维护责任：架构维护者｜最后核验：2026-11-26
 
 ADR 记录会长期影响系统结构、数据、协议、安全或运维的决策。ADR 一经 Accepted 不修改结论；后续变化用新 ADR supersede。
 
@@ -127,3 +127,4 @@ ADR 记录会长期影响系统结构、数据、协议、安全或运维的决�
 | [0062](./0062-tailnet-job-network-under-existing-architecture.md) | Accepted（已实现，真机安装/入网待验收） | 沿用现有架构管理官方 Tailnet：手动导入 Auth key、Windows/Linux 检测并按需安装、密钥受控交付与独立网络摘要；指定 Job 显式访问私网，不替换既有通信链路、不增加全局选路 |
 | [0062](./0063-content-addressed-release-artifacts.md) | Proposed | 发布构件采用内容寻址增量与逐文件完整性清单：full zip 保持旧格式，同一管线额外产出 ≤3 个 delta 包与清单签名；Launcher 用本地历史版本目录硬链接复用未变文件、逐文件校验后组装，失败降级 full；旧 Launcher 忽略新字段继续走 full，过旧版本明确拒绝；不修改 ADR-0012／0019 的结论，仅扩展其构件与完整性契约；上传侧增量留阶段二 |
 | [0064](./0064-tailnet-explicit-uncertain-credential-reuse.md) | Accepted | Tailnet `uncertain` 凭据在操作者逐次显式确认后允许重试：仅限 `declaredReuse=reusable`；确认字段 `allowUncertainReuse` 进入 Shared 解析器并拒绝非布尔值；状态机只扩一条 `uncertain → reserved` 条件边，不新增自动回 `available` 的路径；审计落在 Job 载荷与凭据的 `reservedJobId`/`issuedAt` |
+| [0066](./0066-privileged-remote-files-and-preview.md) | Accepted | 跨平台默认超管远程文件管理：Linux 非 root 节点经同入口 `sudo -n --fs-helper` stdio 帧协议提权（Windows/iStoreOS 进程内直调）；Client 端关键路径硬保护红线 + 平台分级轻确认；读写正文内存暂存不落 SQLite；编辑保留属主权限与并发写保护；新增大日志 Range 尾查与受鉴权富媒体安全预览 |

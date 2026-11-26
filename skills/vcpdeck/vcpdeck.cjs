@@ -2504,6 +2504,241 @@ var require_machine_register = __commonJS({
   }
 });
 
+// ../shared/dist/files.js
+var require_files = __commonJS({
+  "../shared/dist/files.js"(exports2) {
+    "use strict";
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.FILE_PATH_MAX_LENGTH = exports2.FILE_PREVIEW_MAX_BYTES = exports2.FILE_RANGE_MAX_BYTES = exports2.FILE_TEXT_MAX_BYTES = void 0;
+    exports2.parseFileJobPayload = parseFileJobPayload;
+    exports2.FILE_TEXT_MAX_BYTES = 2 * 1024 * 1024;
+    exports2.FILE_RANGE_MAX_BYTES = 512 * 1024;
+    exports2.FILE_PREVIEW_MAX_BYTES = 50 * 1024 * 1024;
+    exports2.FILE_PATH_MAX_LENGTH = 4096;
+    var textEncoder = new TextEncoder();
+    function isPlainObject(value2) {
+      return typeof value2 === "object" && value2 !== null && !Array.isArray(value2);
+    }
+    function assertAllowedKeys(obj, allowed, type) {
+      const set = new Set(allowed);
+      for (const key of Object.keys(obj)) {
+        if (!set.has(key)) {
+          throw new Error(`${type} payload contains unknown field "${key}"`);
+        }
+      }
+    }
+    function requirePathString(value2, field) {
+      if (typeof value2 !== "string" || value2.length === 0 || value2.length > exports2.FILE_PATH_MAX_LENGTH || value2.includes("\0")) {
+        throw new Error(`${field} must be a valid non-empty path string`);
+      }
+      return value2;
+    }
+    function requireBoolean(value2, field) {
+      if (typeof value2 !== "boolean") {
+        throw new Error(`${field} must be a boolean`);
+      }
+      return value2;
+    }
+    function validateFileRefObject(value2, field) {
+      if (!isPlainObject(value2)) {
+        throw new Error(`${field} must be an object`);
+      }
+      if (typeof value2.id !== "string" || value2.id.length === 0) {
+        throw new Error(`${field}.id must be a non-empty string`);
+      }
+      if (typeof value2.key !== "string") {
+        throw new Error(`${field}.key must be a string`);
+      }
+      if (typeof value2.url !== "string") {
+        throw new Error(`${field}.url must be a string`);
+      }
+      if (value2.method !== "GET" && value2.method !== "PUT") {
+        throw new Error(`${field}.method must be GET or PUT`);
+      }
+      if (typeof value2.expiresAt !== "number" || !Number.isFinite(value2.expiresAt)) {
+        throw new Error(`${field}.expiresAt must be a finite number`);
+      }
+      if (value2.direct !== void 0 && typeof value2.direct !== "boolean") {
+        throw new Error(`${field}.direct must be a boolean`);
+      }
+      return value2;
+    }
+    function parseFileJobPayload(type, raw, stage = "request") {
+      if (!isPlainObject(raw)) {
+        throw new Error(`${type} payload must be an object`);
+      }
+      switch (type) {
+        case "file.roots": {
+          assertAllowedKeys(raw, [], type);
+          return {};
+        }
+        case "file.list":
+        case "file.stat":
+        case "file.mkdir": {
+          assertAllowedKeys(raw, ["rootDir", "path"], type);
+          return {
+            rootDir: requirePathString(raw.rootDir, "rootDir"),
+            path: requirePathString(raw.path, "path")
+          };
+        }
+        case "file.readText": {
+          assertAllowedKeys(raw, ["rootDir", "path", "maxBytes"], type);
+          const normalized = {
+            rootDir: requirePathString(raw.rootDir, "rootDir"),
+            path: requirePathString(raw.path, "path")
+          };
+          if (raw.maxBytes !== void 0) {
+            if (typeof raw.maxBytes !== "number" || !Number.isInteger(raw.maxBytes) || raw.maxBytes < 1 || raw.maxBytes > exports2.FILE_TEXT_MAX_BYTES) {
+              throw new Error(`maxBytes must be an integer between 1 and ${exports2.FILE_TEXT_MAX_BYTES}`);
+            }
+            normalized.maxBytes = raw.maxBytes;
+          }
+          return normalized;
+        }
+        case "file.readRange": {
+          assertAllowedKeys(raw, ["rootDir", "path", "offset", "length", "fromEnd"], type);
+          const normalized = {
+            rootDir: requirePathString(raw.rootDir, "rootDir"),
+            path: requirePathString(raw.path, "path")
+          };
+          if (raw.offset !== void 0) {
+            if (typeof raw.offset !== "number" || !Number.isInteger(raw.offset) || raw.offset < 0) {
+              throw new Error("offset must be a non-negative integer");
+            }
+            normalized.offset = raw.offset;
+          }
+          if (raw.length !== void 0) {
+            if (typeof raw.length !== "number" || !Number.isInteger(raw.length) || raw.length < 1 || raw.length > exports2.FILE_RANGE_MAX_BYTES) {
+              throw new Error(`length must be an integer between 1 and ${exports2.FILE_RANGE_MAX_BYTES}`);
+            }
+            normalized.length = raw.length;
+          }
+          if (raw.fromEnd !== void 0) {
+            normalized.fromEnd = requireBoolean(raw.fromEnd, "fromEnd");
+          }
+          return normalized;
+        }
+        case "file.writeText": {
+          assertAllowedKeys(raw, [
+            "rootDir",
+            "path",
+            "content",
+            "expectedMtimeMs",
+            "force",
+            "createOnly"
+          ], type);
+          if (typeof raw.content !== "string") {
+            throw new Error("content must be a string");
+          }
+          const byteLength2 = textEncoder.encode(raw.content).byteLength;
+          if (byteLength2 > exports2.FILE_TEXT_MAX_BYTES) {
+            throw new Error(`content exceeds maximum allowed size (${exports2.FILE_TEXT_MAX_BYTES} bytes)`);
+          }
+          const normalized = {
+            rootDir: requirePathString(raw.rootDir, "rootDir"),
+            path: requirePathString(raw.path, "path"),
+            content: raw.content
+          };
+          if (raw.expectedMtimeMs !== void 0) {
+            if (typeof raw.expectedMtimeMs !== "number" || !Number.isFinite(raw.expectedMtimeMs) || raw.expectedMtimeMs < 0) {
+              throw new Error("expectedMtimeMs must be a non-negative number");
+            }
+            normalized.expectedMtimeMs = raw.expectedMtimeMs;
+          }
+          if (raw.force !== void 0) {
+            normalized.force = requireBoolean(raw.force, "force");
+          }
+          if (raw.createOnly !== void 0) {
+            normalized.createOnly = requireBoolean(raw.createOnly, "createOnly");
+          }
+          return normalized;
+        }
+        case "file.delete": {
+          assertAllowedKeys(raw, ["rootDir", "path", "recursive"], type);
+          const normalized = {
+            rootDir: requirePathString(raw.rootDir, "rootDir"),
+            path: requirePathString(raw.path, "path")
+          };
+          if (raw.recursive !== void 0) {
+            normalized.recursive = requireBoolean(raw.recursive, "recursive");
+          }
+          return normalized;
+        }
+        case "file.move": {
+          assertAllowedKeys(raw, ["rootDir", "source", "destination", "overwrite"], type);
+          const normalized = {
+            rootDir: requirePathString(raw.rootDir, "rootDir"),
+            source: requirePathString(raw.source, "source"),
+            destination: requirePathString(raw.destination, "destination")
+          };
+          if (raw.overwrite !== void 0) {
+            normalized.overwrite = requireBoolean(raw.overwrite, "overwrite");
+          }
+          return normalized;
+        }
+        case "file.export": {
+          const allowed = stage === "dispatch" ? ["rootDir", "path", "purpose", "uploadRef"] : ["rootDir", "path", "purpose"];
+          assertAllowedKeys(raw, allowed, type);
+          const normalized = {
+            rootDir: requirePathString(raw.rootDir, "rootDir"),
+            path: requirePathString(raw.path, "path")
+          };
+          if (raw.purpose !== void 0) {
+            if (raw.purpose !== "download" && raw.purpose !== "preview") {
+              throw new Error("purpose must be download or preview");
+            }
+            normalized.purpose = raw.purpose;
+          }
+          if (stage === "dispatch") {
+            normalized.uploadRef = validateFileRefObject(raw.uploadRef, "uploadRef");
+          }
+          return normalized;
+        }
+        case "file.import": {
+          const allowed = stage === "dispatch" ? [
+            "rootDir",
+            "targetPath",
+            "fileId",
+            "overwrite",
+            "downloadRef",
+            "size",
+            "storageKind"
+          ] : ["rootDir", "targetPath", "fileId", "overwrite"];
+          assertAllowedKeys(raw, allowed, type);
+          const normalized = {
+            rootDir: requirePathString(raw.rootDir, "rootDir"),
+            targetPath: requirePathString(raw.targetPath, "targetPath")
+          };
+          if (stage === "request") {
+            normalized.fileId = requirePathString(raw.fileId, "fileId");
+          } else if (raw.fileId !== void 0) {
+            normalized.fileId = requirePathString(raw.fileId, "fileId");
+          }
+          if (raw.overwrite !== void 0) {
+            normalized.overwrite = requireBoolean(raw.overwrite, "overwrite");
+          }
+          if (stage === "dispatch") {
+            normalized.downloadRef = validateFileRefObject(raw.downloadRef, "downloadRef");
+            if (typeof raw.size !== "number" || !Number.isInteger(raw.size) || raw.size < 0) {
+              throw new Error("size must be a non-negative integer");
+            }
+            normalized.size = raw.size;
+            if (raw.storageKind !== void 0) {
+              if (typeof raw.storageKind !== "string") {
+                throw new Error("storageKind must be a string");
+              }
+              normalized.storageKind = raw.storageKind;
+            }
+          }
+          return normalized;
+        }
+        default:
+          throw new Error(`Unknown file job type: ${type}`);
+      }
+    }
+  }
+});
+
 // ../shared/dist/feature.js
 var require_feature = __commonJS({
   "../shared/dist/feature.js"(exports2) {
@@ -3954,7 +4189,7 @@ var require_dist = __commonJS({
     };
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.ReleaseArtifactErrorCode = exports2.CONTROL_PROTOCOL_VERSION = exports2.isReleaseArchiveAvailable = exports2.platformFromOs = exports2.parseReleaseUploadPartRefresh = exports2.parseReleaseUploadCreateInput = exports2.parseReleaseUploadComplete = exports2.ReleaseUploadErrorCode = exports2.ReleaseStatus = exports2.ReleaseClientState = exports2.parseJobLogLine = exports2.JobLogProtocolError = exports2.JOB_LOG_SERVER_EVENTS = exports2.JOB_LOG_LIMITS = exports2.JOB_LOG_LEVELS = exports2.JOB_LOG_CLIENT_EVENTS = exports2.parseTailnetStatus = exports2.parseTailnetSnapshot = exports2.parseTailnetSecretResponse = exports2.parseTailnetSecretRequest = exports2.parseTailnetKeyInput = exports2.parseTailnetKeyInfo = exports2.parseTailnetJobResult = exports2.parseTailnetJobPayload = exports2.parseTailnetCapability = exports2.isTailnetErrorCode = exports2.assertTailnetSecretUsable = exports2.TAILNET_PROTOCOL_VERSION = exports2.TAILNET_ERROR_CODES = exports2.TAILNET_CAPABILITY = exports2.parseGitSshTargetInput = exports2.parseGitSshCommand = exports2.parseGitSshCapability = exports2.parseGitSshAck = exports2.isGitSshTargetState = exports2.isGitSshFailureCode = exports2.GitSshProtocolError = exports2.GIT_SSH_TARGET_STATES = exports2.GIT_SSH_PROTOCOL_VERSION = exports2.GIT_SSH_MAX_TARGETS = exports2.GIT_SSH_FAILURE_CODES = exports2.parseClientInstallerPlatform = exports2.parseClientInstallerNameUpdate = exports2.parseClientInstallerConfigUpdate = exports2.ClientInstallerErrorCode = exports2.parseClientAnnotationsInput = exports2.parseClientAnnotations = exports2.hasClientAnnotations = exports2.describeTransportError = exports2.VERSION = void 0;
-    exports2.parseFeatureVerificationReport = exports2.parseFeatureUpdateInput = exports2.parseFeatureInvocation = exports2.parseFeatureInputs = exports2.parseFeatureCreateInput = exports2.parseFeatureContract = exports2.getFeatureFreshness = exports2.FeatureProtocolError = exports2.FEATURE_VERIFICATION_SOURCES = exports2.FEATURE_STATUSES = exports2.FEATURE_STALE_AFTER_DAYS = exports2.FEATURE_SCOPES = exports2.FEATURE_ERROR_CODES = exports2.parseFrpRuntimeStateReport = exports2.parseFrpRuntimeStateAck = exports2.parseFrpReconcileResult = exports2.parseFrpReconcilePayload = exports2.parseFrpCapabilityStatus = exports2.FRP_RECONCILE_PROTOCOL_VERSION = exports2.StorageShareErrorCode = exports2.FrpJobType = exports2.FrpProtocolError = exports2.FRP_ERROR_CODES = exports2.FRP_MAPPING_STATUSES = exports2.StorageProviderKind = exports2.AuthErrorCode = exports2.FileErrorCode = exports2.parsePrivilegedCapabilityStatus = exports2.parseMachineRegister = exports2.parseMachineInstallation = exports2.parseRemoteDevCapabilityStatus = exports2.parseAcpCapabilityStatus = exports2.getClientInstallationCompliance = exports2.PrivilegedCapabilityMode = exports2.MachineInstallationMode = exports2.ClientInstallationComplianceReason = exports2.JobStatus = exports2.JobType = exports2.Events = exports2.parseReleaseDeltaManifest = exports2.parseReleaseFileEntry = exports2.canonicalReleaseManifestJson = exports2.isSafeReleaseFilePath = void 0;
+    exports2.parseFeatureVerificationReport = exports2.parseFeatureUpdateInput = exports2.parseFeatureInvocation = exports2.parseFeatureInputs = exports2.parseFeatureCreateInput = exports2.parseFeatureContract = exports2.getFeatureFreshness = exports2.FeatureProtocolError = exports2.FEATURE_VERIFICATION_SOURCES = exports2.FEATURE_STATUSES = exports2.FEATURE_STALE_AFTER_DAYS = exports2.FEATURE_SCOPES = exports2.FEATURE_ERROR_CODES = exports2.parseFrpRuntimeStateReport = exports2.parseFrpRuntimeStateAck = exports2.parseFrpReconcileResult = exports2.parseFrpReconcilePayload = exports2.parseFrpCapabilityStatus = exports2.FRP_RECONCILE_PROTOCOL_VERSION = exports2.StorageShareErrorCode = exports2.FrpJobType = exports2.FrpProtocolError = exports2.FRP_ERROR_CODES = exports2.FRP_MAPPING_STATUSES = exports2.StorageProviderKind = exports2.AuthErrorCode = exports2.FileErrorCode = exports2.parseFileJobPayload = exports2.FILE_TEXT_MAX_BYTES = exports2.FILE_RANGE_MAX_BYTES = exports2.FILE_PREVIEW_MAX_BYTES = exports2.FILE_PATH_MAX_LENGTH = exports2.parsePrivilegedCapabilityStatus = exports2.parseMachineRegister = exports2.parseMachineInstallation = exports2.parseRemoteDevCapabilityStatus = exports2.parseAcpCapabilityStatus = exports2.getClientInstallationCompliance = exports2.PrivilegedCapabilityMode = exports2.MachineInstallationMode = exports2.ClientInstallationComplianceReason = exports2.JobStatus = exports2.JobType = exports2.Events = exports2.parseReleaseDeltaManifest = exports2.parseReleaseFileEntry = exports2.canonicalReleaseManifestJson = exports2.isSafeReleaseFilePath = void 0;
     exports2.parseFrpOperationTimeout = parseFrpOperationTimeout;
     exports2.parseFrpMappingCreateRequest = parseFrpMappingCreateRequest;
     var version_js_1 = require_version();
@@ -4184,6 +4419,7 @@ var require_dist = __commonJS({
       JobType2["FILE_LIST"] = "file.list";
       JobType2["FILE_STAT"] = "file.stat";
       JobType2["FILE_READ_TEXT"] = "file.readText";
+      JobType2["FILE_READ_RANGE"] = "file.readRange";
       JobType2["FILE_WRITE_TEXT"] = "file.writeText";
       JobType2["FILE_MKDIR"] = "file.mkdir";
       JobType2["FILE_DELETE"] = "file.delete";
@@ -4236,13 +4472,37 @@ var require_dist = __commonJS({
     Object.defineProperty(exports2, "parsePrivilegedCapabilityStatus", { enumerable: true, get: function() {
       return machine_register_js_1.parsePrivilegedCapabilityStatus;
     } });
+    var files_js_1 = require_files();
+    Object.defineProperty(exports2, "FILE_PATH_MAX_LENGTH", { enumerable: true, get: function() {
+      return files_js_1.FILE_PATH_MAX_LENGTH;
+    } });
+    Object.defineProperty(exports2, "FILE_PREVIEW_MAX_BYTES", { enumerable: true, get: function() {
+      return files_js_1.FILE_PREVIEW_MAX_BYTES;
+    } });
+    Object.defineProperty(exports2, "FILE_RANGE_MAX_BYTES", { enumerable: true, get: function() {
+      return files_js_1.FILE_RANGE_MAX_BYTES;
+    } });
+    Object.defineProperty(exports2, "FILE_TEXT_MAX_BYTES", { enumerable: true, get: function() {
+      return files_js_1.FILE_TEXT_MAX_BYTES;
+    } });
+    Object.defineProperty(exports2, "parseFileJobPayload", { enumerable: true, get: function() {
+      return files_js_1.parseFileJobPayload;
+    } });
     exports2.FileErrorCode = {
       PATH_NOT_FOUND: "PATH_NOT_FOUND",
       PATH_NOT_ALLOWED: "PATH_NOT_ALLOWED",
       PATH_CONFLICT: "PATH_CONFLICT",
       IO_ERROR: "IO_ERROR",
       SIZE_EXCEEDED: "SIZE_EXCEEDED",
-      SHA256_MISMATCH: "SHA256_MISMATCH"
+      SHA256_MISMATCH: "SHA256_MISMATCH",
+      PROTECTED_PATH: "PROTECTED_PATH",
+      PERMISSION_DENIED: "PERMISSION_DENIED",
+      FILE_BUSY: "FILE_BUSY",
+      FILE_MODIFIED: "FILE_MODIFIED",
+      BINARY_FILE: "BINARY_FILE",
+      UNSUPPORTED_FILE_TYPE: "UNSUPPORTED_FILE_TYPE",
+      ELEVATION_UNAVAILABLE: "ELEVATION_UNAVAILABLE",
+      EPHEMERAL_CONTENT_LOST: "EPHEMERAL_CONTENT_LOST"
     };
     exports2.AuthErrorCode = {
       AUTH_REQUIRED: "AUTH_REQUIRED",
@@ -4576,9 +4836,12 @@ var init_features = __esm({
 
 // ../sdk/dist/files.js
 function createFilesApi(client, jobs) {
-  async function run2(input, signal) {
+  async function run2(input, signal, fast = true) {
     const created = await jobs.create(input, signal);
-    const job = await jobs.wait(created.jobId, { signal });
+    const job = await jobs.wait(created.jobId, {
+      signal,
+      ...fast ? { delays: FAST_FILE_POLL_DELAYS } : {}
+    });
     if (job.status !== "done")
       throw job;
     return job.result;
@@ -4595,24 +4858,46 @@ function createFilesApi(client, jobs) {
     /** 直传分片进度上报（节流由调用方控制） */
     updateUploadProgress: (jobId, loaded, signal) => client.request("POST", `/api/files/upload-sessions/${encodeURIComponent(jobId)}/progress`, { loaded }, signal),
     roots: async (clientId, signal) => (await run2({ clientId, type: "file.roots", payload: {} }, signal)).roots,
+    /** 获取根目录列表、常用快捷入口与 Client 真实执行身份摘要。 */
+    rootsInfo: (clientId, signal) => run2({ clientId, type: "file.roots", payload: {} }, signal),
     list: (clientId, rootDir, path, signal) => run2({ clientId, type: "file.list", payload: { rootDir, path } }, signal),
     stat: (clientId, rootDir, path, signal) => run2({ clientId, type: "file.stat", payload: { rootDir, path } }, signal),
-    readText: (clientId, rootDir, path, maxBytes = 262144, signal) => run2({
+    readText: (clientId, rootDir, path, maxBytes = import_shared.FILE_TEXT_MAX_BYTES, signal) => run2({
       clientId,
       type: "file.readText",
       payload: { rootDir, path, maxBytes }
     }, signal),
+    /** 分段/尾查只读接口，用于大日志文件秒开与翻页。 */
+    readRange: (clientId, payload, signal) => run2({
+      clientId,
+      type: "file.readRange",
+      payload: { ...payload }
+    }, signal),
     writeText: (clientId, payload, signal) => run2({ clientId, type: "file.writeText", payload }, signal),
+    /** 创建新文件（若目标已存在则返回 PATH_CONFLICT）。 */
+    createFile: (clientId, payload, signal) => run2({
+      clientId,
+      type: "file.writeText",
+      payload: {
+        rootDir: payload.rootDir,
+        path: payload.path,
+        content: payload.content ?? "",
+        createOnly: true
+      }
+    }, signal),
     mkdir: (clientId, payload, signal) => run2({ clientId, type: "file.mkdir", payload }, signal),
     delete: (clientId, payload, signal) => run2({ clientId, type: "file.delete", payload }, signal),
     move: (clientId, payload, signal) => run2({ clientId, type: "file.move", payload }, signal),
-    export: (clientId, payload, signal) => run2({ clientId, type: "file.export", payload }, signal),
-    import: (clientId, payload, signal) => run2({ clientId, type: "file.import", payload }, signal)
+    export: (clientId, payload, signal) => run2({ clientId, type: "file.export", payload }, signal, false),
+    import: (clientId, payload, signal) => run2({ clientId, type: "file.import", payload }, signal, false)
   };
 }
+var import_shared, FAST_FILE_POLL_DELAYS;
 var init_files = __esm({
   "../sdk/dist/files.js"() {
     "use strict";
+    import_shared = __toESM(require_dist(), 1);
+    FAST_FILE_POLL_DELAYS = [80, 150, 300, 600, 1e3, 2e3];
   }
 });
 
@@ -4639,7 +4924,7 @@ function createFrpApi(client, jobs) {
       if (!mapping.operationJobId)
         throw new Error("Server \u672A\u8FD4\u56DE FRP operationJobId");
       const job = await jobs.wait(mapping.operationJobId, options);
-      if (job.status !== import_shared.JobStatus.DONE) {
+      if (job.status !== import_shared2.JobStatus.DONE) {
         throw new FrpOperationError(job.errorCode ?? "FRP_OPERATION_FAILED", job.errorMessage ?? "FRP \u6620\u5C04\u521B\u5EFA\u5931\u8D25");
       }
       return client.request("GET", `/api/frp/mappings/${encodeURIComponent(mapping.id)}`, void 0, options.signal);
@@ -4665,7 +4950,7 @@ function createFrpApi(client, jobs) {
       if (!mapping.operationJobId)
         throw new Error("Server \u672A\u8FD4\u56DE FRP operationJobId");
       const job = await jobs.wait(mapping.operationJobId, options);
-      if (job.status !== import_shared.JobStatus.DONE) {
+      if (job.status !== import_shared2.JobStatus.DONE) {
         throw new FrpOperationError(job.errorCode ?? "FRP_OPERATION_FAILED", job.errorMessage ?? "FRP \u6620\u5C04\u5220\u9664\u5931\u8D25");
       }
       return { id, deleted: true };
@@ -4689,11 +4974,11 @@ function createFrpApi(client, jobs) {
     }
   };
 }
-var import_shared, FrpOperationError;
+var import_shared2, FrpOperationError;
 var init_frp = __esm({
   "../sdk/dist/frp.js"() {
     "use strict";
-    import_shared = __toESM(require_dist(), 1);
+    import_shared2 = __toESM(require_dist(), 1);
     FrpOperationError = class extends Error {
       code;
       constructor(code, message) {
@@ -4856,6 +5141,8 @@ function createStorageApi(client) {
     createUploadToken: (input, signal) => client.request("POST", "/api/storage/upload-token", input, signal),
     /** 构造受鉴权的稳定下载地址；不提前签发临时 URL。 */
     downloadUrl: (key) => `/api/storage/download-redirect/${encodeURIComponent(key)}`,
+    /** 构造受鉴权的安全内联预览地址。 */
+    previewUrl: (key) => `/api/storage/preview/${encodeURIComponent(key)}`,
     createDownloadToken: (input, signal) => client.request("POST", "/api/storage/download-token", input, signal),
     delete: (key, signal) => client.request("DELETE", `/api/storage/raw/${encodeURIComponent(key)}`, void 0, signal),
     setBackend: (input, signal) => client.request("PUT", "/api/storage/config", input, signal)
@@ -4963,7 +5250,7 @@ function parseKeysPage(raw) {
     throw new Error("Tailnet \u5206\u9875\u54CD\u5E94\u4E0D\u5408\u6CD5");
   }
   return {
-    data: raw.data.map((item) => (0, import_shared2.parseTailnetKeyInfo)(item)),
+    data: raw.data.map((item) => (0, import_shared3.parseTailnetKeyInfo)(item)),
     total: requireCount(raw.total, "total"),
     page: requireCount(raw.page, "page"),
     pageSize: requireCount(raw.pageSize, "pageSize"),
@@ -4974,8 +5261,8 @@ function createTailnetApi(client) {
   return {
     /** 导入一枚凭据并保存密文；返回不含正文的投影。 */
     importKey: async (input, signal) => {
-      const parsed = (0, import_shared2.parseTailnetKeyInput)(input);
-      return (0, import_shared2.parseTailnetKeyInfo)(await client.request("POST", "/api/tailnet/keys", {
+      const parsed = (0, import_shared3.parseTailnetKeyInput)(input);
+      return (0, import_shared3.parseTailnetKeyInfo)(await client.request("POST", "/api/tailnet/keys", {
         name: parsed.name,
         authKey: parsed.authKey,
         declaredReuse: parsed.declaredReuse,
@@ -5001,7 +5288,7 @@ function createTailnetApi(client) {
       return { deleted: true };
     },
     /** 机器 Tailnet 观测与能力状态；离线机器返回历史快照。 */
-    status: async (clientId, signal) => (0, import_shared2.parseTailnetStatus)(await client.request("GET", `/api/tailnet/clients/${encodeURIComponent(clientId)}`, void 0, signal)),
+    status: async (clientId, signal) => (0, import_shared3.parseTailnetStatus)(await client.request("GET", `/api/tailnet/clients/${encodeURIComponent(clientId)}`, void 0, signal)),
     /** 发起管理 Job；正文由 SDK 显式构造，绝不透传调用方多余字段。 */
     manage: async (clientId, payload, signal) => {
       let body;
@@ -5022,11 +5309,11 @@ function createTailnetApi(client) {
     }
   };
 }
-var import_shared2;
+var import_shared3;
 var init_tailnet = __esm({
   "../sdk/dist/tailnet.js"() {
     "use strict";
-    import_shared2 = __toESM(require_dist(), 1);
+    import_shared3 = __toESM(require_dist(), 1);
   }
 });
 
@@ -5993,7 +6280,7 @@ async function runExecJob(argv, context) {
   if (options.json === true) {
     log(JSON.stringify({ ...job, output }, null, 2));
   }
-  if (job.status !== import_shared3.JobStatus.DONE) {
+  if (job.status !== import_shared4.JobStatus.DONE) {
     if (options.json !== true)
       log(formatJobDetail(job, output));
     throw new Error(`Job ${job.jobId} \u7EC8\u6001\u4E3A ${job.status}`);
@@ -6059,7 +6346,7 @@ function jobTypeLabel(type) {
 }
 function formatJobsList(result) {
   const sorted = [...result.data].sort((a, b) => {
-    const active = (job) => job.status === import_shared3.JobStatus.RUNNING || job.status === import_shared3.JobStatus.PENDING || job.status === import_shared3.JobStatus.WAITING_INPUT ? 0 : 1;
+    const active = (job) => job.status === import_shared4.JobStatus.RUNNING || job.status === import_shared4.JobStatus.PENDING || job.status === import_shared4.JobStatus.WAITING_INPUT ? 0 : 1;
     const byActive = active(a) - active(b);
     if (byActive !== 0)
       return byActive;
@@ -6185,8 +6472,8 @@ function parseNonNegativeInteger(raw, flag) {
 function requireValidLevel(raw) {
   if (raw === void 0)
     return void 0;
-  if (!import_shared3.JOB_LOG_LEVELS.includes(raw)) {
-    throw new Error(`--level \u5FC5\u987B\u662F ${import_shared3.JOB_LOG_LEVELS.join("/")} \u4E4B\u4E00`);
+  if (!import_shared4.JOB_LOG_LEVELS.includes(raw)) {
+    throw new Error(`--level \u5FC5\u987B\u662F ${import_shared4.JOB_LOG_LEVELS.join("/")} \u4E4B\u4E00`);
   }
   return raw;
 }
@@ -6216,25 +6503,25 @@ function formatTable(rows, columns) {
     ...rows.map((row) => line(columns.map((column) => row[column])))
   ].join("\n");
 }
-var import_shared3, STATUS_FILTERS, DEFAULT_WAIT_TIMEOUT_SECONDS, POLL_INTERVAL_MS, TERMINAL_STATUSES2;
+var import_shared4, STATUS_FILTERS, DEFAULT_WAIT_TIMEOUT_SECONDS, POLL_INTERVAL_MS, TERMINAL_STATUSES2;
 var init_jobs_command = __esm({
   "dist/jobs-command.js"() {
     "use strict";
-    import_shared3 = __toESM(require_dist(), 1);
+    import_shared4 = __toESM(require_dist(), 1);
     init_dist();
     init_authenticated_client();
     init_arguments();
     init_client_resolver();
     init_privileged_capability();
     init_environment();
-    STATUS_FILTERS = /* @__PURE__ */ new Set([...Object.values(import_shared3.JobStatus), "active"]);
+    STATUS_FILTERS = /* @__PURE__ */ new Set([...Object.values(import_shared4.JobStatus), "active"]);
     DEFAULT_WAIT_TIMEOUT_SECONDS = 1800;
     POLL_INTERVAL_MS = 2e3;
     TERMINAL_STATUSES2 = /* @__PURE__ */ new Set([
-      import_shared3.JobStatus.DONE,
-      import_shared3.JobStatus.ERROR,
-      import_shared3.JobStatus.CANCELLED,
-      import_shared3.JobStatus.DISCONNECTED
+      import_shared4.JobStatus.DONE,
+      import_shared4.JobStatus.ERROR,
+      import_shared4.JobStatus.CANCELLED,
+      import_shared4.JobStatus.DISCONNECTED
     ]);
   }
 });
@@ -15163,23 +15450,23 @@ async function runAttach(argv, context) {
     process.exitCode = 1;
     log(`[vcpdeck] \u8FDE\u63A5\u5931\u8D25: ${err.message}`);
   });
-  socket.on(import_shared8.Events.TERMINAL_OUTPUT, (payload) => {
+  socket.on(import_shared9.Events.TERMINAL_OUTPUT, (payload) => {
     const chunk = payload;
     if (!chunk || typeof chunk.data !== "string")
       return;
     stdout.write(chunk.data);
-    socket.emit(import_shared8.Events.TERMINAL_ACK_OUTPUT, {
+    socket.emit(import_shared9.Events.TERMINAL_ACK_OUTPUT, {
       sessionId,
       attachmentId,
       seq: chunk.seq
     });
   });
-  socket.on(import_shared8.Events.TERMINAL_SNAPSHOT, (payload) => {
+  socket.on(import_shared9.Events.TERMINAL_SNAPSHOT, (payload) => {
     const snapshot = payload;
     if (typeof snapshot?.data === "string")
       stdout.write(snapshot.data);
   });
-  socket.on(import_shared8.Events.TERMINAL_EXIT, () => {
+  socket.on(import_shared9.Events.TERMINAL_EXIT, () => {
     log("\n[vcpdeck] \u4F1A\u8BDD\u5DF2\u7ED3\u675F");
     void removeReconnectToken(storePath, sessionId);
     cleanup();
@@ -15188,7 +15475,7 @@ async function runAttach(argv, context) {
     if (!closed)
       log("\n[vcpdeck] \u8FDE\u63A5\u5DF2\u65AD\u5F00");
   });
-  socket.emit(import_shared8.Events.TERMINAL_ATTACH, reconnectToken ? { sessionId, reconnectToken } : { sessionId }, async (response) => {
+  socket.emit(import_shared9.Events.TERMINAL_ATTACH, reconnectToken ? { sessionId, reconnectToken } : { sessionId }, async (response) => {
     const ack = response;
     if (!ack?.ok) {
       cleanup();
@@ -15205,7 +15492,7 @@ async function runAttach(argv, context) {
     const sendResize = () => {
       if (closed || !attachmentId)
         return;
-      socket.emit(import_shared8.Events.TERMINAL_RESIZE, {
+      socket.emit(import_shared9.Events.TERMINAL_RESIZE, {
         sessionId,
         attachmentId,
         cols: stdout.columns ?? 80,
@@ -15218,12 +15505,12 @@ async function runAttach(argv, context) {
       if (closed)
         return;
       if (buf.includes(17)) {
-        socket.emit(import_shared8.Events.TERMINAL_DETACH, { sessionId, attachmentId });
+        socket.emit(import_shared9.Events.TERMINAL_DETACH, { sessionId, attachmentId });
         cleanup();
         log("\n[vcpdeck] \u5DF2\u9000\u51FA attach");
         return;
       }
-      socket.emit(import_shared8.Events.TERMINAL_INPUT, {
+      socket.emit(import_shared9.Events.TERMINAL_INPUT, {
         sessionId,
         attachmentId,
         data: buf.toString("latin1")
@@ -15262,12 +15549,12 @@ async function removeReconnectToken(storePath, sessionId) {
   } catch {
   }
 }
-var import_shared8, import_promises5, import_node_os2, import_node_path2;
+var import_shared9, import_promises5, import_node_os2, import_node_path2;
 var init_terminal_command = __esm({
   "dist/terminal-command.js"() {
     "use strict";
     init_esm_debug3();
-    import_shared8 = __toESM(require_dist(), 1);
+    import_shared9 = __toESM(require_dist(), 1);
     import_promises5 = require("node:fs/promises");
     import_node_os2 = require("node:os");
     import_node_path2 = require("node:path");
@@ -15574,7 +15861,7 @@ async function runAddFeature(argv, client, resolveId, context, log) {
   const invoke = buildInvocation(stringOption(options, "invoke-command"), stringOption(options, "invoke-url"), "POST", timeoutSeconds);
   const verify = buildInvocation(stringOption(options, "verify-command"), stringOption(options, "verify-url"), "GET", timeoutSeconds);
   const inputsFile = stringOption(options, "inputs-file");
-  const inputs = inputsFile ? (0, import_shared9.parseFeatureInputs)(JSON.parse(await (0, import_promises6.readFile)(inputsFile, "utf8"))) : [];
+  const inputs = inputsFile ? (0, import_shared10.parseFeatureInputs)(JSON.parse(await (0, import_promises6.readFile)(inputsFile, "utf8"))) : [];
   const notesFile = stringOption(options, "notes-file");
   const notes = notesFile ? await (0, import_promises6.readFile)(notesFile, "utf8") : "";
   const clientId = await resolveId(clientFilter);
@@ -15680,7 +15967,7 @@ async function runUpdateFeature(argv, client, resolveId, log) {
   }
   const inputsFile = stringOption(options, "inputs-file");
   if (inputsFile !== void 0) {
-    patch.inputs = (0, import_shared9.parseFeatureInputs)(JSON.parse(await (0, import_promises6.readFile)(inputsFile, "utf8")));
+    patch.inputs = (0, import_shared10.parseFeatureInputs)(JSON.parse(await (0, import_promises6.readFile)(inputsFile, "utf8")));
   }
   const output = stringOption(options, "output");
   if (output !== void 0)
@@ -15746,7 +16033,7 @@ async function runVerification(client, clientId, verify, pollIntervalMs, log) {
   log(`[vcpdeck] \u9A8C\u8BC1\u547D\u4EE4\u5DF2\u4E0B\u53D1: ${job.jobId}`);
   const terminal = await waitForTerminalJob(client, job.jobId, verify.timeoutSeconds + 30, log, pollIntervalMs);
   const exitCode = terminal.result?.exitCode;
-  const ok = terminal.status === import_shared9.JobStatus.DONE && exitCode === 0;
+  const ok = terminal.status === import_shared10.JobStatus.DONE && exitCode === 0;
   return {
     ok,
     evidence: `job ${job.jobId} status=${terminal.status} exitCode=${exitCode ?? "null"}`,
@@ -15779,12 +16066,12 @@ function formatFeatureDetail(feature) {
     `  id: ${feature.id}`
   ].join("\n");
 }
-var import_promises6, import_shared9, DEFAULT_POLL_INTERVAL_MS2;
+var import_promises6, import_shared10, DEFAULT_POLL_INTERVAL_MS2;
 var init_features_command = __esm({
   "dist/features-command.js"() {
     "use strict";
     import_promises6 = require("node:fs/promises");
-    import_shared9 = __toESM(require_dist(), 1);
+    import_shared10 = __toESM(require_dist(), 1);
     init_arguments();
     init_authenticated_client();
     init_client_resolver();
@@ -16119,7 +16406,7 @@ __export(index_exports, {
   run: () => run
 });
 module.exports = __toCommonJS(index_exports);
-var import_shared10 = __toESM(require_dist(), 1);
+var import_shared11 = __toESM(require_dist(), 1);
 
 // dist/env-command.js
 init_authenticated_client();
@@ -16359,7 +16646,7 @@ var import_promises2 = require("node:fs/promises");
 var import_node_crypto = require("node:crypto");
 var import_promises3 = require("node:stream/promises");
 var import_node_stream = require("node:stream");
-var import_shared4 = __toESM(require_dist(), 1);
+var import_shared5 = __toESM(require_dist(), 1);
 init_authenticated_client();
 init_arguments();
 init_client_resolver();
@@ -16448,7 +16735,7 @@ async function runFileJob(client, clientId, type, payload, context, timeoutSecon
   const created = await client.jobs.create({ clientId, type, payload });
   const job = await waitForTerminalJob(client, created.jobId, timeoutSeconds, () => {
   }, context.pollIntervalMs ?? POLL_INTERVAL_MS2, onJob);
-  if (job.status !== import_shared4.JobStatus.DONE)
+  if (job.status !== import_shared5.JobStatus.DONE)
     throw formatFileJobFailure(job);
   return job.result;
 }
@@ -16778,7 +17065,7 @@ async function runShare(argv, context) {
     }
     const job = await waitForTerminalJob(client, jobId, timeoutSeconds, json ? () => {
     } : log, context.pollIntervalMs ?? POLL_INTERVAL_MS2, json ? void 0 : createTransferProgressReporter(log, "\u5BFC\u51FA"));
-    if (job.status !== import_shared4.JobStatus.DONE)
+    if (job.status !== import_shared5.JobStatus.DONE)
       throw formatFileJobFailure(job);
     const result = job.result ?? {};
     if (typeof result.fileId !== "string" || !result.fileId) {
@@ -16887,7 +17174,7 @@ async function runUpload(argv, context) {
   progressLog(`[vcpdeck] \u5BFC\u5165 Job: ${created.jobId}\uFF08${created.status}\uFF09\uFF0C\u7B49\u5F85\u76EE\u6807\u673A\u62C9\u53D6\u2026`);
   const job = await waitForTerminalJob(client, created.jobId, timeoutSeconds, () => {
   }, context.pollIntervalMs ?? POLL_INTERVAL_MS2, options.json === true ? void 0 : createTransferProgressReporter(log, "\u5BFC\u5165"));
-  if (job.status !== import_shared4.JobStatus.DONE)
+  if (job.status !== import_shared5.JobStatus.DONE)
     throw formatFileJobFailure(job);
   const imported = job.result;
   if (options.json === true) {
@@ -17274,7 +17561,7 @@ function parseTimeout(raw) {
 }
 
 // dist/clients-command.js
-var import_shared5 = __toESM(require_dist(), 1);
+var import_shared6 = __toESM(require_dist(), 1);
 init_authenticated_client();
 init_arguments();
 init_environment();
@@ -17375,7 +17662,7 @@ function formatClientsSummary(clients, targetVersion = null) {
 async function readCatchUpTargetVersion(client) {
   try {
     const result = await client.releases.list({ page: 1, pageSize: 100 });
-    return (0, import_shared5.selectLatestCatchUpTarget)(result.data)?.version ?? null;
+    return (0, import_shared6.selectLatestCatchUpTarget)(result.data)?.version ?? null;
   } catch {
     return null;
   }
@@ -17405,7 +17692,7 @@ var import_node_crypto2 = require("node:crypto");
 var import_node_fs3 = require("node:fs");
 var import_promises4 = require("node:fs/promises");
 init_dist();
-var import_shared6 = __toESM(require_dist(), 1);
+var import_shared7 = __toESM(require_dist(), 1);
 init_authenticated_client();
 init_client_resolver();
 init_arguments();
@@ -17478,7 +17765,7 @@ async function runRetryCommand(argv, context) {
 }
 async function resolveCatchUpTargetVersion(client) {
   const result = await client.releases.list({ page: 1, pageSize: 100 });
-  const target = (0, import_shared6.selectLatestCatchUpTarget)(result.data);
+  const target = (0, import_shared7.selectLatestCatchUpTarget)(result.data);
   if (!target) {
     throw new Error("\u5F53\u524D\u6CA1\u6709\u53EF\u7528\u7684\u8865\u66F4\u76EE\u6807\uFF1B\u8BF7\u7528 --version=<version> \u663E\u5F0F\u6307\u5B9A\u7248\u672C");
   }
@@ -17587,7 +17874,7 @@ async function waitForRelease(client, version, timeoutSeconds, log, context) {
         lastSummary = summary;
       }
       assertReleaseNotFailed(snapshot.release);
-      if (snapshot.release.status === import_shared6.ReleaseStatus.DONE) {
+      if (snapshot.release.status === import_shared7.ReleaseStatus.DONE) {
         assertReleaseCompleted(snapshot.release, snapshot.serverVersion);
         log(`[vcpdeck] \u53D1\u7248 ${version} \u9A8C\u6536\u5B8C\u6210`);
         return;
@@ -17669,11 +17956,11 @@ function countClientStates(release) {
     pending: 0
   };
   for (const entry of Object.values(release.clientStates)) {
-    if (entry.state === import_shared6.ReleaseClientState.DONE)
+    if (entry.state === import_shared7.ReleaseClientState.DONE)
       counts.done++;
-    else if (entry.state === import_shared6.ReleaseClientState.FAILED)
+    else if (entry.state === import_shared7.ReleaseClientState.FAILED)
       counts.failed++;
-    else if (entry.state === import_shared6.ReleaseClientState.UPDATING)
+    else if (entry.state === import_shared7.ReleaseClientState.UPDATING)
       counts.updating++;
     else
       counts.pending++;
@@ -17681,7 +17968,7 @@ function countClientStates(release) {
   return counts;
 }
 function assertReleaseNotFailed(release) {
-  if (release.status === import_shared6.ReleaseStatus.FAILED) {
+  if (release.status === import_shared7.ReleaseStatus.FAILED) {
     throw new Error(`\u53D1\u7248 ${release.version} \u5931\u8D25${release.errorMessage ? `: ${release.errorMessage}` : ""}`);
   }
 }
@@ -17733,7 +18020,7 @@ function validateArchives(zipPaths) {
     throw new Error("linux-x64-musl \u53EA\u63A5\u53D7 full \u6784\u4EF6\uFF0C\u4E0D\u63D0\u4F9B\u8DE8 libc \u589E\u91CF\u5305");
   }
   const deltaSets = [];
-  for (const platform of import_shared6.REQUIRED_RELEASE_PLATFORMS) {
+  for (const platform of import_shared7.REQUIRED_RELEASE_PLATFORMS) {
     const group = archives.filter((archive) => archive.platform === platform);
     if (group.filter((archive) => archive.artifactKind === "full").length !== 1) {
       throw new Error(`${platform} \u5FC5\u987B\u4E14\u53EA\u80FD\u6709\u4E00\u4E2A full \u6784\u4EF6`);
@@ -17927,7 +18214,7 @@ function exclusiveAlias6(options, first, second) {
 }
 
 // dist/tailnet-command.js
-var import_shared7 = __toESM(require_dist(), 1);
+var import_shared8 = __toESM(require_dist(), 1);
 init_authenticated_client();
 init_arguments();
 init_client_resolver();
@@ -18031,7 +18318,7 @@ async function runImportKey(argv, context) {
   if (reuse !== "unknown" && reuse !== "single" && reuse !== "reusable") {
     throw new Error("--reuse \u5FC5\u987B\u662F unknown/single/reusable \u4E4B\u4E00");
   }
-  const input = (0, import_shared7.parseTailnetKeyInput)({
+  const input = (0, import_shared8.parseTailnetKeyInput)({
     name,
     authKey,
     declaredReuse: reuse,
@@ -18176,7 +18463,7 @@ async function runManageCommand(action, argv, context) {
     }
     const job2 = await waitForTerminalJob(client, created.jobId, parseWaitTimeout(options), error, context.pollIntervalMs ?? 1e3);
     log(JSON.stringify(job2, null, 2));
-    if (job2.status !== import_shared7.JobStatus.DONE) {
+    if (job2.status !== import_shared8.JobStatus.DONE) {
       throw new Error(`Job ${job2.jobId} \u7EC8\u6001\u4E3A ${job2.status}`);
     }
     return;
@@ -18187,7 +18474,7 @@ async function runManageCommand(action, argv, context) {
     return;
   }
   const job = await waitForTerminalJob(client, created.jobId, parseWaitTimeout(options), log, context.pollIntervalMs ?? 1e3);
-  if (job.status !== import_shared7.JobStatus.DONE) {
+  if (job.status !== import_shared8.JobStatus.DONE) {
     throw new Error(`Job ${job.jobId} \u7EC8\u6001\u4E3A ${job.status}`);
   }
   const stage = job.result && typeof job.result.stage === "string" ? job.result.stage : null;
@@ -18226,7 +18513,7 @@ async function run(argv, context = {}) {
   const [command, subcommand, ...rest] = argv;
   try {
     if (command === "version" || command === "--version" || command === "-v") {
-      log(import_shared10.VERSION);
+      log(import_shared11.VERSION);
       return 0;
     }
     if (command === "env") {

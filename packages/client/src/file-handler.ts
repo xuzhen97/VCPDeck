@@ -1,58 +1,36 @@
-import { resolve } from "node:path";
-import {
-	readdir,
-	stat,
-	readFile,
-	writeFile,
-	mkdir,
-	rm,
-	rename,
-	realpath,
-} from "node:fs/promises";
-import { platform } from "node:os";
-import { randomUUID } from "node:crypto";
 import type { Socket } from "socket.io-client";
-import { Events, FileErrorCode } from "@vcpdeck/shared";
-import type { JobDone } from "@vcpdeck/shared";
-import { discoverRoots } from "./filesystem-roots.js";
+import {
+	Events,
+	FileErrorCode,
+	parseFileJobPayload,
+	type JobDone,
+} from "@vcpdeck/shared";
+import {
+	deleteFile,
+	discoverRootsInfo,
+	getCurrentExecutionContext,
+	listFiles,
+	mapFsError,
+	mkdirFile,
+	moveFile,
+	readRangeFile,
+	readTextFile,
+	resolveSafePath,
+	statFile,
+	writeTextFile,
+} from "./fs-ops.js";
+import {
+	getSharedFsHelperClient,
+	shouldUsePrivilegedHelper,
+} from "./fs-helper-client.js";
 
-const isWin = platform() === "win32";
-const normPath = (p: string) => {
-	const s = resolve(p).replace(/\\/g, "/");
-	return isWin ? s.toLowerCase() : s;
-};
+export { resolveSafePath };
 
-/** 路径安全校验 + 规范化 */
-export async function resolveSafePath(
-	rootDir: string,
-	userPath: string,
-): Promise<string> {
-	const resolvedRoot = normPath(rootDir);
-	const resolved = normPath(resolve(resolvedRoot, userPath));
+const activeFileJobs = new Set<string>();
 
-	// root = "/" 时前缀就是 "/"，不用补斜杠
-	const prefix = resolvedRoot.endsWith("/") ? resolvedRoot : resolvedRoot + "/";
-	if (!resolved.startsWith(prefix) && resolved !== resolvedRoot) {
-		throw {
-			code: FileErrorCode.PATH_NOT_ALLOWED,
-			message: "Path escapes rootDir",
-		};
-	}
-
-	// realpath 防 symlink 逃逸（仅在文件已存在时有效）
-	try {
-		const real = normPath(await realpath(resolved));
-		if (!real.startsWith(prefix) && real !== resolvedRoot) {
-			throw {
-				code: FileErrorCode.PATH_NOT_ALLOWED,
-				message: "Symlink escapes rootDir",
-			};
-		}
-	} catch {
-		// 文件不存在时 realpath 抛错，前缀检查已覆盖
-	}
-
-	return resolved;
+/** 正在执行的轻量文件 Job id 快照（供心跳与租约对账合并）。 */
+export function getActiveFileJobIds(): string[] {
+	return [...activeFileJobs];
 }
 
 function emitDone(
@@ -78,7 +56,7 @@ function emitError(
 	} satisfies JobDone);
 }
 
-/** 处理轻量 fs 操作 */
+/** 处理轻量文件操作（按需自动经 Linux `--fs-helper` 提权或进程内执行）。 */
 export async function handleFileOp(
 	job: {
 		jobId: string;
@@ -88,156 +66,201 @@ export async function handleFileOp(
 	},
 	socket: Socket,
 ) {
-	const { jobId, type, payload } = job;
-	const rootDir = payload.rootDir as string;
+	const { jobId, type } = job;
+	activeFileJobs.add(jobId);
 
 	try {
+		let payload: Record<string, unknown>;
+		try {
+			payload = parseFileJobPayload(type, job.payload ?? {}, "dispatch");
+		} catch (err) {
+			emitError(
+				socket,
+				jobId,
+				type,
+				FileErrorCode.IO_ERROR,
+				err instanceof Error ? err.message : String(err),
+			);
+			return;
+		}
+
+		const useHelper = shouldUsePrivilegedHelper();
+		const helper = useHelper ? getSharedFsHelperClient() : null;
+		const executionContext = useHelper ? undefined : getCurrentExecutionContext();
+
+		let result: unknown;
 		switch (type) {
+			case "file.roots": {
+				result = helper
+					? await helper.call("roots")
+					: await discoverRootsInfo(executionContext);
+				break;
+			}
 			case "file.list": {
-				const safe = await resolveSafePath(rootDir, payload.path as string);
-				const dirents = await readdir(safe, { withFileTypes: true });
-				const results = await Promise.allSettled(
-					dirents.map(async (d) => {
-						const st = await stat(resolve(safe, d.name));
-						return {
-							name: d.name,
-							kind: (d.isDirectory() ? "dir" : "file") as "dir" | "file",
-							size: st.size,
-							mtime: st.mtime.toISOString(),
-						};
-					}),
-				);
-				const entries = results
-					.filter(
-						(
-							r,
-						): r is PromiseFulfilledResult<{
-							name: string;
-							kind: "dir" | "file";
-							size: number;
-							mtime: string;
-						}> => r.status === "fulfilled",
-					)
-					.map((r) => r.value);
-				emitDone(socket, jobId, type, { entries });
-				return;
+				result = helper
+					? await helper.call("list", {
+							rootDir: payload.rootDir,
+							path: payload.path,
+						})
+					: await listFiles(
+							payload.rootDir as string,
+							payload.path as string,
+							executionContext,
+						);
+				break;
 			}
 			case "file.stat": {
-				const safe = await resolveSafePath(rootDir, payload.path as string);
-				const st = await stat(safe);
-				emitDone(socket, jobId, type, {
-					name: (payload.path as string).split(/[/\\]/).pop() || "",
-					kind: (st.isDirectory() ? "dir" : "file") as "dir" | "file",
-					size: st.size,
-					mtime: st.mtime.toISOString(),
-				});
-				return;
+				result = helper
+					? await helper.call("stat", {
+							rootDir: payload.rootDir,
+							path: payload.path,
+						})
+					: await statFile(
+							payload.rootDir as string,
+							payload.path as string,
+							executionContext,
+						);
+				break;
 			}
 			case "file.readText": {
-				const maxBytes = (payload.maxBytes as number) ?? 262144;
-				const safe = await resolveSafePath(rootDir, payload.path as string);
-				const st = await stat(safe);
-				if (st.size > maxBytes) {
-					emitError(
-						socket,
-						jobId,
-						type,
-						FileErrorCode.SIZE_EXCEEDED,
-						`File larger than ${maxBytes} bytes`,
-					);
-					return;
-				}
-				const content = await readFile(safe, "utf8");
-				emitDone(socket, jobId, type, { content, size: st.size });
-				return;
+				result = helper
+					? await helper.call("readText", {
+							rootDir: payload.rootDir,
+							path: payload.path,
+							...(payload.maxBytes !== undefined
+								? { maxBytes: payload.maxBytes }
+								: {}),
+						})
+					: await readTextFile(
+							payload.rootDir as string,
+							payload.path as string,
+							typeof payload.maxBytes === "number"
+								? payload.maxBytes
+								: undefined,
+							executionContext,
+						);
+				break;
+			}
+			case "file.readRange": {
+				result = helper
+					? await helper.call("readRange", {
+							rootDir: payload.rootDir,
+							path: payload.path,
+							...(payload.offset !== undefined
+								? { offset: payload.offset }
+								: {}),
+							...(payload.length !== undefined
+								? { length: payload.length }
+								: {}),
+							...(payload.fromEnd !== undefined
+								? { fromEnd: payload.fromEnd }
+								: {}),
+						})
+					: await readRangeFile(
+							payload.rootDir as string,
+							payload.path as string,
+							{
+								offset:
+									typeof payload.offset === "number"
+										? payload.offset
+										: undefined,
+								length:
+									typeof payload.length === "number"
+										? payload.length
+										: undefined,
+								fromEnd:
+									typeof payload.fromEnd === "boolean"
+										? payload.fromEnd
+										: undefined,
+							},
+							executionContext,
+						);
+				break;
 			}
 			case "file.writeText": {
-				const safe = await resolveSafePath(rootDir, payload.path as string);
-				const content = payload.content as string;
-				const tmpPath = `${safe}.vcpdeck-tmp-${randomUUID()}`;
-				await writeFile(tmpPath, content, "utf8");
-				await rename(tmpPath, safe);
-				emitDone(socket, jobId, type, { path: safe });
-				return;
+				result = helper
+					? await helper.call("writeText", {
+							rootDir: payload.rootDir,
+							path: payload.path,
+							content: payload.content,
+							...(payload.expectedMtimeMs !== undefined
+								? { expectedMtimeMs: payload.expectedMtimeMs }
+								: {}),
+							...(payload.force !== undefined ? { force: payload.force } : {}),
+							...(payload.createOnly !== undefined
+								? { createOnly: payload.createOnly }
+								: {}),
+						})
+					: await writeTextFile(
+							payload.rootDir as string,
+							payload.path as string,
+							{
+								content: payload.content as string,
+								expectedMtimeMs:
+									typeof payload.expectedMtimeMs === "number"
+										? payload.expectedMtimeMs
+										: undefined,
+								force: payload.force === true,
+								createOnly: payload.createOnly === true,
+							},
+							executionContext,
+						);
+				break;
 			}
 			case "file.mkdir": {
-				const safe = await resolveSafePath(rootDir, payload.path as string);
-				await mkdir(safe, { recursive: true });
-				emitDone(socket, jobId, type, { path: safe });
-				return;
+				result = helper
+					? await helper.call("mkdir", {
+							rootDir: payload.rootDir,
+							path: payload.path,
+						})
+					: await mkdirFile(
+							payload.rootDir as string,
+							payload.path as string,
+							executionContext,
+						);
+				break;
 			}
 			case "file.delete": {
-				const safe = await resolveSafePath(rootDir, payload.path as string);
-				const recursive = payload.recursive === true;
-				if (!recursive) {
-					const st = await stat(safe).catch(() => null);
-					if (st?.isDirectory()) {
-						const ents = await readdir(safe);
-						if (ents.length > 0) {
-							emitError(
-								socket,
-								jobId,
-								type,
-								FileErrorCode.PATH_CONFLICT,
-								"Directory not empty; set recursive=true",
-							);
-							return;
-						}
-					}
-				}
-				await rm(safe, { recursive, force: true });
-				emitDone(socket, jobId, type, { path: safe });
-				return;
+				result = helper
+					? await helper.call("delete", {
+							rootDir: payload.rootDir,
+							path: payload.path,
+							recursive: payload.recursive === true,
+						})
+					: await deleteFile(
+							payload.rootDir as string,
+							payload.path as string,
+							payload.recursive === true,
+							executionContext,
+						);
+				break;
 			}
 			case "file.move": {
-				const src = await resolveSafePath(rootDir, payload.source as string);
-				const dest = await resolveSafePath(
-					rootDir,
-					payload.destination as string,
-				);
-				const overwrite = payload.overwrite === true;
-				if (!overwrite) {
-					try {
-						await stat(dest);
-						emitError(
-							socket,
-							jobId,
-							type,
-							FileErrorCode.PATH_CONFLICT,
-							"Destination exists; set overwrite=true",
+				result = helper
+					? await helper.call("move", {
+							rootDir: payload.rootDir,
+							source: payload.source,
+							destination: payload.destination,
+							overwrite: payload.overwrite === true,
+						})
+					: await moveFile(
+							payload.rootDir as string,
+							payload.source as string,
+							payload.destination as string,
+							payload.overwrite === true,
+							executionContext,
 						);
-						return;
-					} catch {
-						// dest 不存在，OK
-					}
-				}
-				await rename(src, dest);
-				emitDone(socket, jobId, type, { path: dest });
-				return;
-			}
-			case "file.roots": {
-				const roots = await discoverRoots();
-				emitDone(socket, jobId, type, { roots });
-				return;
+				break;
 			}
 			default:
 				throw new Error(`Unknown file op: ${type}`);
 		}
-	} catch (err: any) {
-		if (err.code && typeof err.code === "string") {
-			emitError(socket, jobId, type, err.code, err.message);
-			return;
-		}
-		const code =
-			(err as NodeJS.ErrnoException).code === "ENOENT"
-				? FileErrorCode.PATH_NOT_FOUND
-				: FileErrorCode.IO_ERROR;
-		emitError(
-			socket,
-			jobId,
-			type,
-			code,
-			code === FileErrorCode.PATH_NOT_FOUND ? "Path not found" : err.message,
-		);
+
+		emitDone(socket, jobId, type, result as Record<string, unknown>);
+	} catch (err) {
+		const mapped = mapFsError(err);
+		emitError(socket, jobId, type, mapped.code, mapped.message);
+	} finally {
+		activeFileJobs.delete(jobId);
 	}
 }

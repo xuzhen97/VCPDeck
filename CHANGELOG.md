@@ -6,6 +6,18 @@
 
 ### Added
 
+- **跨平台默认超管远程文件管理与现代化编辑预览（[ADR-0066](docs/adr/0066-privileged-remote-files-and-preview.md)）**：
+  - **Linux 默认特权文件 Helper**：标准 Linux（`systemd-root-equivalent`，`vcpdeck` 账户）在具备免密 sudo 时自动通过同入口子进程 `sudo -n <node> <entry> --fs-helper` 执行全部 `file.*` 与 `file.import`/`file.export` 操作，采用 stdio NDJSON 控制帧与 256 KiB 分块二进制流通信，零 Shell 拼装、空闲 60 秒自动退出，并在停机与自更新前主动销毁；存量 Linux 机器通过常规发版即可生效，无需重装迁移。Windows（`SYSTEM`）与 iStoreOS（`root`）保持进程内直调，非合规节点诚实降级并展示真实运行身份。
+  - **关键路径硬保护红线与平台分级轻确认**：Client 对 `file.delete` 与 `file.move`（源路径）强制拦截根目录、系统顶层目录本身及 Client 受管目录（`/opt/vcpdeck`、`C:\ProgramData\VCPDeck`）并返回 `PROTECTED_PATH`，同时允许自由操作其内部子文件与子目录；前端日常删除/覆盖改为一键确认弹窗（`mode="confirm"`）并内联展示稳定中文错误，顶层一级目录删除提供红色警示勾选框。
+  - **编辑安全与正文脱敏**：`file.writeText` / `file.readText` / `file.readRange` 正文改由 Server 有界内存（`FileEphemeralStoreService`，60s TTL / 32 MiB 上限）暂存，不再持久化进 SQLite；读取校验普通文件并支持 2 MiB 在线编辑、前 8 KiB 二进制嗅探、符号链接与权限/属主（`mode`/`uid`/`gid`）保留、`createOnly` 新建保护、`expectedMtimeMs` 并发写冲突检测（`FILE_MODIFIED`）以及 `EXDEV` 跨分区/跨盘移动。
+  - **大日志尾查、CodeMirror 6 与受鉴权富媒体预览**：新增 `file.readRange` 支持大日志文件尾部秒开与向前翻页；前端接入 CodeMirror 6（按扩展名懒加载高亮）、Markdown 源码/分屏/预览切换、自动选根、快捷入口、可编辑直达地址栏、新建文件、原地重命名、复制路径、拖拽上传与隐藏文件开关；图片/PDF/音视频复用 15 分钟过期的 `preview` 导出与受鉴权 `GET /api/storage/preview/:key(*)` 端点（`inline`、`nosniff`、`Range 206` 与 SVG/HTML CSP 沙箱）。
+
+### Fixed
+
+- **远程文件协议与调度加固**：补齐 Shared `parseFileJobPayload` 双端严格校验，修复 `resolveSafePath` 吞掉符号链接越界异常及 Windows 路径大小写丢失问题，`file.list` 改用 `lstat` 不再丢失失效符号链接；修复 `ClientGateway.handleJobDone` 未校对 `file.*` 报告 Socket 归属以及非 exec 错误分支丢弃下一条排队 `dispatch` 的缺陷；SDK 轻量文件操作启用快速轮询退避。
+
+### Added (历史条目)
+
 - **iStoreOS 24.10 x64 的 musl + procd Client（[ADR-0065](docs/adr/0065-istoreos-musl-procd-client.md)）**：新增可选 `linux-x64-musl` Client 构件（仅 Client、只提供全量，包内 `client/release-target.json` 描述符受签名清单的 `files` 覆盖），Client 用真实 EUID 与 libc 事实上报 `procd-root` / `direct-root` / `linux-x64-musl`，Server 存储并在机器页与 CLI 标注“procd · 直接 root（整机权限，非沙箱）”，不合规组合仍只给稳定原因而不推断。Launcher 按锁定的 Node 24 musl 构件维护私有运行时（安装器预置到 `runtime/<platform>/node-<version>-<sha256>`，缓存键含版本与 SHA-256，命中也要重跑并验证版本/架构/无 glibc，坏缓存会删除后重取一次），当前锁定官方 nodejs.org 的 `linux-x64-musl` Node 24 归档（版本与 SHA-256 固定）；musl `pty.node` 已在 iStoreOS 24.10.8 的临时 Alpine chroot 中按锁定上游源码编译、静态链接 libstdc++/libgcc，并通过真实 spawn/IO/resize/exit 冒烟。并新增 procd 服务定义、`client-procd-layout.cjs`、`client-procd-lifecycle.cjs`、`procd-archive.cjs`、`install-client-procd.cjs`、`install-client-procd-bootstrap.sh`、`uninstall-client-procd.cjs` 与 `upgrade-launcher-procd.cjs`，发版页在第三平台就绪时直接给出 iStoreOS 安装命令。安装以 Server 确认同身份上线（`registered`/`online`/版本/能力上报/`installationMode=procd-root`）为成功条件；Launcher 启动前用 bootId+PID+启动时间+UID 台账复证旧 Client，四元组成立先回收，账本存在但不可解析时拒绝启动（fail-closed）。`installation.mode=procd-root` 的 Client 以 root 运行，不是沙箱。**该路径已完成本地实现、单元/注入式测试，并在 24.10.8 真机通过平台门禁、musl PTY 编译/冒烟与完整安装（官方 bootstrap → procd-root 上线 → 在线验收，版本 0.23.20）；重启、冷启动与固件升级后的行为尚未验收。**
 
 - **Tailnet 管理最小集成（[ADR-0062](docs/adr/0062-tailnet-job-network-under-existing-architecture.md)）**：新增凭据导入/分页列表/删除、机器专用 `TailnetStatus` 与 `tailnet.manage` Typed Job（`inspect`/`ensure`），不改变现有 Job、Files、Storage、Terminal、FRP 数据面。Auth key 以 AES-256-GCM 密文存库，正文仅在当前注册 socket 上经 30 秒 TTL、单次 `requestId` 单播交付；Client 写入受限临时文件并在各终止路径清理。提供 `/api/tailnet`、SDK `client.tailnet`、CLI `vcpdeck tailnet keys|status|inspect|ensure`、设置中的全局 `Tailnet 凭据` 页和机器工作区独立 `Tailnet` 标签页（凭据统一在设置页导入/删除，机器页只选择凭据并执行操作）；自动安装仅限 Windows x64 管理员与 Ubuntu 22.04/24.04、Debian 12/13 x64（root 或免密 sudo 账户）+systemd，使用固定 `1.104.5` 官方构件并校验 SHA-256（Windows 另验 Authenticode），已有安装/身份时安全失败。

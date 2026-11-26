@@ -1315,4 +1315,57 @@ describe("ClientGateway tailnet 密钥交付", () => {
 			warn.mockRestore();
 		}
 	});
+
+	it("file.* JOB_DONE 校验 Socket 归属，错误分支正确派发下一条排队 Job，readText 广播不泄露正文", async () => {
+		const { gateway, jobService, emit } = makeGateway();
+		const wrongSocket = makeSocket("socket-wrong");
+		wrongSocket.data.clientId = "c2";
+		await gateway.handleJobDone(
+			{
+				jobId: "j-file",
+				type: "file.delete",
+				result: { path: "/tmp/a" },
+			} as never,
+			wrongSocket,
+		);
+		expect(jobService.markDone).not.toHaveBeenCalled();
+
+		const rightSocket = makeSocket("socket-right");
+		rightSocket.data.clientId = "c1";
+		jobService.markDone.mockResolvedValueOnce({
+			jobId: "next-queued",
+			clientId: "c1",
+			type: "file.list",
+			payload: { rootDir: "/", path: "." },
+			timeout: null,
+		});
+		await gateway.handleJobDone(
+			{
+				jobId: "j-err",
+				type: "file.delete",
+				error: { code: "PROTECTED_PATH", message: "blocked" },
+			} as never,
+			rightSocket,
+		);
+		expect(emit).toHaveBeenCalledWith(
+			"job:dispatch",
+			expect.objectContaining({ jobId: "next-queued" }),
+		);
+
+		await gateway.handleJobDone(
+			{
+				jobId: "j-read",
+				type: "file.readText",
+				result: { content: "TOP_SECRET", size: 10 },
+			} as never,
+			rightSocket,
+		);
+		expect(gateway.server.emit).toHaveBeenCalledWith(
+			Events.JOB_UPDATE,
+			expect.objectContaining({
+				jobId: "j-read",
+				result: { size: 10 },
+			}),
+		);
+	});
 });

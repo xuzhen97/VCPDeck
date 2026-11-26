@@ -12,6 +12,9 @@ import { detectLibc, detectReleasePlatform } from "./release-platform.js";
 import { getHeartbeat } from "./heartbeat.js";
 import { killJob, getRunningJobIds, getStatusReport } from "./executor.js";
 import { getActiveTransferJobIds } from "./transfer-handler.js";
+import { getActiveFileJobIds } from "./file-handler.js";
+import { runFsHelperMain } from "./fs-helper.js";
+import { shutdownFsHelper } from "./fs-helper-client.js";
 import { dispatch } from "./dispatcher.js";
 import {
 	detectInstallationInfo,
@@ -91,7 +94,11 @@ function main() {
 
 // Auto-run when executed directly: node dist/index.js
 if (require.main === module) {
-	main();
+	if (process.argv.includes("--fs-helper")) {
+		void runFsHelperMain();
+	} else {
+		main();
+	}
 }
 
 export interface ClientBridgeDeps {
@@ -353,12 +360,13 @@ export function connect(): Socket {
 		socket,
 		launcher: new ClientLauncher(),
 		serverBase: SERVER_BASE,
-		beforeApply: () => {
+		beforeApply: async () => {
 			// 更新前取消在途 Tailnet 管理任务：它们不是 executor Job，
 			// drain 无法等待，只能中止并让 handler 回传 interrupted。
 			for (const jobId of getActiveTailnetJobIds()) {
 				cancelTailnetJob(jobId);
 			}
+			await shutdownFsHelper();
 			return shutdownFrpRuntime();
 		},
 	});
@@ -398,6 +406,7 @@ export function connect(): Socket {
 	const shutdown = createShutdownRunner(() => [
 		() => shutdownFrpRuntime(),
 		() => terminalManager.shutdown(),
+		() => shutdownFsHelper(),
 	]);
 	for (const signal of ["SIGTERM", "SIGINT"] as const) {
 		process.on(signal, () => {
@@ -529,6 +538,7 @@ export function connect(): Socket {
 				Events.HEARTBEAT,
 				getHeartbeat([
 					...getRunningJobIds(),
+					...getActiveFileJobIds(),
 					...getActiveTransferJobIds(),
 					...getActiveTailnetJobIds(),
 				]),

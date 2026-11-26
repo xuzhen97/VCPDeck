@@ -812,11 +812,22 @@ export class ClientGateway implements OnModuleInit, OnModuleDestroy {
     }
 
     // ── 其他 Job 类型 ──
+    // 文件类 Job 校验当前 Socket 归属，防止同一 PSK 信任域内伪造其他 Client 的结果。
+    if (typeof type === "string" && type.startsWith("file.") && client) {
+      const owner = await this.jobService.findOwnerClientId(data.jobId);
+      if (!owner || owner !== (client.data.clientId as string | undefined)) {
+        return;
+      }
+    }
+
     // ── 非 exec error 终态 ──
     if (raw.error) {
       const errorCode: string = raw.error.code || "IO_ERROR";
       const errorMessage: string = raw.error.message || "";
-      await this.jobService.markDone(data.jobId, type, { errorCode, errorMessage });
+      const next = await this.jobService.markDone(data.jobId, type, {
+        errorCode,
+        errorMessage,
+      });
       this.server.emit(Events.JOB_UPDATE, {
         jobId: data.jobId,
         type,
@@ -825,6 +836,7 @@ export class ClientGateway implements OnModuleInit, OnModuleDestroy {
         errorMessage,
         result: undefined,
       } satisfies JobUpdate);
+      if (next) this.sendDispatch(next);
       return;
     }
 
@@ -852,11 +864,21 @@ export class ClientGateway implements OnModuleInit, OnModuleDestroy {
     }
 
     const next = await this.jobService.markDone(data.jobId, type, result);
+    let broadcastResult = result;
+    if (
+      (type === "file.readText" || type === "file.readRange") &&
+      result &&
+      typeof result === "object" &&
+      "content" in result
+    ) {
+      const { content: _omitted, ...rest } = result;
+      broadcastResult = rest;
+    }
     this.server.emit(Events.JOB_UPDATE, {
       jobId: data.jobId,
       type,
       status: JobStatus.DONE,
-      result,
+      result: broadcastResult,
     } satisfies JobUpdate);
     if (next) this.sendDispatch(next);
   }

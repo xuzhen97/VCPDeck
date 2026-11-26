@@ -4,6 +4,7 @@ import type { DispatchPayload } from "@vcpdeck/shared";
 import { ServerDrain } from "./server-drain.js";
 import { JobLogService } from "./job-log.service.js";
 import { TailnetKeyService } from "../tailnet/tailnet-key.service.js";
+import { FileEphemeralStoreService } from "./file-ephemeral-store.service.js";
 
 function safeJsonParse<T>(raw: string, fallback: T): T {
   try {
@@ -25,6 +26,8 @@ export class JobScheduler {
     @Optional() @Inject(JobLogService) private readonly jobLog?: JobLogService,
     // Tailnet 凭据结算（ADR-0062）；测试可省略
     @Optional() @Inject(TailnetKeyService) private readonly tailnetKeys?: TailnetKeyService,
+    // 文件正文有界内存暂存（ADR-0066）；测试可省略
+    @Optional() @Inject(FileEphemeralStoreService) private readonly ephemeralStore?: FileEphemeralStoreService,
   ) {}
 
   async tryDispatch(clientId: string): Promise<DispatchPayload | null> {
@@ -63,6 +66,30 @@ export class JobScheduler {
       }
     }
 
+    const parsedPayload = safeJsonParse<Record<string, unknown>>(pending.payload, {});
+
+    // file.writeText 正文不落库（ADR-0066）：派发前从内存取回正文；若因重启丢失则显式报错。
+    if (
+      pending.type === "file.writeText" &&
+      this.ephemeralStore &&
+      typeof parsedPayload.content !== "string"
+    ) {
+      const content = this.ephemeralStore.takeWriteContent(pending.id);
+      if (content === undefined) {
+        await this.prisma.job.updateMany({
+          where: { id: pending.id, status: "pending" },
+          data: {
+            status: "error",
+            errorCode: "EPHEMERAL_CONTENT_LOST",
+            errorMessage: "文件写入内容在排队期间已失效，请重新保存",
+            finishedAt: new Date(),
+          },
+        });
+        return this.tryDispatch(clientId);
+      }
+      parsedPayload.content = content;
+    }
+
     const startedAt = new Date();
     // 条件领取：只有把 pending 真正改成 running 的调度器可以派发，避免重复下发。
     const claimed = await this.prisma.job.updateMany({
@@ -86,7 +113,7 @@ export class JobScheduler {
       jobId: pending.id,
       clientId: pending.clientId,
       type: pending.type,
-      payload: safeJsonParse(pending.payload, {}),
+      payload: parsedPayload,
       timeout: pending.timeout ?? undefined,
     };
   }

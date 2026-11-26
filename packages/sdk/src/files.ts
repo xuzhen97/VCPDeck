@@ -1,29 +1,42 @@
-import type {
-	FileChangeResult,
-	FileExportSession,
-	FileListResult,
-	FileReadTextResult,
-	FileRootsResult,
-	FileStatResult,
-	FileTransferResult,
-	FileUploadSession,
-	FileUploadSessionCreate,
-	JobCreate,
-	JobCreateResult,
+import {
+	FILE_TEXT_MAX_BYTES,
+	type FileChangeResult,
+	type FileExportPurpose,
+	type FileExportSession,
+	type FileListResult,
+	type FileReadRangePayload,
+	type FileReadRangeResult,
+	type FileReadTextResult,
+	type FileRootsResult,
+	type FileStatResult,
+	type FileTransferResult,
+	type FileUploadSession,
+	type FileUploadSessionCreate,
+	type JobCreate,
+	type JobCreateResult,
 } from "@vcpdeck/shared";
 import type { createJobsApi } from "./jobs.js";
 import type { VcpDeckClient } from "./client.js";
 
 type JobsApi = ReturnType<typeof createJobsApi>;
 
+const FAST_FILE_POLL_DELAYS = [80, 150, 300, 600, 1000, 2000] as const;
+
 /** 创建远程文件 Job API。 */
 export function createFilesApi(
 	client: Pick<VcpDeckClient, "request">,
 	jobs: Pick<JobsApi, "create" | "wait">,
 ) {
-	async function run<T>(input: JobCreate, signal?: AbortSignal): Promise<T> {
+	async function run<T>(
+		input: JobCreate,
+		signal?: AbortSignal,
+		fast = true,
+	): Promise<T> {
 		const created = await jobs.create(input, signal);
-		const job = await jobs.wait(created.jobId, { signal });
+		const job = await jobs.wait(created.jobId, {
+			signal,
+			...(fast ? { delays: FAST_FILE_POLL_DELAYS } : {}),
+		});
 		if (job.status !== "done") throw job;
 		return job.result as T;
 	}
@@ -101,6 +114,12 @@ export function createFilesApi(
 					signal,
 				)
 			).roots,
+		/** 获取根目录列表、常用快捷入口与 Client 真实执行身份摘要。 */
+		rootsInfo: (clientId: string, signal?: AbortSignal) =>
+			run<FileRootsResult>(
+				{ clientId, type: "file.roots", payload: {} },
+				signal,
+			),
 		list: (
 			clientId: string,
 			rootDir: string,
@@ -125,7 +144,7 @@ export function createFilesApi(
 			clientId: string,
 			rootDir: string,
 			path: string,
-			maxBytes = 262144,
+			maxBytes = FILE_TEXT_MAX_BYTES,
 			signal?: AbortSignal,
 		) =>
 			run<FileReadTextResult>(
@@ -136,13 +155,53 @@ export function createFilesApi(
 				},
 				signal,
 			),
+		/** 分段/尾查只读接口，用于大日志文件秒开与翻页。 */
+		readRange: (
+			clientId: string,
+			payload: FileReadRangePayload,
+			signal?: AbortSignal,
+		) =>
+			run<FileReadRangeResult>(
+				{
+					clientId,
+					type: "file.readRange",
+					payload: { ...payload },
+				},
+				signal,
+			),
 		writeText: (
 			clientId: string,
-			payload: { rootDir: string; path: string; content: string },
+			payload: {
+				rootDir: string;
+				path: string;
+				content: string;
+				expectedMtimeMs?: number;
+				force?: boolean;
+				createOnly?: boolean;
+			},
 			signal?: AbortSignal,
 		) =>
 			run<FileChangeResult>(
 				{ clientId, type: "file.writeText", payload },
+				signal,
+			),
+		/** 创建新文件（若目标已存在则返回 PATH_CONFLICT）。 */
+		createFile: (
+			clientId: string,
+			payload: { rootDir: string; path: string; content?: string },
+			signal?: AbortSignal,
+		) =>
+			run<FileChangeResult>(
+				{
+					clientId,
+					type: "file.writeText",
+					payload: {
+						rootDir: payload.rootDir,
+						path: payload.path,
+						content: payload.content ?? "",
+						createOnly: true,
+					},
+				},
 				signal,
 			),
 		mkdir: (
@@ -170,12 +229,13 @@ export function createFilesApi(
 			run<FileChangeResult>({ clientId, type: "file.move", payload }, signal),
 		export: (
 			clientId: string,
-			payload: { rootDir: string; path: string },
+			payload: { rootDir: string; path: string; purpose?: FileExportPurpose },
 			signal?: AbortSignal,
 		) =>
 			run<FileTransferResult>(
 				{ clientId, type: "file.export", payload },
 				signal,
+				false,
 			),
 		import: (
 			clientId: string,
@@ -190,6 +250,7 @@ export function createFilesApi(
 			run<{ path: string; size: number; sha256: string }>(
 				{ clientId, type: "file.import", payload },
 				signal,
+				false,
 			),
 	};
 }

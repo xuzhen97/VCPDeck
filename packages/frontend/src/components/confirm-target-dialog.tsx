@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import {
 	Dialog,
@@ -16,8 +16,12 @@ interface ConfirmTargetDialogProps {
 	mode?: "type" | "confirm";
 	target: string;
 	title: string;
+	description?: ReactNode;
+	confirmLabel?: string;
+	confirmCheckboxLabel?: string;
+	busy?: boolean;
 	error?: string;
-	onConfirm: () => void;
+	onConfirm: () => void | Promise<void>;
 	onOpenChange: (open: boolean) => void;
 }
 
@@ -32,17 +36,27 @@ export function ConfirmTargetDialog({
 	mode = "type",
 	target,
 	title,
+	description,
+	confirmLabel,
+	confirmCheckboxLabel,
+	busy = false,
 	error,
 	onConfirm,
 	onOpenChange,
 }: ConfirmTargetDialogProps) {
 	const [value, setValue] = useState("");
+	const [checked, setChecked] = useState(false);
 
 	useEffect(() => {
-		if (!open) setValue("");
+		if (!open) {
+			setValue("");
+			setChecked(false);
+		}
 	}, [open]);
 
-	const canConfirm = mode === "confirm" ? true : value === target;
+	const targetMatched = mode === "confirm" ? true : value === target;
+	const checkboxSatisfied = !confirmCheckboxLabel || checked;
+	const canConfirm = !busy && targetMatched && checkboxSatisfied;
 
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
@@ -50,18 +64,24 @@ export function ConfirmTargetDialog({
 				<DialogTitle>{title}</DialogTitle>
 				{mode === "type" ? (
 					<DialogDescription>
-						此操作不可撤销。请输入完整目标{" "}
-						<strong className="text-foreground">{target}</strong>。
+						{description ?? (
+							<>
+								此操作不可撤销。请输入完整目标{" "}
+								<strong className="text-foreground">{target}</strong>。
+							</>
+						)}
 					</DialogDescription>
 				) : (
-					<DialogDescription>
-						此操作不可撤销。即将删除：
-						<div className="mt-2 rounded-md border border-border/60 bg-muted/40 px-3 py-2 text-sm">
-							<div
-								className="truncate font-medium text-foreground"
-								title={target}
-							>
-								{truncate(target, 24)}
+					<DialogDescription asChild>
+						<div className="text-sm text-muted-foreground">
+							{description ?? <span>此操作不可撤销。即将操作目标：</span>}
+							<div className="mt-2 rounded-md border border-border/60 bg-muted/40 px-3 py-2 text-sm">
+								<div
+									className="break-all font-mono font-medium text-foreground"
+									title={target}
+								>
+									{target.length > 96 ? truncate(target, 96) : target}
+								</div>
 							</div>
 						</div>
 					</DialogDescription>
@@ -77,6 +97,17 @@ export function ConfirmTargetDialog({
 						/>
 					</div>
 				)}
+				{confirmCheckboxLabel && (
+					<label className="mt-4 flex cursor-pointer items-start gap-2 rounded-md border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-400">
+						<input
+							type="checkbox"
+							className="mt-0.5 size-4 accent-red-500"
+							checked={checked}
+							onChange={(event) => setChecked(event.target.checked)}
+						/>
+						<span>{confirmCheckboxLabel}</span>
+					</label>
+				)}
 				{error && (
 					<p role="alert" className="mt-4 text-sm text-red-400">
 						{error}
@@ -86,6 +117,7 @@ export function ConfirmTargetDialog({
 					<Button
 						type="button"
 						variant="ghost"
+						disabled={busy}
 						onClick={() => onOpenChange(false)}
 					>
 						取消
@@ -94,9 +126,11 @@ export function ConfirmTargetDialog({
 						type="button"
 						variant="destructive"
 						disabled={!canConfirm}
-						onClick={onConfirm}
+						onClick={() => void onConfirm()}
 					>
-						{mode === "confirm" ? "删除" : "确认删除"}
+						{busy
+							? "处理中…"
+							: (confirmLabel ?? (mode === "confirm" ? "删除" : "确认删除"))}
 					</Button>
 				</div>
 			</DialogContent>

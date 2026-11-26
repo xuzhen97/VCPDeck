@@ -4,9 +4,21 @@ import { createHash, randomUUID } from "node:crypto";
 import { pipeline } from "node:stream/promises";
 import { Readable, Transform } from "node:stream";
 import type { Socket } from "socket.io-client";
-import { Events, FileErrorCode } from "@vcpdeck/shared";
-import type { JobDone, FileRef, FileExportSession } from "@vcpdeck/shared";
-import { resolveSafePath } from "./file-handler.js";
+import {
+	Events,
+	FILE_PREVIEW_MAX_BYTES,
+	FileErrorCode,
+	type FileExportPurpose,
+	type FileRef,
+	type JobDone,
+	type FileExportSession,
+} from "@vcpdeck/shared";
+import { mapFsError, resolveSafePath } from "./fs-ops.js";
+import {
+	getSharedFsHelperClient,
+	shouldUsePrivilegedHelper,
+	type FsHelperClient,
+} from "./fs-helper-client.js";
 
 const SERVER_BASE = process.env.VCPDECK_SERVER || "http://localhost:3001";
 
@@ -15,6 +27,7 @@ const EXPORT_CONTROL_HEADERS = {
 	"content-type": "application/json",
 	"x-vcpdeck-psk": CLIENT_PSK,
 };
+const HELPER_CHUNK_SIZE = 256 * 1024;
 
 /** 将相对 URL 转为绝对 URL；绝对 URL 必须与 Server 同源，防止拉取任意内网地址 */
 function absUrl(path: string): string {
@@ -182,6 +195,60 @@ function computeFileSha256(path: string): Promise<string> {
 	});
 }
 
+function createHelperReadStream(
+	helper: FsHelperClient,
+	rootDir: string,
+	path: string,
+	start: number,
+	endExclusive: number,
+): Readable {
+	let cursor = start;
+	return new Readable({
+		async read() {
+			if (cursor >= endExclusive) {
+				this.push(null);
+				return;
+			}
+			const toRead = Math.min(HELPER_CHUNK_SIZE, endExclusive - cursor);
+			try {
+				const res = await helper.call<{
+					dataBase64: string;
+					bytesRead: number;
+				}>("readChunk", { rootDir, path, offset: cursor, length: toRead });
+				if (res.bytesRead === 0) {
+					this.push(null);
+					return;
+				}
+				cursor += res.bytesRead;
+				this.push(Buffer.from(res.dataBase64, "base64"));
+			} catch (err) {
+				this.destroy(err instanceof Error ? err : new Error(String(err)));
+			}
+		},
+	});
+}
+
+async function computeSha256ViaHelper(
+	helper: FsHelperClient,
+	rootDir: string,
+	path: string,
+	total: number,
+): Promise<string> {
+	const hash = createHash("sha256");
+	let offset = 0;
+	while (offset < total) {
+		const toRead = Math.min(HELPER_CHUNK_SIZE, total - offset);
+		const res = await helper.call<{ dataBase64: string; bytesRead: number }>(
+			"readChunk",
+			{ rootDir, path, offset, length: toRead },
+		);
+		if (res.bytesRead === 0) break;
+		hash.update(Buffer.from(res.dataBase64, "base64"));
+		offset += res.bytesRead;
+	}
+	return hash.digest("hex");
+}
+
 function emitDone(
 	socket: Socket,
 	jobId: string,
@@ -232,8 +299,9 @@ export async function handleTransfer(
 			const path = payload.path as string;
 			const rootDir = payload.rootDir as string;
 			const uploadRef = payload.uploadRef as FileRef;
+			const purpose = payload.purpose as FileExportPurpose | undefined;
 
-			await handleExport(jobId, path, rootDir, uploadRef, socket);
+			await handleExport(jobId, path, rootDir, uploadRef, purpose, socket);
 			return;
 		}
 
@@ -257,22 +325,9 @@ export async function handleTransfer(
 		}
 
 		throw new Error(`Unknown transfer type: ${type}`);
-	} catch (err: any) {
-		if (err.code && typeof err.code === "string") {
-			emitError(socket, jobId, type, err.code, err.message);
-			return;
-		}
-		const code =
-			(err as NodeJS.ErrnoException).code === "ENOENT"
-				? FileErrorCode.PATH_NOT_FOUND
-				: FileErrorCode.IO_ERROR;
-		emitError(
-			socket,
-			jobId,
-			type,
-			code,
-			code === FileErrorCode.PATH_NOT_FOUND ? "Path not found" : err.message,
-		);
+	} catch (err) {
+		const mapped = mapFsError(err);
+		emitError(socket, jobId, type, mapped.code, mapped.message);
 	} finally {
 		activeTransfers.delete(jobId);
 	}
@@ -283,11 +338,47 @@ async function handleExport(
 	path: string,
 	rootDir: string,
 	uploadRef: FileRef,
+	purpose: FileExportPurpose | undefined,
 	socket: Socket,
 ) {
-	const safe = await resolveSafePath(rootDir, path);
-	const fileStat = await stat(safe);
-	const total = fileStat.size;
+	const useHelper = shouldUsePrivilegedHelper();
+	const helper = useHelper ? getSharedFsHelperClient() : null;
+
+	let safe = "";
+	let total = 0;
+
+	if (helper) {
+		const st = await helper.call<{ safePath: string; size: number }>(
+			"exportStat",
+			{ rootDir, path, ...(purpose ? { purpose } : {}) },
+		);
+		safe = st.safePath;
+		total = st.size;
+	} else {
+		safe = await resolveSafePath(rootDir, path);
+		const fileStat = await stat(safe);
+		if (typeof fileStat.isFile === "function" && !fileStat.isFile()) {
+			emitError(
+				socket,
+				jobId,
+				"file.export",
+				FileErrorCode.UNSUPPORTED_FILE_TYPE,
+				"仅支持导出普通文件",
+			);
+			return;
+		}
+		total = fileStat.size;
+		if (purpose === "preview" && total > FILE_PREVIEW_MAX_BYTES) {
+			emitError(
+				socket,
+				jobId,
+				"file.export",
+				FileErrorCode.SIZE_EXCEEDED,
+				`预览文件超过上限 (${FILE_PREVIEW_MAX_BYTES} bytes)`,
+			);
+			return;
+		}
+	}
 
 	// 直连模式：Client stat 文件后协商直传会话，分片 PUT 到 OSS，最后完成导出
 	if (uploadRef.direct) {
@@ -296,14 +387,18 @@ async function handleExport(
 			partSize: session.partSize,
 			readPart: async (_n, start, end): Promise<BodyInit> =>
 				Readable.toWeb(
-					createReadStream(safe, { start, end: end - 1 }),
+					helper
+						? createHelperReadStream(helper, rootDir, path, start, end)
+						: createReadStream(safe, { start, end: end - 1 }),
 				) as unknown as BodyInit,
 			onProgress: (loaded) =>
 				socket.emit(Events.JOB_PROGRESS, { jobId, loaded, total }),
 			refreshUrl: (partNumber) => refreshExportPartUrl(jobId, partNumber),
 		});
 		const key = await completeExportUpload(jobId, total);
-		const sha256 = await computeFileSha256(safe);
+		const sha256 = helper
+			? await computeSha256ViaHelper(helper, rootDir, path, total)
+			: await computeFileSha256(safe);
 		emitDone(socket, jobId, "file.export", {
 			fileId: uploadRef.id,
 			key,
@@ -313,7 +408,9 @@ async function handleExport(
 		return;
 	}
 
-	const fileStream = createReadStream(safe);
+	const fileStream = helper
+		? createHelperReadStream(helper, rootDir, path, 0, total)
+		: createReadStream(safe);
 	// 传输段进度 + sha256：用 Transform 计数（toWeb 与 data 监听器在同一流上互斥，
 	// 此前 hash 恒为空摘要且进度无法上报）
 	const hash = createHash("sha256");
@@ -370,7 +467,7 @@ async function handleExport(
 	emitDone(socket, jobId, "file.export", {
 		fileId: uploadRef.id,
 		key: uploaded?.key || uploadRef.key,
-		size: uploaded?.size ?? fileStat.size,
+		size: uploaded?.size ?? total,
 		sha256,
 	});
 }
@@ -384,29 +481,98 @@ async function handleImport(
 	overwrite: boolean,
 	socket: Socket,
 ) {
-	const safe = await resolveSafePath(rootDir, targetPath);
+	const useHelper = shouldUsePrivilegedHelper();
+	const helper = useHelper ? getSharedFsHelperClient() : null;
+
+	// safe: downloadRef.url 由 Server 签发（proxy）或由阿里云 getDownloadUrl 生成（direct）
+	const res = await fetch(
+		downloadRef.direct ? downloadRef.url : absUrl(downloadRef.url),
+		{ method: "GET" },
+	);
+	if (!res.ok) {
+		emitError(
+			socket,
+			jobId,
+			"file.import",
+			FileErrorCode.IO_ERROR,
+			`Download failed: HTTP ${res.status}`,
+		);
+		return;
+	}
+	const webBody = res.body as ReadableStream<Uint8Array>;
+	if (!webBody) throw new Error("Download response has no body");
+
+	if (helper) {
+		const { sessionId } = await helper.call<{ sessionId: string }>(
+			"importBegin",
+			{ rootDir, targetPath },
+		);
+		let loaded = 0;
+		let lastEmitAt = 0;
+		let lastEmitBytes = 0;
+		try {
+			const reader = webBody.getReader();
+			while (true) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				if (!value || value.byteLength === 0) continue;
+				const buf = Buffer.from(
+					value.buffer,
+					value.byteOffset,
+					value.byteLength,
+				);
+				await helper.call("importChunk", {
+					sessionId,
+					dataBase64: buf.toString("base64"),
+				});
+				loaded += buf.length;
+				const now = Date.now();
+				if (now - lastEmitAt >= 500 || loaded - lastEmitBytes >= 1024 * 1024) {
+					lastEmitAt = now;
+					lastEmitBytes = loaded;
+					socket.emit(Events.JOB_PROGRESS, {
+						jobId,
+						loaded,
+						total: expectedSize,
+					});
+				}
+			}
+			if (loaded !== lastEmitBytes) {
+				socket.emit(Events.JOB_PROGRESS, {
+					jobId,
+					loaded,
+					total: expectedSize,
+				});
+			}
+			const committed = await helper.call<{ path: string; size: number }>(
+				"importCommit",
+				{
+					sessionId,
+					rootDir,
+					targetPath,
+					expectedSize,
+					overwrite,
+				},
+			);
+			emitDone(socket, jobId, "file.import", {
+				path: committed.path,
+				key: downloadRef.key,
+				size: committed.size,
+			});
+			return;
+		} catch (err) {
+			await helper.call("importAbort", { sessionId }).catch(() => {});
+			throw err;
+		}
+	}
+
+	const safe = await resolveSafePath(rootDir, targetPath, { allowRoot: false });
 	const tmpPath = `${safe}.vcpdeck-tmp-${randomUUID()}`;
 	let loaded = 0;
 	let lastEmitAt = 0;
 	let lastEmitBytes = 0;
 
 	try {
-		// safe: downloadRef.url 由 Server 签发（proxy）或由阿里云 getDownloadUrl 生成（direct）
-		const res = await fetch(
-			downloadRef.direct ? downloadRef.url : absUrl(downloadRef.url),
-			{ method: "GET" },
-		);
-		if (!res.ok) {
-			emitError(
-				socket,
-				jobId,
-				"file.import",
-				FileErrorCode.IO_ERROR,
-				`Download failed: HTTP ${res.status}`,
-			);
-			return;
-		}
-
 		const tracker = new Transform({
 			transform(chunk: Buffer, _encoding, callback) {
 				const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
@@ -435,9 +601,6 @@ async function handleImport(
 				callback();
 			},
 		});
-		// fetch body 是 web ReadableStream，转为 Node stream 后再写入临时文件。
-		const webBody = res.body as ReadableStream<Uint8Array>;
-		if (!webBody) throw new Error("Download response has no body");
 		const nodeBody = Readable.fromWeb(webBody as any);
 		await pipeline(nodeBody, tracker, createWriteStream(tmpPath));
 

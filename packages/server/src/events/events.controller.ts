@@ -34,8 +34,12 @@ import type {
   FileUploadSessionCreate,
   ClientAnnotationsInput,
 } from "@vcpdeck/shared";
-import { JOB_LOG_LEVELS, type JobLogLevel } from "@vcpdeck/shared";
-import { parseClientAnnotationsInput } from "@vcpdeck/shared";
+import {
+	JOB_LOG_LEVELS,
+	parseClientAnnotationsInput,
+	parseFileJobPayload,
+	type JobLogLevel,
+} from "@vcpdeck/shared";
 
 const INVALID_JOB_PAYLOAD = "INVALID_JOB_PAYLOAD";
 
@@ -190,12 +194,18 @@ function normalizeAndValidateExecPayload(payload: Record<string, unknown>): Reco
       const type = body.type || "exec";
       let payload = body.payload || {};
 
-      // ── 仅对 exec 类型做校验与规范化 ──
+      // ── 仅对 exec 与 file.* 类型做严格校验与规范化 ──
       if (type === "exec") {
         try {
           payload = normalizeAndValidateExecPayload(payload);
         } catch (e: any) {
           throw new BadRequestException({ code: e.code || INVALID_JOB_PAYLOAD, message: e.message });
+        }
+      } else if (type.startsWith("file.")) {
+        try {
+          payload = parseFileJobPayload(type, payload, "request");
+        } catch (e: any) {
+          throw new BadRequestException({ code: INVALID_JOB_PAYLOAD, message: e.message });
         }
       }
 

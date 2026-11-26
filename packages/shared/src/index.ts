@@ -237,6 +237,7 @@ export enum JobType {
 	FILE_LIST = "file.list",
 	FILE_STAT = "file.stat",
 	FILE_READ_TEXT = "file.readText",
+	FILE_READ_RANGE = "file.readRange",
 	FILE_WRITE_TEXT = "file.writeText",
 	FILE_MKDIR = "file.mkdir",
 	FILE_DELETE = "file.delete",
@@ -567,6 +568,37 @@ export interface FileExportSession {
 }
 
 // ── File job payload ──
+import {
+	FILE_PATH_MAX_LENGTH,
+	FILE_PREVIEW_MAX_BYTES,
+	FILE_RANGE_MAX_BYTES,
+	FILE_TEXT_MAX_BYTES,
+	parseFileJobPayload,
+} from "./files.js";
+import type {
+	FileEntry,
+	FileExecutionContext,
+	FileExecutionMode,
+	FileExportPurpose,
+	FileReadRangePayload,
+	FileReadRangeResult,
+	FileShortcut,
+} from "./files.js";
+export {
+	FILE_PATH_MAX_LENGTH,
+	FILE_PREVIEW_MAX_BYTES,
+	FILE_RANGE_MAX_BYTES,
+	FILE_TEXT_MAX_BYTES,
+	parseFileJobPayload,
+	type FileEntry,
+	type FileExecutionContext,
+	type FileExecutionMode,
+	type FileExportPurpose,
+	type FileReadRangePayload,
+	type FileReadRangeResult,
+	type FileShortcut,
+};
+
 export interface FileListPayload {
 	path: string;
 	rootDir: string;
@@ -584,6 +616,9 @@ export interface FileWriteTextPayload {
 	path: string;
 	rootDir: string;
 	content: string;
+	expectedMtimeMs?: number;
+	force?: boolean;
+	createOnly?: boolean;
 }
 export interface FileMkdirPayload {
 	path: string;
@@ -604,6 +639,7 @@ export interface FileExportPayload {
 	path: string;
 	rootDir: string;
 	uploadRef: FileRef;
+	purpose?: FileExportPurpose;
 }
 export interface FileImportPayload {
 	targetPath: string;
@@ -616,29 +652,32 @@ export interface FileImportPayload {
 // ── File roots result ──
 export interface FileRootsResult {
 	roots: string[];
+	shortcuts?: FileShortcut[];
+	executionContext?: FileExecutionContext;
 }
 
 // ── File job result ──
 export interface FileListResult {
-	entries: {
-		name: string;
-		kind: "file" | "dir";
-		size: number;
-		mtime: string;
-	}[];
+	entries: FileEntry[];
+	executionContext?: FileExecutionContext;
 }
-export interface FileStatResult {
-	name: string;
-	kind: "file" | "dir";
-	size: number;
-	mtime: string;
-}
+export type FileStatResult = FileEntry & {
+	executionContext?: FileExecutionContext;
+};
 export interface FileReadTextResult {
 	content: string;
 	size: number;
+	mtimeMs?: number;
+	isBinary?: boolean;
+	lineEnding?: "lf" | "crlf";
+	mimeGuess?: string;
+	executionContext?: FileExecutionContext;
 }
 export interface FileChangeResult {
 	path: string;
+	size?: number;
+	mtimeMs?: number;
+	executionContext?: FileExecutionContext;
 }
 export interface FileTransferResult {
 	fileId: string;
@@ -655,6 +694,14 @@ export const FileErrorCode = {
 	IO_ERROR: "IO_ERROR",
 	SIZE_EXCEEDED: "SIZE_EXCEEDED",
 	SHA256_MISMATCH: "SHA256_MISMATCH",
+	PROTECTED_PATH: "PROTECTED_PATH",
+	PERMISSION_DENIED: "PERMISSION_DENIED",
+	FILE_BUSY: "FILE_BUSY",
+	FILE_MODIFIED: "FILE_MODIFIED",
+	BINARY_FILE: "BINARY_FILE",
+	UNSUPPORTED_FILE_TYPE: "UNSUPPORTED_FILE_TYPE",
+	ELEVATION_UNAVAILABLE: "ELEVATION_UNAVAILABLE",
+	EPHEMERAL_CONTENT_LOST: "EPHEMERAL_CONTENT_LOST",
 } as const;
 export type FileErrorCode = (typeof FileErrorCode)[keyof typeof FileErrorCode];
 

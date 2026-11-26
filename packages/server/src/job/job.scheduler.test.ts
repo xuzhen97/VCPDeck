@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { JobScheduler } from "./job.scheduler.js";
+import { FileEphemeralStoreService } from "./file-ephemeral-store.service.js";
 
 function prismaMock() {
 	return {
@@ -163,6 +164,69 @@ describe("JobScheduler", () => {
 			data: { queueWaitMs: number };
 		};
 		expect(recorded.data.queueWaitMs).toBeGreaterThanOrEqual(200);
+	});
+
+	it("file.writeText 从内存取回正文派发；重启丢失时终结为 EPHEMERAL_CONTENT_LOST", async () => {
+		const store = new FileEphemeralStoreService();
+		try {
+			store.putWriteContent("j-write", "PORT=8080\n");
+			const prisma = {
+				job: {
+					count: vi.fn().mockResolvedValue(0),
+					findFirst: vi
+						.fn()
+						.mockResolvedValueOnce({
+							id: "j-write",
+							clientId: "c1",
+							type: "file.writeText",
+							payload: JSON.stringify({ rootDir: "/", path: "etc/app.env" }),
+							timeout: null,
+							createdAt: new Date(),
+						})
+						.mockResolvedValueOnce({
+							id: "j-lost",
+							clientId: "c1",
+							type: "file.writeText",
+							payload: JSON.stringify({ rootDir: "/", path: "etc/lost.env" }),
+							timeout: null,
+							createdAt: new Date(),
+						})
+						.mockResolvedValueOnce(null),
+					updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+				},
+			} as never;
+			const scheduler = new JobScheduler(
+				prisma,
+				undefined,
+				undefined,
+				undefined,
+				store,
+			);
+
+			const first = await scheduler.tryDispatch("c1");
+			expect(first?.payload).toEqual({
+				rootDir: "/",
+				path: "etc/app.env",
+				content: "PORT=8080\n",
+			});
+
+			const second = await scheduler.tryDispatch("c1");
+			expect(second).toBeNull();
+			expect(
+				(prisma as { job: { updateMany: ReturnType<typeof vi.fn> } }).job
+					.updateMany,
+			).toHaveBeenCalledWith(
+				expect.objectContaining({
+					where: { id: "j-lost", status: "pending" },
+					data: expect.objectContaining({
+						status: "error",
+						errorCode: "EPHEMERAL_CONTENT_LOST",
+					}),
+				}),
+			);
+		} finally {
+			store.onModuleDestroy();
+		}
 	});
 });
 
