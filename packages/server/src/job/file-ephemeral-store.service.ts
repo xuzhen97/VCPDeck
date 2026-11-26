@@ -23,12 +23,24 @@ export class FileEphemeralStoreService implements OnModuleDestroy {
 	private totalBytes = 0;
 	private sweepTimer: ReturnType<typeof setInterval> | null = null;
 
-	constructor(
-		private readonly ttlMs: number = DEFAULT_TTL_MS,
-		private readonly maxTotalBytes: number = MAX_TOTAL_BYTES,
-	) {
+	private ttlMs: number = DEFAULT_TTL_MS;
+	private maxTotalBytes: number = MAX_TOTAL_BYTES;
+
+	/** 无参构造确保 tsc emitDecoratorMetadata 不会为 NestJS 生成原始类型 DI 参数。 */
+	constructor() {
 		this.sweepTimer = setInterval(() => this.sweep(), SWEEP_INTERVAL_MS);
 		(this.sweepTimer as { unref?: () => void }).unref?.();
+	}
+
+	/** 供单元测试构造自定义 TTL 与内存上限的实例。 */
+	static createForTest(
+		ttlMs = DEFAULT_TTL_MS,
+		maxTotalBytes = MAX_TOTAL_BYTES,
+	): FileEphemeralStoreService {
+		const instance = new FileEphemeralStoreService();
+		instance.ttlMs = ttlMs;
+		instance.maxTotalBytes = maxTotalBytes;
+		return instance;
 	}
 
 	onModuleDestroy(): void {

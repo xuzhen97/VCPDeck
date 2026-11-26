@@ -87,6 +87,8 @@ export class JobScheduler {
         });
         return this.tryDispatch(clientId);
       }
+      delete parsedPayload.contentBytes;
+      delete parsedPayload.contentSha256;
       parsedPayload.content = content;
     }
 

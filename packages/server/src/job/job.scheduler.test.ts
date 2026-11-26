@@ -179,7 +179,12 @@ describe("JobScheduler", () => {
 							id: "j-write",
 							clientId: "c1",
 							type: "file.writeText",
-							payload: JSON.stringify({ rootDir: "/", path: "etc/app.env" }),
+							payload: JSON.stringify({
+								rootDir: "/",
+								path: "etc/app.env",
+								contentBytes: 10,
+								contentSha256: "a".repeat(64),
+							}),
 							timeout: null,
 							createdAt: new Date(),
 						})

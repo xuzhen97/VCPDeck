@@ -687,8 +687,24 @@ async function testFileReadText(clientId, rootDir, filePath, expectedContent) {
 	const body = await res.json();
 	try {
 		const up = await waitForJobUpdate(body.jobId);
-		if (up.status === "done" && up.result?.content === expectedContent)
-			return pass("file.readText", `content matches, ${up.result.size} bytes`);
+		if (up.status === "done") {
+			// ADR-0066：SSE JOB_UPDATE 广播不携带文本正文，需通过 GET /api/jobs/:id 读取有界内存暂存正文
+			const { status: detailStatus, body: detail } = await apiJson(
+				"GET",
+				`/api/jobs/${body.jobId}`,
+			);
+			const content = detail?.result?.content;
+			if (
+				up.result?.content === undefined &&
+				detailStatus === 200 &&
+				content === expectedContent
+			)
+				return pass("file.readText", `content matches, ${detail.result.size} bytes`);
+			return fail(
+				"file.readText",
+				`sseContent=${String(up.result?.content)} detailStatus=${detailStatus} got="${content?.slice(0, 40)}"`,
+			);
+		}
 		fail(
 			"file.readText",
 			`status=${up.status} error=${up.errorCode} got="${up.result?.content?.slice(0, 40)}"`,
@@ -930,7 +946,8 @@ async function testFileImport(
 	try {
 		const up = await waitForJobUpdate(rdBody.jobId);
 		if (up.status === "done") {
-			const got = up.result?.content || "";
+			const { body: detail } = await apiJson("GET", `/api/jobs/${rdBody.jobId}`);
+			const got = detail?.result?.content || "";
 			if (
 				got === expectedContent ||
 				(typeof expectedContent === "string" && got.startsWith(expectedContent))
