@@ -2,7 +2,7 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
-## [Unreleased]
+## [0.24.0] - 2026-11-27
 
 ### Added
 
@@ -16,7 +16,9 @@
 
 - **远程文件协议与调度加固**：补齐 Shared `parseFileJobPayload` 双端严格校验，修复 `resolveSafePath` 吞掉符号链接越界异常及 Windows 路径大小写丢失问题，`file.list` 改用 `lstat` 不再丢失失效符号链接；修复 `ClientGateway.handleJobDone` 未校对 `file.*` 报告 Socket 归属以及非 exec 错误分支丢弃下一条排队 `dispatch` 的缺陷；SDK 轻量文件操作启用快速轮询退避。
 
-### Added (历史条目)
+## [0.23.5 - 0.23.20] - 2026-11-14
+
+### Added
 
 - **iStoreOS 24.10 x64 的 musl + procd Client（[ADR-0065](docs/adr/0065-istoreos-musl-procd-client.md)）**：新增可选 `linux-x64-musl` Client 构件（仅 Client、只提供全量，包内 `client/release-target.json` 描述符受签名清单的 `files` 覆盖），Client 用真实 EUID 与 libc 事实上报 `procd-root` / `direct-root` / `linux-x64-musl`，Server 存储并在机器页与 CLI 标注“procd · 直接 root（整机权限，非沙箱）”，不合规组合仍只给稳定原因而不推断。Launcher 按锁定的 Node 24 musl 构件维护私有运行时（安装器预置到 `runtime/<platform>/node-<version>-<sha256>`，缓存键含版本与 SHA-256，命中也要重跑并验证版本/架构/无 glibc，坏缓存会删除后重取一次），当前锁定官方 nodejs.org 的 `linux-x64-musl` Node 24 归档（版本与 SHA-256 固定）；musl `pty.node` 已在 iStoreOS 24.10.8 的临时 Alpine chroot 中按锁定上游源码编译、静态链接 libstdc++/libgcc，并通过真实 spawn/IO/resize/exit 冒烟。并新增 procd 服务定义、`client-procd-layout.cjs`、`client-procd-lifecycle.cjs`、`procd-archive.cjs`、`install-client-procd.cjs`、`install-client-procd-bootstrap.sh`、`uninstall-client-procd.cjs` 与 `upgrade-launcher-procd.cjs`，发版页在第三平台就绪时直接给出 iStoreOS 安装命令。安装以 Server 确认同身份上线（`registered`/`online`/版本/能力上报/`installationMode=procd-root`）为成功条件；Launcher 启动前用 bootId+PID+启动时间+UID 台账复证旧 Client，四元组成立先回收，账本存在但不可解析时拒绝启动（fail-closed）。`installation.mode=procd-root` 的 Client 以 root 运行，不是沙箱。**该路径已完成本地实现、单元/注入式测试，并在 24.10.8 真机通过平台门禁、musl PTY 编译/冒烟与完整安装（官方 bootstrap → procd-root 上线 → 在线验收，版本 0.23.20）；重启、冷启动与固件升级后的行为尚未验收。**
 
