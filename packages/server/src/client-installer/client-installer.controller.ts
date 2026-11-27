@@ -12,7 +12,7 @@ import {
 	Query,
 	Res,
 } from "@nestjs/common";
-import type { ActorContext, ReleasePlatform } from "@vcpdeck/shared";
+import type { ActorContext, RuntimePlatform } from "@vcpdeck/shared";
 import type { Response } from "express";
 import { Actor } from "../auth/actor.decorator.js";
 import { Public } from "../auth/public.decorator.js";
@@ -24,7 +24,7 @@ import {
 	ClientInstallerService,
 } from "./client-installer.service.js";
 
-function parsePlatform(value: unknown): ReleasePlatform {
+function parsePlatform(value: unknown): RuntimePlatform {
 	if (
 		value === "win-x64" ||
 		value === "linux-x64" ||

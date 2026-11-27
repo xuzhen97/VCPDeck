@@ -75,7 +75,24 @@ export const ReleaseArtifactErrorCode = {
 	DELTA_BASELINE_UNAVAILABLE: "DELTA_BASELINE_UNAVAILABLE",
 	ASSEMBLE_FAILED: "ASSEMBLE_FAILED",
 	RELEASE_ARTIFACTS_INCOMPLETE: "RELEASE_ARTIFACTS_INCOMPLETE",
+	DEPS_INSTALL_FAILED: "DEPS_INSTALL_FAILED",
 } as const;
+
+/** 目标机运行依赖交付模式（ADR-0067）。 */
+export type ReleaseArtifactDeps =
+	| { mode: "bundled" }
+	| { mode: "vendored"; dir: string }
+	| {
+			mode: "npm";
+			packageJson: string;
+			lockfile: string;
+			hash: string;
+			verifyEntries: string[];
+	  };
+
+/** Launcher 上报给业务进程/Server 的受支持特性白名单。 */
+export const LAUNCHER_FEATURES = ["universal-layout", "deps-cache"] as const;
+export type LauncherFeature = (typeof LAUNCHER_FEATURES)[number];
 
 /** 更新包 manifest（打包时生成，随 archive 携带） */
 export interface UpdateManifest {
@@ -97,12 +114,16 @@ export interface UpdateManifest {
 			entry: string;
 			/** 启动前钩子，如 "prisma db push" */
 			preStart?: string;
+			deps?: ReleaseArtifactDeps;
 		};
 		client?: {
 			dir: string;
 			entry: string;
+			deps?: ReleaseArtifactDeps;
 		};
 	};
+	/** 发布包布局：旧格式缺省或 "platform"，统一单包为 "universal" */
+	layout?: "platform" | "universal";
 	/** 清单协议版本（内容寻址方案起为 2；旧 full 包缺省视为 1） */
 	protocolVersion?: number;
 	/** 构件种类；旧 full 包缺省 */
@@ -176,7 +197,11 @@ export interface ReleaseClientEntry {
 }
 
 /** 发布包支持的目标平台（打包脚本产出对应的分发 zip） */
-export type ReleasePlatform = "win-x64" | "linux-x64" | "linux-x64-musl";
+export type ReleasePlatform =
+	| "win-x64"
+	| "linux-x64"
+	| "linux-x64-musl"
+	| "universal";
 
 /** Release 上传会话稳定错误码。 */
 export const ReleaseUploadErrorCode = {
@@ -386,6 +411,7 @@ const RELEASE_MANIFEST_KEY_ORDER = [
 	"launcher",
 	"sha256",
 	"artifacts",
+	"layout",
 ] as const;
 
 /** 判断清单文件路径是否为相对 apps/<version>/ 的安全 POSIX 路径。 */
@@ -495,6 +521,104 @@ export function parseReleaseDeltaManifest(value: unknown): ReleaseDeltaManifest 
 		fromVersion: value.fromVersion,
 		files: value.files.map(parseReleaseFileEntry),
 	};
+}
+
+/** 严格解析构件依赖描述；拒绝未知字段、非法路径与非法 sha256。 */
+export function parseReleaseArtifactDeps(value: unknown): ReleaseArtifactDeps {
+	if (!isRecord(value) || typeof value.mode !== "string") {
+		throw new Error("deps 必须为含 mode 的对象");
+	}
+	if (value.mode === "bundled") {
+		if (!hasOnlyKeys(value, ["mode"])) {
+			throw new Error("bundled 模式不得含额外字段");
+		}
+		return { mode: "bundled" };
+	}
+	if (value.mode === "vendored") {
+		if (!hasOnlyKeys(value, ["mode", "dir"])) {
+			throw new Error("vendored 模式必须且只能包含 mode/dir");
+		}
+		if (
+			typeof value.dir !== "string" ||
+			value.dir.length === 0 ||
+			value.dir.length > 256 ||
+			!isSafeReleaseFilePath(value.dir)
+		) {
+			throw new Error("deps.dir 应为安全相对 POSIX 路径");
+		}
+		return { mode: "vendored", dir: value.dir };
+	}
+	if (value.mode === "npm") {
+		if (
+			!hasOnlyKeys(value, [
+				"mode",
+				"packageJson",
+				"lockfile",
+				"hash",
+				"verifyEntries",
+			])
+		) {
+			throw new Error(
+				"npm 模式必须且只能包含 mode/packageJson/lockfile/hash/verifyEntries",
+			);
+		}
+		if (
+			typeof value.packageJson !== "string" ||
+			!isSafeReleaseFilePath(value.packageJson)
+		) {
+			throw new Error("deps.packageJson 应为安全相对路径");
+		}
+		if (
+			typeof value.lockfile !== "string" ||
+			!isSafeReleaseFilePath(value.lockfile)
+		) {
+			throw new Error("deps.lockfile 应为安全相对路径");
+		}
+		if (typeof value.hash !== "string" || !/^[a-f0-9]{64}$/.test(value.hash)) {
+			throw new Error("deps.hash 应为 64 位小写十六进制");
+		}
+		if (
+			!Array.isArray(value.verifyEntries) ||
+			value.verifyEntries.length === 0 ||
+			value.verifyEntries.length > 32 ||
+			value.verifyEntries.some(
+				(entry) => typeof entry !== "string" || !isSafeReleaseFilePath(entry),
+			)
+		) {
+			throw new Error("deps.verifyEntries 应为 1-32 条安全相对路径");
+		}
+		return {
+			mode: "npm",
+			packageJson: value.packageJson,
+			lockfile: value.lockfile,
+			hash: value.hash,
+			verifyEntries: [...value.verifyEntries],
+		};
+	}
+	throw new Error("deps.mode 必须为 bundled、vendored 或 npm");
+}
+
+/** 严格解析 Launcher 特性白名单列表（去重、上限 16 项、未知项拒绝）。 */
+export function parseLauncherFeatures(value: unknown): LauncherFeature[] {
+	if (!Array.isArray(value) || value.length > 16) {
+		throw new Error("launcherFeatures 必须为长度 0-16 的数组");
+	}
+	const out: LauncherFeature[] = [];
+	const seen = new Set<LauncherFeature>();
+	for (const item of value) {
+		if (
+			typeof item !== "string" ||
+			!(LAUNCHER_FEATURES as readonly string[]).includes(item)
+		) {
+			throw new Error(`launcherFeatures 含未知特性: ${String(item)}`);
+		}
+		const feature = item as LauncherFeature;
+		if (!seen.has(feature)) {
+			seen.add(feature);
+			out.push(feature);
+		}
+	}
+	return out;
 }
 
 /** 可用发布构件（旧记录允许缺失 availability）。 */

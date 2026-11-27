@@ -155,6 +155,30 @@ export class LauncherHttpClient {
 		}
 	}
 
+	/** 查询本机 Launcher 受支持特性；旧 Launcher 返回 404 时视为空集合。 */
+	async capabilities(): Promise<{ features: string[] }> {
+		const ctl = await this.readControl();
+		try {
+			const res = (await this.send(ctl, "GET", "/capabilities")) as {
+				features?: unknown;
+			};
+			if (!Array.isArray(res?.features)) return { features: [] };
+			return {
+				features: res.features.filter(
+					(item): item is string => typeof item === "string",
+				),
+			};
+		} catch (e) {
+			if (
+				e instanceof Error &&
+				e.message.startsWith("launcher /capabilities 失败: HTTP 404")
+			) {
+				return { features: [] };
+			}
+			throw e;
+		}
+	}
+
 	/** 查询后台准备状态。 */
 	async getPrepareStatus(): Promise<LauncherPrepareStatus> {
 		const ctl = await this.readControl();

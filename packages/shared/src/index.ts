@@ -126,7 +126,7 @@ import type { TerminalCapabilityStatus } from "./terminal.js";
 import type { FrpCapabilityStatus } from "./frp-runtime.js";
 import type { GitSshCapability } from "./git-ssh.js";
 import type { ClientAnnotations } from "./client-annotations.js";
-import type { ReleasePlatform } from "./update.js";
+import type { LauncherFeature, ReleasePlatform } from "./update.js";
 import type {
 	TailnetCapability,
 	TailnetSnapshot,
@@ -466,6 +466,8 @@ export interface ClientInfo {
 	};
 	/** 可选：Client 实际运行的发布目标平台（ADR-0065；旧 Client 缺省即未报告） */
 	releasePlatform?: ReleasePlatform;
+	/** 可选：Client 本机 Launcher 上报的特性（ADR-0067；旧 Client/Launcher 缺省即未报告） */
+	launcherFeatures?: LauncherFeature[];
 	/** 可选：安装模式摘要（旧 Client 缺省表示未报告，不推断为任何模式） */
 	installation?: MachineInstallationStatus;
 	/** 可选：操作者声明的公网地址与备注（ADR-0055；旧 Server 缺省即未补充） */

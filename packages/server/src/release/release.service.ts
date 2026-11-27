@@ -356,6 +356,9 @@ export function toReleaseInfo(row: ReleaseDbRow): ReleaseInfo {
 
 @Injectable()
 export class ReleaseService {
+	/** 按版本号串行化 clientStates 读-改-写，防止并发客户端更新互相覆盖。 */
+	private readonly clientStateLocks = new Map<string, Promise<void>>();
+
 	constructor(
 		@Inject(PrismaService) private readonly prisma: PrismaService,
 	) {}
@@ -621,48 +624,63 @@ export class ReleaseService {
 		reason?: string,
 		meta: { kind?: ReleaseFailureKind } = {},
 	): Promise<Record<string, ReleaseClientEntry>> {
-		const row = await this.prisma.release.findUnique({ where: { version } });
-		if (!row) {
-			throw new ReleaseError("RELEASE_NOT_FOUND", `release ${version} 不存在`);
-		}
-		const fallbackAt = row.updatedAt.toISOString();
-		let states: Record<string, ReleaseClientEntry> = {};
-		try {
-			const parsed = JSON.parse(row.clientStates) as Record<string, unknown>;
-			for (const [id, value] of Object.entries(parsed)) {
-				const entry = normalizeEntry(value, fallbackAt);
-				if (entry) states[id] = entry;
-			}
-		} catch {
-			states = {};
-		}
-		const previous = states[clientId];
-		const at = new Date().toISOString();
-		if (state === ReleaseClientState.DONE) {
-			states[clientId] = { state, ...(reason ? { reason } : {}), at };
-		} else if (state === ReleaseClientState.FAILED) {
-			const kind = meta.kind ?? previous?.kind;
-			states[clientId] = {
-				state,
-				...(reason ? { reason } : {}),
-				at,
-				...(kind ? { kind } : {}),
-				attempts: (previous?.attempts ?? 0) + 1,
-			};
-		} else {
-			states[clientId] = {
-				state,
-				...(reason ? { reason } : {}),
-				at,
-				...(previous?.kind ? { kind: previous.kind } : {}),
-				...(previous?.attempts ? { attempts: previous.attempts } : {}),
-			};
-		}
-		await this.prisma.release.update({
-			where: { version },
-			data: { clientStates: JSON.stringify(states) },
+		const previousLock = this.clientStateLocks.get(version) ?? Promise.resolve();
+		let releaseLock!: () => void;
+		const currentLock = new Promise<void>((resolve) => {
+			releaseLock = resolve;
 		});
-		return states;
+		const queued = previousLock.then(() => currentLock);
+		this.clientStateLocks.set(version, queued);
+		await previousLock;
+		try {
+			const row = await this.prisma.release.findUnique({ where: { version } });
+			if (!row) {
+				throw new ReleaseError("RELEASE_NOT_FOUND", `release ${version} 不存在`);
+			}
+			const fallbackAt = row.updatedAt.toISOString();
+			let states: Record<string, ReleaseClientEntry> = {};
+			try {
+				const parsed = JSON.parse(row.clientStates) as Record<string, unknown>;
+				for (const [id, value] of Object.entries(parsed)) {
+					const entry = normalizeEntry(value, fallbackAt);
+					if (entry) states[id] = entry;
+				}
+			} catch {
+				states = {};
+			}
+			const previous = states[clientId];
+			const at = new Date().toISOString();
+			if (state === ReleaseClientState.DONE) {
+				states[clientId] = { state, ...(reason ? { reason } : {}), at };
+			} else if (state === ReleaseClientState.FAILED) {
+				const kind = meta.kind ?? previous?.kind;
+				states[clientId] = {
+					state,
+					...(reason ? { reason } : {}),
+					at,
+					...(kind ? { kind } : {}),
+					attempts: (previous?.attempts ?? 0) + 1,
+				};
+			} else {
+				states[clientId] = {
+					state,
+					...(reason ? { reason } : {}),
+					at,
+					...(previous?.kind ? { kind: previous.kind } : {}),
+					...(previous?.attempts ? { attempts: previous.attempts } : {}),
+				};
+			}
+			await this.prisma.release.update({
+				where: { version },
+				data: { clientStates: JSON.stringify(states) },
+			});
+			return states;
+		} finally {
+			releaseLock();
+			if (this.clientStateLocks.get(version) === queued) {
+				this.clientStateLocks.delete(version);
+			}
+		}
 	}
 
 	/** 置为 failed（附安全错误摘要） */

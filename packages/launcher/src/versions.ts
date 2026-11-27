@@ -133,9 +133,20 @@ export class VersionStore {
 		}
 	}
 
-	/** 删除不完整版本目录 */
+	/** 删除版本目录（含先解除 node_modules symlink/junction 防止穿透共享缓存）。 */
 	async removeVersion(version: string): Promise<void> {
-		await this.fs.rm(this.versionDir(version));
+		const dir = this.versionDir(version);
+		for (const role of ["server", "client"] as const) {
+			const nm = join(dir, role, "node_modules");
+			try {
+				if (fs.lstatSync(nm).isSymbolicLink()) {
+					this.fs.unlinkSync(nm);
+				}
+			} catch {
+				// 链接不存在或由测试 mock fs 接管时跳过
+			}
+		}
+		await this.fs.rm(dir);
 	}
 
 	/** 版本目录存在性（解压结果校验用） */

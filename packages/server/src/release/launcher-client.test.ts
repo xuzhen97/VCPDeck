@@ -231,4 +231,18 @@ describe("LauncherHttpClient", () => {
 			expect(fetchImpl).toHaveBeenCalledTimes(1);
 		});
 	});
+
+	describe("capabilities", () => {
+		it("200 时返回 Launcher 特性列表，404（旧 Launcher）返回空集合", async () => {
+			fetchImpl.mockResolvedValueOnce(
+				jsonResponse({ features: ["universal-layout", "deps-cache"] }),
+			);
+			await expect(client.capabilities()).resolves.toEqual({
+				features: ["universal-layout", "deps-cache"],
+			});
+
+			fetchImpl.mockResolvedValueOnce(errResponse(404, "NOT_FOUND"));
+			await expect(client.capabilities()).resolves.toEqual({ features: [] });
+		});
+	});
 });

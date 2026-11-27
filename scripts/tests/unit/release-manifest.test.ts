@@ -390,6 +390,9 @@ describe("VARIANT_EXCLUDES（Task 4）", () => {
 				"server/node_modules/@libsql/linux-x64-musl/index.js",
 				"client/node_modules/@lydell/node-pty-linux-x64/index.js",
 				"client/node_modules/@lydell/node-pty-win32-x64/conpty.pdb",
+				"server/node_modules/pkg/index.d.ts",
+				"server/node_modules/pkg/index.d.ts.map",
+				"server/node_modules/pkg/index.js.map",
 				// 当前已退役 / 未来新增的对方平台原生依赖：无需改表也应被排除
 				"client/node_modules/@node-datachannel/linux-x64/index.node",
 				"client/node_modules/some-new-native-linux-x64/index.node",
@@ -404,8 +407,14 @@ describe("VARIANT_EXCLUDES（Task 4）", () => {
 				"win-x64 包不得含 linux 平台族条目",
 			);
 			assert.ok(
-				!names.some((n) => n.endsWith(".pdb")),
-				"不得含 .pdb 调试符号",
+				!names.some(
+					(n) =>
+						n.endsWith(".pdb") ||
+						n.endsWith(".d.ts") ||
+						n.endsWith(".d.ts.map") ||
+						n.endsWith(".js.map"),
+				),
+				"不得含 .pdb/.d.ts/.map 文件",
 			);
 			assert.ok(names.includes("server/dist/frp/win-x64/frps.exe"));
 			assert.ok(
@@ -416,7 +425,7 @@ describe("VARIANT_EXCLUDES（Task 4）", () => {
 		}
 	});
 
-	it("linux-x64 按平台族排除 win32/win-x64 绑定与 .pdb", async () => {
+	it("linux-x64 按平台族排除 win32/win-x64/musl 绑定与开发辅助文件", async () => {
 		const { VARIANT_EXCLUDES, collectFiles } = await packRelease;
 		for (const rule of VARIANT_EXCLUDES["linux-x64"]) {
 			assert.equal(rule.includes("/"), false, `不应枚举具体目录: ${rule}`);
@@ -425,10 +434,13 @@ describe("VARIANT_EXCLUDES（Task 4）", () => {
 		const dirs = makeDirs();
 		try {
 			for (const rel of [
-				"server/dist/frp/linux-x64/frps.gz",
-				"server/dist/frp/win-x64/frps.exe",
+				"client/dist/frp/linux-x64/frpc.gz",
+				"client/dist/frp/win-x64/frpc.exe",
 				"server/node_modules/@libsql/linux-x64-gnu/index.js",
+				"server/node_modules/@libsql/linux-x64-musl/index.node",
 				"server/node_modules/@libsql/win32-x64-msvc/index.js",
+				"server/node_modules/pkg/index.d.ts",
+				"server/node_modules/pkg/index.js.map",
 				"client/node_modules/@lydell/node-pty-linux-x64/index.js",
 				"client/node_modules/@lydell/node-pty-win32-x64/conpty.pdb",
 				"client/node_modules/some-new-native-win32-x64/index.node",
@@ -439,10 +451,24 @@ describe("VARIANT_EXCLUDES（Task 4）", () => {
 				(f) => f.name,
 			);
 			assert.ok(
-				!names.some((n) => n.includes("win32") || n.includes("win-x64")),
-				"linux-x64 包不得含 win 平台族条目",
+				!names.some(
+					(n) =>
+						n.includes("win32") ||
+						n.includes("win-x64") ||
+						n.includes("linux-x64-musl"),
+				),
+				"linux-x64 包不得含 win 或 musl 原生条目",
 			);
-			assert.ok(names.includes("server/dist/frp/linux-x64/frps.gz"));
+			assert.ok(
+				!names.some(
+					(n) =>
+						n.endsWith(".pdb") ||
+						n.endsWith(".d.ts") ||
+						n.endsWith(".d.ts.map") ||
+						n.endsWith(".js.map"),
+				),
+			);
+			assert.ok(names.includes("client/dist/frp/linux-x64/frpc.gz"));
 			assert.ok(
 				names.includes("server/node_modules/@libsql/linux-x64-gnu/index.js"),
 			);
@@ -782,12 +808,11 @@ async function makeVariantStage(): Promise<{
 	const dirs = makeDirs();
 	const elfs = new Map<string, Buffer>([
 		["client/dist/frp/linux-x64/frpc", Buffer.from("FRPC-ELF")],
-		["server/dist/frp/linux-x64/frps", Buffer.from("FRPS-ELF-LONGER")],
 	]);
 	writeStageFile(dirs.staging, "bin/app", "app");
 	writeStageFile(dirs.staging, "launcher/dist/main.js", "ldr");
 	writeStageFile(dirs.staging, "bin/app.pdb", "pdb");
-	writeStageFile(dirs.staging, "server/dist/frp/win-x64/frps.exe", "win-exe");
+	writeStageFile(dirs.staging, "client/dist/frp/win-x64/frpc.exe", "win-exe");
 	writeStageFile(
 		dirs.staging,
 		"server/node_modules/@lydell/node-pty-win32-x64/product.node",
@@ -848,7 +873,7 @@ describe("createArchive 按 variant 自洽清单（Task 4 收尾）", () => {
 				// 排序数组相等同时约束长度与元素，即双向严格互等。
 				assert.deepEqual([...listed].sort(), [...packed].sort());
 				assert.ok(packed.has("bin/app"));
-				assert.ok(packed.has("server/dist/frp/win-x64/frps.exe"));
+				assert.ok(packed.has("client/dist/frp/win-x64/frpc.exe"));
 				assert.equal(
 					packed.has("server/node_modules/@libsql/linux-x64-gnu/binding.node"),
 					false,
@@ -883,10 +908,22 @@ describe("createArchive 按 variant 自洽清单（Task 4 收尾）", () => {
 		}
 	});
 
-	it("linux-x64 清单与包内非元数据条目双向互等，2 个裸 ELF 元信息正确", async () => {
-		const { createArchive } = await packRelease;
+	it("linux-x64 清单与包内非元数据条目双向互等，仅注入 frpc 裸 ELF 且不重复保留 .gz", async () => {
+		const { createArchive, resolveExternalDeps } = await packRelease;
 		const { dirs, elfs } = await makeVariantStage();
 		try {
+			const serverDeps = resolveExternalDeps("server");
+			const clientDeps = resolveExternalDeps("client");
+			for (const ver of [
+				...Object.values(serverDeps),
+				...Object.values(clientDeps),
+			]) {
+				assert.equal(
+					/^[~^]/.test(ver),
+					false,
+					`resolveExternalDeps 应返回精确版本而非范围: ${ver}`,
+				);
+			}
 			await withPrivateKeyEnv(privateKeyPem, undefined, async () => {
 				const zipPath = await createArchive(
 					dirs.staging,
@@ -907,6 +944,11 @@ describe("createArchive 按 variant 自洽清单（Task 4 收尾）", () => {
 				const listed = new Set(files.map((file) => file.path));
 				const packed = new Set(nonMetadataNames(entries));
 				assert.deepEqual([...listed].sort(), [...packed].sort());
+				assert.equal(
+					packed.has("client/dist/frp/linux-x64/frpc.gz"),
+					false,
+					"linux-x64 zip 不应重复保留 frpc.gz",
+				);
 				for (const [entry, payload] of elfs) {
 					const listedElf = files.find((file) => file.path === entry);
 					assert.ok(listedElf, `裸 ELF 应在清单内: ${entry}`);

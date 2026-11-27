@@ -3,28 +3,40 @@ import {
 	clientReleasePlatform,
 	parseMuslReleaseTarget,
 	parseReleasePlatform,
+	parseRuntimePlatform,
 	RELEASE_PLATFORMS,
+	releaseFileApplies,
 	REQUIRED_RELEASE_PLATFORMS,
+	RUNTIME_PLATFORMS,
 	selectClientReleaseArchive,
 } from "./release-target.js";
 import type { ReleaseInfo } from "./update.js";
 
 describe("发布目标平台（ADR-0065）", () => {
-	it("识别 musl 平台，拒绝拼错值与空值", () => {
+	it("识别 musl 与 universal 平台，拒绝拼错值与空值", () => {
 		expect(parseReleasePlatform("linux-x64-musl")).toBe("linux-x64-musl");
 		expect(parseReleasePlatform("win-x64")).toBe("win-x64");
 		expect(parseReleasePlatform("linux-x64")).toBe("linux-x64");
+		expect(parseReleasePlatform("universal")).toBe("universal");
+		expect(parseRuntimePlatform("linux-x64-musl")).toBe("linux-x64-musl");
+		expect(() => parseRuntimePlatform("universal")).toThrow();
 		expect(() => parseReleasePlatform("linux-arm64-musl")).toThrow();
 		expect(() => parseReleasePlatform("linux-x64-musl ")).toThrow();
 		expect(() => parseReleasePlatform(undefined)).toThrow();
 	});
 
-	it("常规发布必须齐备的平台不含 musl，musl 仍属已知平台", () => {
+	it("常规发布必须齐备的平台不含 musl/universal，RELEASE_PLATFORMS 包含四者", () => {
 		expect([...REQUIRED_RELEASE_PLATFORMS]).toEqual(["win-x64", "linux-x64"]);
+		expect([...RUNTIME_PLATFORMS]).toEqual([
+			"win-x64",
+			"linux-x64",
+			"linux-x64-musl",
+		]);
 		expect([...RELEASE_PLATFORMS]).toEqual([
 			"win-x64",
 			"linux-x64",
 			"linux-x64-musl",
+			"universal",
 		]);
 	});
 
@@ -36,10 +48,32 @@ describe("发布目标平台（ADR-0065）", () => {
 		expect(clientReleasePlatform("linux")).toBe("linux-x64");
 		expect(clientReleasePlatform("win32", "win-x64")).toBe("win-x64");
 		expect(clientReleasePlatform("win32")).toBe("win-x64");
+		expect(clientReleasePlatform("linux", "universal")).toBeUndefined();
 		expect(clientReleasePlatform("win32", "linux-x64-musl")).toBeUndefined();
 		expect(clientReleasePlatform("linux", "win-x64")).toBeUndefined();
 		expect(clientReleasePlatform("darwin", "win-x64")).toBeUndefined();
 		expect(clientReleasePlatform("darwin")).toBeUndefined();
+	});
+
+	it("releaseFileApplies 按角色与平台严格过滤通用包条目", () => {
+		expect(releaseFileApplies("manifest.json", "server", "linux-x64")).toBe(false);
+		expect(releaseFileApplies("delta.json", "client", "win-x64")).toBe(false);
+		expect(releaseFileApplies("manifest.json.sig", "client", "win-x64")).toBe(false);
+		expect(releaseFileApplies("launcher/dist/main.js", "server", "win-x64")).toBe(true);
+		expect(releaseFileApplies("launcher/dist/main.js", "client", "linux-x64-musl")).toBe(true);
+		expect(releaseFileApplies("server/dist/main.js", "server", "linux-x64")).toBe(true);
+		expect(releaseFileApplies("server/dist/main.js", "client", "linux-x64")).toBe(false);
+		expect(releaseFileApplies("client/dist/index.js", "client", "win-x64")).toBe(true);
+		expect(releaseFileApplies("client/dist/index.js", "server", "win-x64")).toBe(false);
+		expect(releaseFileApplies("client/dist/frp/win-x64/frpc.exe", "client", "win-x64")).toBe(true);
+		expect(releaseFileApplies("client/dist/frp/win-x64/frpc.exe", "client", "linux-x64")).toBe(false);
+		expect(releaseFileApplies("client/dist/frp/linux-x64/frpc", "client", "linux-x64")).toBe(true);
+		expect(releaseFileApplies("client/dist/frp/linux-x64/frpc", "client", "linux-x64-musl")).toBe(true);
+		expect(releaseFileApplies("client/native/linux-x64/node_modules/a.js", "client", "linux-x64")).toBe(true);
+		expect(releaseFileApplies("client/native/linux-x64/node_modules/a.js", "client", "linux-x64-musl")).toBe(false);
+		expect(releaseFileApplies("client/native/linux-x64-musl/release-target.json", "client", "linux-x64-musl")).toBe(true);
+		expect(releaseFileApplies("client/native/linux-x64-musl/release-target.json", "client", "linux-x64")).toBe(false);
+		expect(releaseFileApplies("other/file.txt", "client", "win-x64")).toBe(false);
 	});
 });
 

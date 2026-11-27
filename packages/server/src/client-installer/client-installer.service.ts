@@ -10,7 +10,7 @@ import {
 	type ActorContext,
 	type ClientInstallationComplianceReason,
 	type ClientInfo,
-	type ReleasePlatform,
+	type RuntimePlatform,
 } from "@vcpdeck/shared";
 import { ClientService } from "../client/client.service.js";
 import { clientPsk } from "../client/client-psk.js";
@@ -27,7 +27,7 @@ const ClientInstallerErrorCode = {
 	PSK_INVALID: "CLIENT_INSTALLER_PSK_INVALID",
 } as const;
 /** ADR-0065：三平台均在此入口暴露；musl 复用同一配置/预检通道，但安装与低层脚本独立。 */
-type ClientInstallerPlatform = ReleasePlatform;
+type ClientInstallerPlatform = RuntimePlatform;
 export interface ClientInstallerConfigInfo {
 	enabled: boolean;
 	updatedAt: string | null;
@@ -74,7 +74,7 @@ function buildMigrationSummary(clients: ClientInfo[]) {
 export interface ClientInstallerPreflight {
 	serverVersion: string;
 	releaseVersion: string;
-	platform: ReleasePlatform;
+	platform: ClientInstallerPlatform;
 	archiveSize: number;
 	installerUrl: string;
 	installerSha256: string;
@@ -89,7 +89,7 @@ export interface ClientInstallerPreflight {
 export interface ClientInstallerBootstrap {
 	serverVersion: string;
 	releaseVersion: string;
-	platform: ReleasePlatform;
+	platform: ClientInstallerPlatform;
 	archiveUrl: string;
 	archiveSha256: string;
 	archiveSize: number;
@@ -200,7 +200,7 @@ export class ClientInstallerService {
 	}
 
 	async preflight(platform: ClientInstallerPlatform): Promise<ClientInstallerPreflight> {
-		const releasePlatform: ReleasePlatform = platform;
+		const releasePlatform = platform;
 		const release = await this.requireReadyRelease(releasePlatform);
 		const archive = release.archives[releasePlatform];
 		if (!archive || !isReleaseArchiveAvailable(archive)) {
@@ -242,7 +242,7 @@ export class ClientInstallerService {
 	}
 
 	async bootstrap(platform: ClientInstallerPlatform): Promise<ClientInstallerBootstrap> {
-		const releasePlatform: ReleasePlatform = platform;
+		const releasePlatform = platform;
 		const release = await this.requireReadyRelease(releasePlatform);
 		const archive = release.archives[releasePlatform];
 		if (!archive || !isReleaseArchiveAvailable(archive)) {
@@ -310,7 +310,7 @@ export class ClientInstallerService {
 		);
 	}
 
-	private async requireReadyRelease(platform: ReleasePlatform) {
+	private async requireReadyRelease(platform: ClientInstallerPlatform) {
 		await this.requireEnabled();
 		const release = await this.releases.findByVersion(VERSION);
 		if (!release || release.status !== ReleaseStatus.DONE) {

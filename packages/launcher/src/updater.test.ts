@@ -12,7 +12,9 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	canonicalReleaseManifestJson,
+	CONTROL_PROTOCOL_VERSION,
 	ReleaseArtifactErrorCode,
+	type RuntimePlatform,
 } from "@vcpdeck/shared";
 import { Updater, type UpdaterDeps } from "./updater.js";
 
@@ -39,6 +41,8 @@ interface MockedDeps {
 	probeRetries: number;
 	probeIntervalMs: number;
 	acceptsDelta: boolean;
+	runtimePlatform?: RuntimePlatform;
+	ensureArtifactDeps?: MockFn;
 	validatePreparedTarget: MockFn;
 }
 
@@ -712,6 +716,221 @@ describe("目标验证钩子与 musl 拒绝 delta（Task 5）", () => {
 
 		expect(deps.downloadZip).toHaveBeenCalledWith(
 			"http://server/full.zip",
+			expect.any(String),
+		);
+	});
+
+	it("多条本地可用 delta 候选按 size 升序选择最小包，而非列表首条", async () => {
+		const deps = makeDeps();
+		for (const v of ["1.0.0", "1.1.0"]) {
+			const dir = deps.versions.versionDir(v);
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, "manifest.json"), JSON.stringify(legacyManifest(v)));
+		}
+		deps.versions.exists.mockImplementation(
+			(v: string) => v === "1.0.0" || v === "1.1.0",
+		);
+		deps.verifySha256.mockResolvedValue(true);
+		const updater = new Updater(deps as unknown as UpdaterDeps);
+
+		await updater.prepare({
+			version: "1.2.1",
+			url: "http://server/full.zip",
+			sha256: "f".repeat(64),
+			candidates: [
+				{
+					fromVersion: "1.1.0",
+					url: "http://server/delta-1.1.0.zip",
+					sha256: "1".repeat(64),
+					size: 5000,
+				},
+				{
+					fromVersion: "1.0.0",
+					url: "http://server/delta-1.0.0.zip",
+					sha256: "2".repeat(64),
+					size: 900,
+				},
+			],
+		});
+
+		expect(deps.downloadZip).toHaveBeenCalledTimes(1);
+		expect(deps.downloadZip).toHaveBeenCalledWith(
+			"http://server/delta-1.0.0.zip",
+			expect.any(String),
+		);
+	});
+
+	it("universal full 与 delta 按 runtimePlatform 与 artifact 过滤文件，Client 不落盘 server/", async () => {
+		const kp = signingKey();
+		process.env[ENV_KEY] = kp.publicPem;
+		const fullFilesContent: Record<string, string> = {
+			"client/dist/index.js": "client-v1",
+			"client/native/win-x64/node_modules/pty.node": "win-pty",
+			"client/native/linux-x64/node_modules/pty.node": "linux-pty",
+			"server/dist/main.js": "server-v1",
+		};
+		const fullFiles = Object.entries(fullFilesContent).map(([p, c]) =>
+			fileEntry(p, c),
+		);
+		const fullManifest: Record<string, unknown> = {
+			version: "1.2.0",
+			nodeVersion: ">=24",
+			launcherMinVersion: "0.0.0",
+			sha256: "",
+			protocolVersion: CONTROL_PROTOCOL_VERSION,
+			layout: "universal",
+			artifacts: {
+				server: { dir: "server", entry: "dist/main.js" },
+				client: { dir: "client", entry: "dist/index.js" },
+			},
+			files: fullFiles,
+		};
+		const fullSig = kp.signManifest(fullManifest);
+
+		const deps = makeDeps({
+			artifact: "client",
+			runtimePlatform: "win-x64",
+			extractZip: vi.fn(async (zip: string, destDir: string) => {
+				if (zip.includes("-full-")) {
+					writeSignedFullPackage(destDir, fullManifest, fullFilesContent, fullSig);
+					return;
+				}
+				const deltaFilesContent: Record<string, string> = {
+					"client/dist/index.js": "client-v2",
+					"server/dist/main.js": "server-v2",
+				};
+				const deltaFiles = [
+					fileEntry("client/dist/index.js", "client-v2"),
+					fileEntry(
+						"client/native/win-x64/node_modules/pty.node",
+						"win-pty",
+					),
+					fileEntry(
+						"client/native/linux-x64/node_modules/pty.node",
+						"linux-pty",
+					),
+					fileEntry("server/dist/main.js", "server-v2"),
+				];
+				const deltaManifest: Record<string, unknown> = {
+					version: "1.2.1",
+					fromVersion: "1.2.0",
+					kind: "delta",
+					protocolVersion: CONTROL_PROTOCOL_VERSION,
+					files: deltaFiles,
+				};
+				const deltaSig = kp.signManifest(deltaManifest);
+				mkdirSync(destDir, { recursive: true });
+				writeFileSync(join(destDir, "delta.json"), JSON.stringify(deltaManifest));
+				writeFileSync(join(destDir, "delta.json.sig"), deltaSig);
+				for (const [rel, body] of Object.entries(deltaFilesContent)) {
+					const p = join(destDir, rel);
+					mkdirSync(dirname(p), { recursive: true });
+					writeFileSync(p, body);
+				}
+			}),
+		});
+		deps.verifySha256.mockResolvedValue(true);
+		const updater = new Updater(deps as unknown as UpdaterDeps);
+
+		await updater.prepare({
+			version: "1.2.0",
+			url: "http://server/full-1.2.0.zip",
+			sha256: "a".repeat(64),
+		});
+
+		const v120 = deps.versions.versionDir("1.2.0");
+		expect(readFileSync(join(v120, "client", "dist", "index.js"), "utf8")).toBe(
+			"client-v1",
+		);
+		expect(
+			existsSync(join(v120, "client", "native", "win-x64", "node_modules", "pty.node")),
+		).toBe(true);
+		expect(
+			existsSync(join(v120, "client", "native", "linux-x64")),
+		).toBe(false);
+		expect(existsSync(join(v120, "server"))).toBe(false);
+
+		deps.versions.exists.mockImplementation((v: string) => v === "1.2.0");
+		await updater.prepare({
+			version: "1.2.1",
+			url: "http://server/full-1.2.1.zip",
+			sha256: "b".repeat(64),
+			candidates: [
+				{
+					fromVersion: "1.2.0",
+					url: "http://server/delta-1.2.1.zip",
+					sha256: "c".repeat(64),
+					size: 100,
+				},
+			],
+		});
+
+		const v121 = deps.versions.versionDir("1.2.1");
+		expect(readFileSync(join(v121, "client", "dist", "index.js"), "utf8")).toBe(
+			"client-v2",
+		);
+		expect(
+			existsSync(join(v121, "client", "native", "linux-x64")),
+		).toBe(false);
+		expect(existsSync(join(v121, "server"))).toBe(false);
+	});
+
+	it("delta 成功后 ensureArtifactDeps 抛出 DEPS_INSTALL_FAILED 时直接失败，不降级 full", async () => {
+		const kp = signingKey();
+		process.env[ENV_KEY] = kp.publicPem;
+		const deps = makeDeps({
+			ensureArtifactDeps: vi.fn().mockRejectedValue(
+				Object.assign(new Error("npm ci failed"), {
+					code: ReleaseArtifactErrorCode.DEPS_INSTALL_FAILED,
+				}),
+			),
+			extractZip: vi.fn(async (_zip: string, destDir: string) => {
+				const deltaManifest: Record<string, unknown> = {
+					version: "1.2.1",
+					fromVersion: "1.2.0",
+					kind: "delta",
+					protocolVersion: CONTROL_PROTOCOL_VERSION,
+					files: [fileEntry("server/dist/main.js", "v2")],
+				};
+				mkdirSync(join(destDir, "server", "dist"), { recursive: true });
+				writeFileSync(join(destDir, "server", "dist", "main.js"), "v2");
+				writeFileSync(join(destDir, "delta.json"), JSON.stringify(deltaManifest));
+				writeFileSync(
+					join(destDir, "delta.json.sig"),
+					kp.signManifest(deltaManifest),
+				);
+			}),
+		});
+		const baseDir = deps.versions.versionDir("1.2.0");
+		mkdirSync(join(baseDir, "server", "dist"), { recursive: true });
+		writeFileSync(
+			join(baseDir, "manifest.json"),
+			JSON.stringify(legacyManifest("1.2.0")),
+		);
+		deps.versions.exists.mockImplementation((v: string) => v === "1.2.0");
+		deps.verifySha256.mockResolvedValue(true);
+
+		const updater = new Updater(deps as unknown as UpdaterDeps);
+		await expect(
+			updater.prepare({
+				version: "1.2.1",
+				url: "http://server/full.zip",
+				sha256: "f".repeat(64),
+				candidates: [
+					{
+						fromVersion: "1.2.0",
+						url: "http://server/delta.zip",
+						sha256: "d".repeat(64),
+						size: 50,
+					},
+				],
+			}),
+		).rejects.toMatchObject({
+			code: ReleaseArtifactErrorCode.DEPS_INSTALL_FAILED,
+		});
+		expect(deps.downloadZip).toHaveBeenCalledTimes(1);
+		expect(deps.downloadZip).toHaveBeenCalledWith(
+			"http://server/delta.zip",
 			expect.any(String),
 		);
 	});

@@ -663,5 +663,59 @@ describe("ReleaseUploadService", () => {
 			);
 			expect(result.release.version).toBe("0.2.1");
 		});
+
+		it("reconcileArchives 按体积升序排列 deltas，确保优先命中最小增量包", async () => {
+			const f = fixture();
+			f.addRow({
+				...pendingRow({
+					id: "s-d-big",
+					platform: "linux-x64",
+					artifactKind: "delta",
+					fromVersion: "0.21.0",
+					size: 10_000,
+				}),
+			});
+			f.addRow({
+				...pendingRow({
+					id: "s-d-small",
+					platform: "linux-x64",
+					artifactKind: "delta",
+					fromVersion: "0.22.0",
+					size: 2_000,
+				}),
+			});
+			f.addRow({
+				...pendingRow({
+					id: "s-d-mid",
+					platform: "linux-x64",
+					artifactKind: "delta",
+					fromVersion: "0.21.9",
+					size: 5_000,
+				}),
+			});
+			f.addRow(
+				pendingRow({
+					id: "s-full-linux",
+					platform: "linux-x64",
+					artifactKind: "full",
+					expectedFromVersions: '["0.21.0","0.21.9","0.22.0"]',
+				}),
+			);
+			for (const [id, bytes] of [
+				["s-d-big", 10_000],
+				["s-d-small", 2_000],
+				["s-d-mid", 5_000],
+				["s-full-linux", 100],
+			] as const) {
+				await f.service.completeSession(id, bytes);
+			}
+			const written = (f.releases.create.mock.calls.at(-1)![0] as any)
+				.archives["linux-x64"].deltas as Array<{ fromVersion: string; size: number }>;
+			expect(written.map((d) => [d.fromVersion, d.size])).toEqual([
+				["0.22.0", 2_000],
+				["0.21.9", 5_000],
+				["0.21.0", 10_000],
+			]);
+		});
 	});
 });

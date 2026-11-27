@@ -7,6 +7,7 @@
  */
 import { Inject, Injectable } from "@nestjs/common";
 import type {
+	LauncherFeature,
 	ReleasePlatform,
 	ServerShutdownNotice,
 	UpdateRequest,
@@ -38,6 +39,7 @@ export class GatewayUpdateChannel implements ClientUpdateChannel {
 			clientVersion: string;
 			os: string;
 			releasePlatform?: ReleasePlatform;
+			launcherFeatures?: LauncherFeature[];
 		}>
 	> {
 		const online = await this.clients.listOnline();
@@ -47,6 +49,9 @@ export class GatewayUpdateChannel implements ClientUpdateChannel {
 			os: c.os,
 			...(c.releasePlatform !== undefined
 				? { releasePlatform: c.releasePlatform }
+				: {}),
+			...(c.launcherFeatures !== undefined
+				? { launcherFeatures: c.launcherFeatures }
 				: {}),
 		}));
 	}

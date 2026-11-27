@@ -12,16 +12,43 @@ import {
 } from "./update.js";
 
 /** 常规发布必须齐备的平台；缺任一即不能开始编排（ADR-0012）。 */
-export const REQUIRED_RELEASE_PLATFORMS: readonly ReleasePlatform[] = [
+export const REQUIRED_RELEASE_PLATFORMS: readonly RuntimePlatform[] = [
 	"win-x64",
 	"linux-x64",
 ];
 
-/** 全部已知发布目标平台；musl 变体可选，不改变双平台齐备规则。 */
+/** 运行时真实目标平台（不含通用发布包载体 universal）。 */
+export type RuntimePlatform = "win-x64" | "linux-x64" | "linux-x64-musl";
+
+/** 全部真实目标平台列表。 */
+export const RUNTIME_PLATFORMS: readonly RuntimePlatform[] = [
+	"win-x64",
+	"linux-x64",
+	"linux-x64-musl",
+];
+
+/** 判断输入是否为真实目标平台。 */
+export function isRuntimePlatform(value: unknown): value is RuntimePlatform {
+	return (
+		typeof value === "string" &&
+		(RUNTIME_PLATFORMS as readonly string[]).includes(value)
+	);
+}
+
+/** 严格解析真实目标平台；未知值或 universal 均拒绝。 */
+export function parseRuntimePlatform(value: unknown): RuntimePlatform {
+	if (!isRuntimePlatform(value)) {
+		throw new Error("platform 必须为 win-x64、linux-x64 或 linux-x64-musl");
+	}
+	return value;
+}
+
+/** 全部已知发布目标平台；musl 与 universal 为可选扩展，不破坏既有双平台规则。 */
 export const RELEASE_PLATFORMS: readonly ReleasePlatform[] = [
 	"win-x64",
 	"linux-x64",
 	"linux-x64-musl",
+	"universal",
 ];
 
 /** 判断任意输入是否为已知发布目标平台。 */
@@ -35,7 +62,9 @@ export function isReleasePlatform(value: unknown): value is ReleasePlatform {
 /** 严格解析发布目标平台；未知值拒绝而非猜测。 */
 export function parseReleasePlatform(value: unknown): ReleasePlatform {
 	if (!isReleasePlatform(value)) {
-		throw new Error("platform 必须为 win-x64、linux-x64 或 linux-x64-musl");
+		throw new Error(
+			"platform 必须为 win-x64、linux-x64、linux-x64-musl 或 universal",
+		);
 	}
 	return value;
 }
@@ -49,8 +78,8 @@ export function parseReleasePlatform(value: unknown): ReleasePlatform {
 export function clientReleasePlatform(
 	os: string,
 	reported?: ReleasePlatform,
-): ReleasePlatform | undefined {
-	if (reported !== undefined && !isReleasePlatform(reported)) return undefined;
+): RuntimePlatform | undefined {
+	if (reported !== undefined && !isRuntimePlatform(reported)) return undefined;
 	if (os.startsWith("win32")) {
 		return reported === undefined || reported === "win-x64"
 			? "win-x64"
@@ -61,6 +90,43 @@ export function clientReleasePlatform(
 		return reported === "win-x64" ? undefined : reported;
 	}
 	return undefined;
+}
+
+/**
+ * 判断通用发布包内的相对路径是否应组装到目标机的「角色 + 平台」目录。
+ * 元数据文件与包外根路径一律跳过；静态 Go frpc 在 linux-x64 与 linux-x64-musl 间共享，
+ * native 原生模块严格按运行时平台精确匹配（不跨 libc 复用）。
+ */
+export function releaseFileApplies(
+	relPath: string,
+	role: "server" | "client",
+	platform: RuntimePlatform,
+): boolean {
+	if (
+		relPath === "manifest.json" ||
+		relPath === "delta.json" ||
+		relPath.endsWith(".sig")
+	) {
+		return false;
+	}
+	if (relPath.startsWith("launcher/")) return true;
+	const rolePrefix = `${role}/`;
+	if (!relPath.startsWith(rolePrefix)) return false;
+
+	const frpPrefix = `${rolePrefix}dist/frp/`;
+	if (relPath.startsWith(frpPrefix)) {
+		const target = relPath.slice(frpPrefix.length).split("/")[0];
+		return (
+			target === platform ||
+			(platform === "linux-x64-musl" && target === "linux-x64")
+		);
+	}
+	const nativePrefix = `${rolePrefix}native/`;
+	if (relPath.startsWith(nativePrefix)) {
+		const target = relPath.slice(nativePrefix.length).split("/")[0];
+		return target === platform;
+	}
+	return true;
 }
 
 /** musl 私有 Node 运行时的锁定事实；只记录公开来源与字节校验值（ADR-0065）。 */

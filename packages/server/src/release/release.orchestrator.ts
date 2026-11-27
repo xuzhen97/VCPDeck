@@ -16,6 +16,7 @@ import {
 	platformFromOs,
 	isReleaseArchiveAvailable,
 	selectClientReleaseArchive,
+	type LauncherFeature,
 	type ReleaseClientEntry,
 	type ReleaseInfo,
 	type ReleasePlatform,
@@ -76,6 +77,8 @@ export interface ClientUpdateChannel {
 			os: string;
 			/** Client 自报的真实运行平台（ADR-0065）；旧 Client 缺省 */
 			releasePlatform?: ReleasePlatform;
+			/** 本机 Launcher 上报的受支持特性集合（ADR-0067）；旧端缺省 */
+			launcherFeatures?: LauncherFeature[];
 		}>
 	>;
 	sendUpdateRequest(clientId: string, req: UpdateRequest): void;
@@ -108,9 +111,27 @@ export interface ReleaseOrchestratorOptions {
 	serverVersion?: string;
 	/** 单客户端更新等待上限（ms），默认 10 分钟 */
 	clientTimeoutMs?: number;
+	/** 客户端并发更新槽位数（1–10，默认 5，可通过 VCPDECK_RELEASE_CLIENT_CONCURRENCY 配置） */
+	clientConcurrency?: number;
 }
 
 const DEFAULT_CLIENT_TIMEOUT_MS = 10 * 60 * 1000;
+const DEFAULT_CLIENT_CONCURRENCY = 5;
+const MAX_CLIENT_CONCURRENCY = 10;
+
+function resolveClientConcurrency(
+	optionValue: number | undefined,
+	envValue: string | undefined,
+): number {
+	const raw =
+		optionValue !== undefined
+			? optionValue
+			: envValue !== undefined && envValue.trim() !== ""
+				? Number.parseInt(envValue, 10)
+				: DEFAULT_CLIENT_CONCURRENCY;
+	if (!Number.isFinite(raw)) return DEFAULT_CLIENT_CONCURRENCY;
+	return Math.min(MAX_CLIENT_CONCURRENCY, Math.max(1, Math.trunc(raw)));
+}
 
 /** 客户端更新等待器（注册回执/超时/失败事件三选一解决；timer 由闭包持有） */
 interface ClientWaiter {
@@ -124,6 +145,7 @@ interface ClientWaiter {
 export class ReleaseOrchestrator {
 	private readonly serverVersion: string;
 	private readonly clientTimeoutMs: number;
+	private readonly clientConcurrency: number;
 	private activePhase: Promise<void> | null = null;
 	private pendingClients = new Map<string, ClientWaiter>();
 	private readonly queuedCatchUpClients = new Set<string>();
@@ -143,6 +165,10 @@ export class ReleaseOrchestrator {
 		this.serverVersion = options.serverVersion ?? VERSION;
 		this.clientTimeoutMs =
 			options.clientTimeoutMs ?? DEFAULT_CLIENT_TIMEOUT_MS;
+		this.clientConcurrency = resolveClientConcurrency(
+			options.clientConcurrency,
+			process.env.VCPDECK_RELEASE_CLIENT_CONCURRENCY,
+		);
 	}
 
 	/**
@@ -485,10 +511,16 @@ export class ReleaseOrchestrator {
 				}
 				return;
 			}
-			for (const client of outdated) {
-				processedClientIds.add(client.clientId);
-				await this.updateOneClient(version, release, client);
-			}
+			let cursor = 0;
+			const workerCount = Math.min(this.clientConcurrency, outdated.length);
+			const workers = Array.from({ length: workerCount }, async () => {
+				while (cursor < outdated.length) {
+					const client = outdated[cursor++];
+					processedClientIds.add(client.clientId);
+					await this.updateOneClient(version, release, client);
+				}
+			});
+			await Promise.all(workers);
 		}
 	}
 

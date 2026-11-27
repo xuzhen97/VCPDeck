@@ -4,6 +4,8 @@
 - 日期：2026-11-13
 - 批准日期：2026-11-14
 - 决策者：项目维护者
+
+> 后续说明（2026-11-27）：[ADR-0067](./0067-universal-release-and-target-side-dependencies.md)（Proposed）保持 musl `@lydell/node-pty` 在构建机/缓存预编译并按 `client/native/linux-x64-musl/` 方式 `vendored` 内置（不在目标路由编译），且继续确保 `server/` 不落盘到 musl Client；当前阶段 1 Launcher 已支持对应 `universal` 布局校验并保持对既有 `client/release-target.json` 包的完整兼容。
 - 关联：[ADR-0003](./0003-separate-launcher-for-updates.md)、[ADR-0009](./0009-trusted-operator-security-domain.md)、[ADR-0012](./0012-bundled-release-artifacts.md)、[ADR-0015](./0015-launcher-distributed-with-release.md)、[ADR-0022](./0022-release-artifact-and-launcher-retention.md)、[ADR-0023](./0023-linux-system-client-and-root-equivalent-account.md)、[ADR-0027](./0027-system-level-client-installation-and-clean-migration.md)、[ADR-0063](./0063-content-addressed-release-artifacts.md)
 - 适用范围：iStoreOS 24.10 x64 / musl / procd 的 Client；首个实机验收目标为 24.10.8，不代表该系列所有构建均已验证。
 - 实施状态：维护者已批准本决策及局部取代范围；兼容实现已完成，iStoreOS 24.10.8 的 0.23.20 安装、procd-root 上线、干净卸载/重装与在线验收已通过；重启/冷启动、FRP/Terminal 端到端、业务更新失败回退与固件升级尚未验收。

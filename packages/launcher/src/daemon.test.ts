@@ -306,4 +306,99 @@ describe("prepare 后台状态机", () => {
 			});
 		});
 	});
+
+	it("materializeStagingVersion 对签名 universal staging 按角色过滤组装、挂接 vendored 依赖并切换 current", async () => {
+		const { createHash, generateKeyPairSync, sign } = await import("node:crypto");
+		const { existsSync, mkdirSync, writeFileSync } = await import("node:fs");
+		const {
+			CONTROL_PROTOCOL_VERSION,
+			canonicalReleaseManifestJson,
+		} = await import("@vcpdeck/shared");
+		const { materializeStagingVersion } = await import("./daemon.js");
+
+		const kp = generateKeyPairSync("ed25519");
+		const prevPub = process.env.VCPDECK_RELEASE_PUBLIC_KEY_PEM;
+		process.env.VCPDECK_RELEASE_PUBLIC_KEY_PEM = kp.publicKey.export({
+			type: "spki",
+			format: "pem",
+		}) as string;
+
+		const root = await mkdtemp(join(tmpdir(), "launcher-materialize-"));
+		tempDirs.push(root);
+		const appDir = join(root, "app");
+		const stagingDir = join(root, "staging");
+		mkdirSync(join(stagingDir, "client", "dist"), { recursive: true });
+		mkdirSync(join(stagingDir, "client", "native", "win-x64", "node_modules"), {
+			recursive: true,
+		});
+		mkdirSync(join(stagingDir, "client", "native", "linux-x64", "node_modules"), {
+			recursive: true,
+		});
+		mkdirSync(join(stagingDir, "server", "dist"), { recursive: true });
+
+		const filesContent: Record<string, string> = {
+			"client/dist/index.js": "console.log('client');\n",
+			"client/native/win-x64/node_modules/pty.txt": "win-pty\n",
+			"client/native/linux-x64/node_modules/pty.txt": "linux-pty\n",
+			"server/dist/main.js": "console.log('server');\n",
+		};
+		const files = Object.entries(filesContent).map(([rel, body]) => {
+			writeFileSync(join(stagingDir, rel), body);
+			return {
+				path: rel,
+				sha256: createHash("sha256").update(body).digest("hex"),
+				size: Buffer.byteLength(body),
+				mode: 0o644,
+			};
+		});
+		const manifest: Record<string, unknown> = {
+			version: "1.5.0",
+			nodeVersion: ">=24",
+			launcherMinVersion: "0.0.0",
+			sha256: "",
+			protocolVersion: CONTROL_PROTOCOL_VERSION,
+			layout: "universal",
+			artifacts: {
+				server: { dir: "server", entry: "dist/main.js" },
+				client: {
+					dir: "client",
+					entry: "dist/index.js",
+					deps: { mode: "vendored", dir: "native/{platform}/node_modules" },
+				},
+			},
+			files,
+		};
+		const sig = sign(
+			null,
+			Buffer.from(canonicalReleaseManifestJson(manifest), "utf-8"),
+			kp.privateKey,
+		).toString("base64");
+		writeFileSync(join(stagingDir, "manifest.json"), JSON.stringify(manifest));
+		writeFileSync(join(stagingDir, "manifest.json.sig"), sig);
+
+		try {
+			await materializeStagingVersion({
+				appDir,
+				artifact: "client",
+				stagingDir,
+				version: "1.5.0",
+				runtimePlatform: "win-x64",
+			});
+
+			const vDir = join(appDir, "apps", "1.5.0");
+			expect(existsSync(join(vDir, "client", "dist", "index.js"))).toBe(true);
+			expect(
+				existsSync(join(vDir, "client", "node_modules", "pty.txt")),
+			).toBe(true);
+			expect(
+				existsSync(join(vDir, "client", "native", "linux-x64")),
+			).toBe(false);
+			expect(existsSync(join(vDir, "server"))).toBe(false);
+			const stateRaw = await readFile(join(appDir, "apps", "state.json"), "utf-8");
+			expect(JSON.parse(stateRaw)).toEqual({ current: "1.5.0" });
+		} finally {
+			if (prevPub === undefined) delete process.env.VCPDECK_RELEASE_PUBLIC_KEY_PEM;
+			else process.env.VCPDECK_RELEASE_PUBLIC_KEY_PEM = prevPub;
+		}
+	});
 });

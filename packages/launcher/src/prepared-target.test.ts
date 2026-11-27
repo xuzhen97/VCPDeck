@@ -191,6 +191,125 @@ describe("assertPreparedTarget", () => {
 		expect(target?.runtime.version).toBe("24.22.3");
 	});
 
+	it("universal 布局的 musl Client 允许清单声明 artifacts.server，只要磁盘无 server/ 且 native/linux-x64-musl 描述完整", () => {
+		const versionDir = tempVersionDir();
+		const descriptorBytes = `${JSON.stringify(DESCRIPTOR, null, 2)}\n`;
+		mkdirSync(join(versionDir, "client", "dist"), { recursive: true });
+		mkdirSync(join(versionDir, "client", "native", "linux-x64-musl", "node_modules"), {
+			recursive: true,
+		});
+		writeFileSync(join(versionDir, "client", "dist", "main.js"), "console.log(1)\n");
+		writeFileSync(
+			join(versionDir, "client", "native", "linux-x64-musl", "release-target.json"),
+			descriptorBytes,
+		);
+		writeFileSync(
+			join(versionDir, "client", "native", "linux-x64-musl", "node_modules", "pty.node"),
+			"elf",
+		);
+		// 模拟已由 ensureArtifactDeps 挂接好的 client/node_modules
+		mkdirSync(join(versionDir, "client", "node_modules"), { recursive: true });
+		const files = [
+			{
+				path: "client/dist/main.js",
+				sha256: sha256Hex("console.log(1)\n"),
+				size: 15,
+				mode: 0o644,
+			},
+			{
+				path: "client/native/linux-x64-musl/release-target.json",
+				sha256: sha256Hex(descriptorBytes),
+				size: Buffer.byteLength(descriptorBytes),
+				mode: 0o644,
+			},
+		];
+		const manifest: Record<string, unknown> = {
+			version: "1.2.3",
+			protocolVersion: CONTROL_PROTOCOL_VERSION,
+			layout: "universal",
+			artifacts: {
+				client: {
+					dir: "client",
+					entry: "dist/main.js",
+					deps: {
+						mode: "vendored",
+						dir: "native/{platform}/node_modules",
+					},
+				},
+				server: { dir: "server", entry: "dist/main.js" },
+			},
+			nodeVersion: ">=24",
+			files,
+		};
+		const sig = sign(
+			null,
+			Buffer.from(canonicalReleaseManifestJson(manifest), "utf-8"),
+			privateKey,
+		).toString("base64");
+		writeFileSync(join(versionDir, "manifest.json"), JSON.stringify(manifest));
+		writeFileSync(join(versionDir, "manifest.json.sig"), sig);
+
+		const target = assertPreparedTarget({
+			versionDir,
+			artifact: "client",
+			localMusl: true,
+		});
+		expect(target?.platform).toBe("linux-x64-musl");
+
+		// 若磁盘意外落盘了 server/ 目录则拒绝
+		mkdirSync(join(versionDir, "server"), { recursive: true });
+		expect(() =>
+			assertPreparedTarget({ versionDir, artifact: "client", localMusl: true }),
+		).toThrowError(/Server/);
+	});
+
+	it("deps 为 npm 或 vendored 时复验 node_modules 与 verifyEntries", () => {
+		const versionDir = tempVersionDir();
+		mkdirSync(join(versionDir, "server", "dist"), { recursive: true });
+		writeFileSync(join(versionDir, "server", "dist", "main.js"), "console.log(1)\n");
+		const manifest: Record<string, unknown> = {
+			version: "1.2.3",
+			protocolVersion: CONTROL_PROTOCOL_VERSION,
+			layout: "universal",
+			artifacts: {
+				server: {
+					dir: "server",
+					entry: "dist/main.js",
+					deps: {
+						mode: "npm",
+						packageJson: "package.json",
+						lockfile: "package-lock.json",
+						hash: "a".repeat(64),
+						verifyEntries: ["express/package.json"],
+					},
+				},
+			},
+			nodeVersion: ">=24",
+			files: [],
+		};
+		writeFileSync(join(versionDir, "manifest.json"), JSON.stringify(manifest));
+
+		expect(() =>
+			assertPreparedTarget({ versionDir, artifact: "server", localMusl: false }),
+		).toThrowError(/node_modules/);
+
+		mkdirSync(join(versionDir, "server", "node_modules"), { recursive: true });
+		expect(() =>
+			assertPreparedTarget({ versionDir, artifact: "server", localMusl: false }),
+		).toThrowError(/关键入口/);
+
+		mkdirSync(join(versionDir, "server", "node_modules", "express"), {
+			recursive: true,
+		});
+		writeFileSync(
+			join(versionDir, "server", "node_modules", "express", "package.json"),
+			"{}",
+		);
+		expect(
+			assertPreparedTarget({ versionDir, artifact: "server", localMusl: false }),
+		).toBeNull();
+	});
+
 	it("非 Linux 平台不按 musl 处理", () => {
 		expect(localRuntimeIsMusl("win32")).toBe(false);
 		expect(localRuntimeIsMusl("darwin")).toBe(false);

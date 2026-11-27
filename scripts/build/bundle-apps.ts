@@ -29,7 +29,9 @@ function baseOptions(tsconfig: string, external: string[]): BuildOptions {
 		tsconfig: resolve(ROOT, tsconfig),
 		external,
 		sourcemap: false,
-		minify: false,
+		// 体积优先；keepNames 保留类/函数名以确保 NestJS DI 反射与线上错误栈可读。
+		minify: true,
+		keepNames: true,
 		logLevel: "info",
 		absWorkingDir: ROOT,
 	};

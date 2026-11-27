@@ -1,6 +1,6 @@
 # Release 与自更新子系统设计
 
-> 状态：Current｜维护责任：发布/运维维护者｜最后核验：2026-09-28｜适用版本：`0.12.0` / 当前 `main`
+> 状态：Current｜维护责任：发布/运维维护者｜最后核验：2026-11-27｜适用版本：当前 `main`
 
 本文描述当前已经落地的 Release、Server/Client 更新和 Launcher 进程守护模型。长期决策理由见 [ADR-0003](../adr/0003-separate-launcher-for-updates.md)；构件生成、首次部署和回滚操作见 [`deployment.md`](../deployment.md)；兼容要求见 [`compatibility.md`](../compatibility.md)；故障处置见 [`operations.md`](../operations.md)。
 
@@ -68,25 +68,24 @@ Launcher 是稳定的外部生命周期管理器。它随发布 zip 提供并由
 
 ## 4. 构件与 manifest
 
-打包脚本组装一个同时包含 Launcher、Server 和 Client 的 archive（决策见 ADR-0012）：
+打包脚本组装发布 archive（决策见 [ADR-0012](../adr/0012-bundled-release-artifacts.md)；阶段 1 休眠支持 `universal` 单包见 [ADR-0067](../adr/0067-universal-release-and-target-side-dependencies.md)）：
 
 ```text
 manifest.json
 launcher/
-  dist/main.js               # Launcher esbuild 单文件
+  dist/main.js               # Launcher esbuild 单文件（minify + keepNames）
 server/
-  dist/main.js            # esbuild 单文件（业务代码 + 纯 JS 依赖内联）
-  dist/frp/               # win-x64 + linux-x64 frps（linux 为裸 ELF + .gz 副本）
-  generated/              # Prisma generated client
-  schema.prisma           # Prisma schema（preStart 与运行时共用）
-  prisma.config.cjs       # Prisma 7 CLI 强制要求
-  node_modules/           # 仅外部保留：prisma CLI 栈 + libsql 双平台绑定
+  dist/main.js               # esbuild 单文件（minify + keepNames，业务代码 + 纯 JS 依赖内联）
+  generated/                 # Prisma generated client
+  schema.prisma              # Prisma schema（preStart 与运行时共用）
+  prisma.config.cjs          # Prisma 7 CLI 强制要求
+  node_modules/              # 仅外部保留：prisma CLI 栈 + 目标平台 libsql 绑定（排除 .d.ts/.js.map 与跨平台 musl 绑定）
 client/
-  dist/index.js           # esbuild 单文件（主进程）
-  dist/pi/worker.js       # fork worker 独立 bundle
-  dist/probe-worker.js    # 能力探测 worker 独立 bundle
-  dist/frp/               # win-x64 + linux-x64 frpc（linux 为裸 ELF + .gz 副本）
-  node_modules/           # 仅外部保留：@lydell/node-pty 双平台预编译
+  dist/index.js              # esbuild 单文件（主进程，minify + keepNames）
+  dist/pi/worker.js          # fork worker 独立 bundle
+  dist/probe-worker.js       # 能力探测 worker 独立 bundle
+  dist/frp/                  # win-x64 或 linux-x64 对应平台 frpc（linux 为裸 ELF，无多余 .gz / frps）
+  node_modules/              # 仅外部保留：@lydell/node-pty 对应平台预编译
 ```
 
 外部保留清单与理由、esbuild 选项、staging 安装配置见 ADR-0012。
@@ -135,7 +134,9 @@ client/
 
 自 ADR-0065 起还可选产出第三份**仅 Client 的 musl 全量包** `vcpdeck-<version>-linux-x64-musl.zip`（平台 `linux-x64-musl`）。它只含 `client/`、`launcher/`、`installers/` 与解压后的 `frpc`，不含 `frps`、任何 Windows 构件、Server 目录与 Prisma；包内注入 `client/release-target.json` 描述符（schema/平台/角色/运行时版本与 SHA-256），并同时写入签名清单的 `files`，因此描述符受签名与 hash 约束，不新增顶层签名字段。该包不产出 delta，CLI 与 Server 都拒绝 musl delta。发布齐备性仍是 `win-x64` + `linux-x64` 两份必需构件，musl 仅可选，缺失不会让 Release 停留在未完成状态。它的 `@lydell/node-pty` 必须在明确的 musl x64 构建环境用锁定源码与匹配 Node 头文件编译出 `pty.node` 与 `build-meta.json`，并由 ELF 检查拒绝 `GLIBC` 依赖；编译完成后可将两者复用保存在构建机缓存目录（默认 `~/.vcpdeck/musl-pty`，或经 `--musl-pty-dir` / `VCPDECK_MUSL_PTY_DIR` 指定），`pnpm release` 检测到缓存时自动隔离注入 musl 包并联动校验 `musl-inputs.lock.json` 与 `@lydell/node-pty` 版本（不污染 staging 中的 glibc `pty.node`，任一版本锁或 SHA-256 不匹配立即 fail-closed 报错提示重编；可用 `--no-musl-client` 显式跳过）。
 
-linux frp 裸 ELF 在打包时从 `.gz` 包装内存解压注入 zip（开发机杀毒会删除磁盘上的裸 ELF）；`.gz` 副本仍随包保留。
+linux frp 裸 ELF 在打包时从 `.gz` 包装内存解压注入 zip（开发机杀毒会删除磁盘上的裸 ELF）；默认双平台全量包不再重复塞入 `frpc.gz`/`frps.gz` 与生产未使用的 `frps`。自 ADR-0067 阶段 1 起，CLI `uploadDirectArchive` 以 4 路有界并发上传分片并在结束后复核源文件大小与 mtime，整体按 `musl` → 3 路并发 `deltas` → 串行 `fulls` 顺序上传；Server 推送在线 Client 默认并发度 `5`（`VCPDECK_RELEASE_CLIENT_CONCURRENCY` 1–10），并以每版本串行队列保护 `Release.clientStates` 写入。
+
+此外，Shared、Launcher 与 Client 已休眠预置 `layout: "universal"`（同包内用 `releaseFileApplies` 按角色与运行时平台裁剪落盘）与 `artifacts.*.deps`（`vendored` / `npm` 共享缓存 `<app-dir>/deps/`）能力：Daemon 经 `VCPDECK_LAUNCHER_FEATURES` 将 `["universal-layout", "deps-cache"]` 注入 Client 随注册上报 Server，control server 新增 `GET /capabilities`；在全集群 Launcher 就绪并切入阶段 2 前，默认发版仍产出既有分平台 zip。
 
 ## 5. Release 状态机
 
@@ -309,6 +310,7 @@ Client Launcher 的健康判定是新 Client 进程连续存活约 3 秒，不�
 <VCPDECK_APP_DIR>/
 ├── control.json
 ├── node/
+├── deps/                          # ADR-0067 内容寻址依赖缓存（命中经 symlink/junction 挂接；含 .npm-cache/）
 └── apps/
     ├── current -> <version>       # 非 Windows
     ├── state.json                 # Windows: {"current":"<version>"}
@@ -333,6 +335,7 @@ Launcher 启动时：
 
 | 请求 | 语义 |
 | --- | --- |
+| `GET /capabilities` | 返回本机 Launcher 声明支持的特性白名单（例如 `{"features":["universal-layout","deps-cache"]}`），供运维与控制面确认切换条件 |
 | `POST /prepare` | 立即受理并后台下载、SHA-256 校验、解压指定版本，完成后记录内存 `pendingVersion`；响应不等待下载完成，避免请求方 fetch 默认 300s 等待响应头超时 |
 | `POST /apply` | 先等待进行中的 prepare 完成，再对 pending 版本执行 preStart、停止、切换、启动、探活和回退 |
 
@@ -424,7 +427,7 @@ Server 清理流程先通过原始 `archives` JSON 的 CAS 将 archive 标为 `d
 
 未完成直传会话在 `expiresAt` 后再宽限 24 小时，清理时先删除 Provider 临时对象，再删除会话元数据；Provider 操作失败时保留会话。`provider_completed` 会话不会按 pending 过期规则删除，只有其对应 archive 已清理后才会删除完成会话元数据。
 
-Launcher 的本地清理只作用于本机 `apps/<version>/`，不处理 Node 缓存、Server archive 或其他机器。`retention.json` 状态损坏时自动清理停用，运维应保留目录并人工修复/恢复状态；不得用猜测的历史顺序批量删除。
+Launcher 的本地清理在清理不再保留的 `apps/<version>/` 前会先对 `server/node_modules` 与 `client/node_modules` 检查并解除 symlink/Windows NTFS junction（防止递归删除穿透 `<app-dir>/deps/` 共享缓存），并在保留版本统计完毕后回收未被任何保留版本引用的 `<app-dir>/deps/` 条目以及超过 24 小时的 `.staging-*` 残留（保留 `.npm-cache`）；`retention.json` 状态损坏时自动清理停用，运维应保留目录并人工修复/恢复状态；不得用猜测的历史顺序批量删除。
 
 musl 目标的本地清理目前只清理 `apps/<version>`：不得触碰稳定 Launcher 的 `launcher/node/current` 指针，也不得删除仍被某个 `apps/<version>/client/release-target.json` 引用的 `runtime/<platform>/node-<version>-<sha256>`。运行时缓存的自动回收尚未实现，需人工按上述引用关系清理；清理失败不得影响已健康运行的版本。
 

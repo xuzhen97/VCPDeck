@@ -157,6 +157,21 @@ describe("createControlServer", () => {
 		expect(missRes.status).toBe(404);
 	});
 
+	it("GET /capabilities 鉴权通过返回声明特性，未授权返回 401", async () => {
+		const handlers = makeHandlers();
+		server = await createControlServer({ handlers, controlFile });
+		const control = await readControlFile(controlFile);
+
+		const okRes = await get(control.port, "/capabilities", control.token);
+		expect(okRes.status).toBe(200);
+		expect(await okRes.json()).toEqual({
+			features: ["universal-layout", "deps-cache"],
+		});
+
+		const badRes = await get(control.port, "/capabilities", "wrong-token");
+		expect(badRes.status).toBe(401);
+	});
+
 	it("/prepare 透传可选 candidates", async () => {
 		const handlers = makeHandlers();
 		handlers.prepare.mockResolvedValue(undefined);

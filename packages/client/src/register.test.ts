@@ -320,6 +320,14 @@ describe("getRegisterInfo", () => {
 		});
 	});
 
+	it("环境变量 VCPDECK_LAUNCHER_FEATURES 只上报白名单内的 Launcher 特性", () => {
+		const info = getRegisterInfo(undefined, undefined, {
+			VCPDECK_LAUNCHER_FEATURES: "universal-layout, future-feature, deps-cache, universal-layout",
+		});
+		expect(info.launcherFeatures).toEqual(["universal-layout", "deps-cache"]);
+		expect(getRegisterInfo(undefined, undefined, {}).launcherFeatures).toBeUndefined();
+	});
+
 	it("序列化结果不包含本地路径或凭据", () => {
 		vi.spyOn(require("node:os"), "homedir").mockReturnValue(
 			"C:\\Users\\secret-user",

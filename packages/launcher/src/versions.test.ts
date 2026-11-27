@@ -264,6 +264,28 @@ describe("VersionStore", () => {
 				readFileSync(join(target, "server", "dist", "shared.js"), "utf8"),
 			).toBe("shared-content");
 		});
+
+		it("removeVersion 先解除 node_modules 链接/junction 再删除版本目录，不伤及共享 deps 缓存", async () => {
+			const { existsSync, symlinkSync } = await import("node:fs");
+			const sharedDeps = join(dir, "deps", "srv-hash", "node_modules");
+			await ensureDir(sharedDeps);
+			const sentinel = join(sharedDeps, "sentinel.txt");
+			await writeTextFile(sentinel, "keep-me\n");
+
+			await ensureDir(join(appsDir, "1.0.0", "server"));
+			symlinkSync(
+				sharedDeps,
+				join(appsDir, "1.0.0", "server", "node_modules"),
+				process.platform === "win32" ? "junction" : "dir",
+			);
+
+			const store = new VersionStore({ appsDir });
+			await store.removeVersion("1.0.0");
+
+			expect(existsSync(join(appsDir, "1.0.0"))).toBe(false);
+			expect(existsSync(sentinel)).toBe(true);
+			expect(await readFile(sentinel, "utf-8")).toBe("keep-me\n");
+		});
 	});
 
 	describe("listVersions", () => {

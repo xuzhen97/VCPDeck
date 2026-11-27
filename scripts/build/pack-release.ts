@@ -210,7 +210,7 @@ export function compareVersions(a: string, b: string): number {
 	return aPre < bPre ? -1 : 1;
 }
 
-function resolveExternalDeps(
+export function resolveExternalDeps(
 	pkgName: "server" | "client",
 ): Record<string, string> {
 	const srcPkg = readPkgJson(join(ROOT, "packages", pkgName, "package.json"));
@@ -218,7 +218,8 @@ function resolveExternalDeps(
 	for (const name of EXTERNAL_DEPS[pkgName]) {
 		const fromSrc = srcPkg.dependencies?.[name];
 		if (fromSrc) {
-			deps[name] = fromSrc;
+			// 锁定到工作区虚拟 store 中的真实精确版本，避免 staging 无锁重装产生漂移。
+			deps[name] = findStorePkgJson(name).version ?? fromSrc.replace(/^[~^]/, "");
 			continue;
 		}
 		const parent = PLATFORM_PKG_PARENT[name];
@@ -227,7 +228,7 @@ function resolveExternalDeps(
 		const spec =
 			parentPkg.optionalDependencies?.[name] ?? parentPkg.dependencies?.[name];
 		if (!spec) throw new Error(`${parent} 未声明平台包 ${name}`);
-		deps[name] = spec;
+		deps[name] = spec.replace(/^[~^]/, "");
 	}
 	return deps;
 }
@@ -254,34 +255,30 @@ async function stagePackage(
 	const target = join(stagingDir, pkgName);
 	mkdirSync(join(target, "dist"), { recursive: true });
 
-	// 1. frp 多平台二进制（只复制平台目录，避免把 tsc 中间产物/测试文件带进发布包；
-	//    缺失直接失败；linux 平台以 .gz 包装副本为准：开发机杀毒会删除裸 ELF，
-	//    裸文件由打包步骤从 .gz 内存解压注入 zip）
-	for (const p of ["win-x64", "linux-x64"]) {
-		cpSync(join(pkgDir, "dist", "frp", p), join(target, "dist", "frp", p), {
-			recursive: true,
-		});
-	}
-	const checks: Array<[string, string[]]> =
-		pkgName === "server"
-			? [
-					["win-x64", ["frps.exe"]],
-					["linux-x64", ["frps.gz"]],
-				]
-			: [
-					["win-x64", ["frpc.exe"]],
-					["linux-x64", ["frpc.gz"]],
-				];
-	for (const [p, names] of checks) {
-		const dir = join(target, "dist", "frp", p);
-		const found = names.some((name) => existsSync(join(dir, name)));
-		if (!found) {
-			throw new Error(`${pkgName} 缺少 frp 二进制: ${p}/${names.join("|")}`);
+	// 1. frp 多平台二进制：仅 Client 需要随包携带 frpc（Server 运行时不拉起 frps，
+	//    frps 只由 scripts/build/download-frp.ts 供本地开发与测试脚本使用）。
+	//    linux 平台以 .gz 包装副本为准：开发机杀毒会删除裸 ELF，裸文件由打包步骤从 .gz 内存解压注入 zip。
+	if (pkgName === "client") {
+		for (const p of ["win-x64", "linux-x64"]) {
+			cpSync(join(pkgDir, "dist", "frp", p), join(target, "dist", "frp", p), {
+				recursive: true,
+			});
 		}
-	}
-	for (const bare of ["frpc", "frps", "frpc.bin", "frps.bin"]) {
-		const p = join(target, "dist", "frp", "linux-x64", bare);
-		if (existsSync(p)) rmSync(p, { force: true });
+		const checks: Array<[string, string[]]> = [
+			["win-x64", ["frpc.exe"]],
+			["linux-x64", ["frpc.gz"]],
+		];
+		for (const [p, names] of checks) {
+			const dir = join(target, "dist", "frp", p);
+			const found = names.some((name) => existsSync(join(dir, name)));
+			if (!found) {
+				throw new Error(`${pkgName} 缺少 frp 二进制: ${p}/${names.join("|")}`);
+			}
+		}
+		for (const bare of ["frpc", "frps", "frpc.bin", "frps.bin"]) {
+			const p = join(target, "dist", "frp", "linux-x64", bare);
+			if (existsSync(p)) rmSync(p, { force: true });
+		}
 	}
 
 	console.log(`[pack-release] ${pkgName} esbuild 打包`);
@@ -426,8 +423,16 @@ type ArchiveVariant = "win-x64" | "linux-x64";
  * 新增对方平台的原生依赖会自动被覆盖，无需改表。
  */
 export const VARIANT_EXCLUDES: Record<ArchiveVariant, string[]> = {
-	"win-x64": ["linux", ".pdb"],
-	"linux-x64": ["win32", "win-x64", ".pdb"],
+	"win-x64": ["linux", ".pdb", ".d.ts", ".d.ts.map", ".js.map"],
+	"linux-x64": [
+		"win32",
+		"win-x64",
+		"linux-x64-musl",
+		".pdb",
+		".d.ts",
+		".d.ts.map",
+		".js.map",
+	],
 };
 
 /** 判断相对路径是否命中排除规则；目录命中时由调用方跳过整棵子树。 */
@@ -516,11 +521,18 @@ export async function createArchive(
 	const privateKeyPem = readReleasePrivateKeyPem();
 
 	// 包内磁盘文件按 variant 排除规则裁剪；manifest.json 不再原样入包，改由下方写入 variant 专属清单。
+	// linux-x64 同时剔除已准备内存解压为裸 ELF 的 frpc.gz（以及历史测试夹具中的 frps.gz），避免双份打包。
 	const packedFiles = collectFiles(stagingDir, VARIANT_EXCLUDES[variant]).filter(
-		(f) => f.name !== "manifest.json",
+		(f) =>
+			f.name !== "manifest.json" &&
+			!(
+				variant === "linux-x64" &&
+				(f.name === "client/dist/frp/linux-x64/frpc.gz" ||
+					f.name === "server/dist/frp/linux-x64/frps.gz")
+			),
 	);
 
-	// linux frp 裸 ELF 由 .gz 内存解压注入（开发机杀毒会删磁盘裸 ELF），仅 linux-x64 需要。
+	// linux frp 裸 ELF 由 .gz 内存解压注入（开发机杀毒会删磁盘裸 ELF），仅 linux-x64 的 Client frpc 需要。
 	const linuxElfs: Array<{ entry: string; content: Buffer }> =
 		variant === "win-x64"
 			? []
@@ -528,10 +540,6 @@ export async function createArchive(
 					{
 						gz: join(stagingDir, "client", "dist", "frp", "linux-x64", "frpc.gz"),
 						entry: "client/dist/frp/linux-x64/frpc",
-					},
-					{
-						gz: join(stagingDir, "server", "dist", "frp", "linux-x64", "frps.gz"),
-						entry: "server/dist/frp/linux-x64/frps",
 					},
 				].map(({ gz, entry }) => {
 					if (!existsSync(gz)) throw new Error(`缺少 gz 包装: ${gz}`);

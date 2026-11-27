@@ -765,6 +765,122 @@ describe("release command", () => {
 		expect(logs.join("\n")).toContain("发版 1.2.3 验收完成");
 	});
 
+	it("Alibaba 分片有界并发上传，且所有 delta 先于首个 full 完成", async () => {
+		let inFlight = 0;
+		let maxInFlight = 0;
+		const completedSessions: string[] = [];
+		const { port } = await listen((request, response) => {
+			const chunks: Buffer[] = [];
+			request.on("data", (chunk: Buffer) => chunks.push(chunk));
+			request.on("end", () => {
+				const body = Buffer.concat(chunks).toString("utf8");
+				const url = request.url ?? "";
+				response.setHeader("content-type", "application/json");
+				if (url === "/api/releases/uploads") {
+					const req = JSON.parse(body) as {
+						platform: string;
+						artifactKind: string;
+						fromVersion: string;
+					};
+					const tag =
+						req.artifactKind === "delta"
+							? `${req.platform}-delta-${req.fromVersion}`
+							: req.platform;
+					response.end(
+						JSON.stringify({
+							mode: "direct",
+							sessionId: `session-${tag}`,
+							partSize: 4,
+							parts: Array.from({ length: 6 }, (_, i) => ({
+								partNumber: i + 1,
+								url: `https://provider.example/${tag}/part-${i + 1}`,
+							})),
+							expiresAt: "2026-08-22T00:00:00.000Z",
+						}),
+					);
+					return;
+				}
+				const completeMatch = /^\/api\/releases\/uploads\/([^/]+)\/complete$/.exec(url);
+				if (completeMatch) {
+					completedSessions.push(completeMatch[1]);
+				}
+				response.end(JSON.stringify({ release: release("uploaded") }));
+			});
+		});
+		const state = await fixture(port);
+		const win = join(state.root, "vcpdeck-1.2.3-win-x64.zip");
+		const linux = join(state.root, "vcpdeck-1.2.3-linux-x64.zip");
+		const winDelta = join(state.root, "vcpdeck-1.2.3-win-x64-delta-1.2.2.zip");
+		const linuxDelta = join(state.root, "vcpdeck-1.2.3-linux-x64-delta-1.2.2.zip");
+		for (const file of [win, linux, winDelta, linuxDelta]) {
+			await writeFile(file, "abcdefghijklmnopqrstuvwx");
+		}
+		const directFetch = async () => {
+			inFlight++;
+			maxInFlight = Math.max(maxInFlight, inFlight);
+			await new Promise((r) => setTimeout(r, 10));
+			inFlight--;
+			return new Response(null, { status: 200 });
+		};
+
+		await runReleaseCommand("upload", [win, linux, winDelta, linuxDelta], {
+			paths: state.paths,
+			processEnv: state.processEnv,
+			directFetch: directFetch as typeof fetch,
+			partConcurrency: 3,
+			log: () => undefined,
+		});
+
+		expect(maxInFlight).toBeLessThanOrEqual(6);
+		expect(maxInFlight).toBeGreaterThanOrEqual(2);
+		expect(completedSessions.slice(0, 2).sort()).toEqual([
+			"session-linux-x64-delta-1.2.2",
+			"session-win-x64-delta-1.2.2",
+		]);
+		expect(completedSessions.slice(2)).toHaveLength(2);
+	});
+
+	it("上传过程中文件发生变更时拒绝完成会话", async () => {
+		let stateRoot = "";
+		let winPath = "";
+		const { port } = await listen((request, response) => {
+			request.resume();
+			request.on("end", () => {
+				response.setHeader("content-type", "application/json");
+				response.end(
+					JSON.stringify({
+						mode: "direct",
+						sessionId: "session-mutated",
+						partSize: 64,
+						parts: [
+							{ partNumber: 1, url: "https://provider.example/p1" },
+						],
+						expiresAt: "2026-08-22T00:00:00.000Z",
+					}),
+				);
+			});
+		});
+		const state = await fixture(port);
+		stateRoot = state.root;
+		winPath = join(stateRoot, "vcpdeck-1.2.3-win-x64.zip");
+		const linuxPath = join(stateRoot, "vcpdeck-1.2.3-linux-x64.zip");
+		await writeFile(winPath, "win-archive");
+		await writeFile(linuxPath, "linux-archive");
+		const directFetch = async () => {
+			await writeFile(winPath, "mutated-content");
+			return new Response(null, { status: 200 });
+		};
+
+		await expect(
+			runReleaseCommand("upload", [winPath, linuxPath], {
+				paths: state.paths,
+				processEnv: state.processEnv,
+				directFetch: directFetch as typeof fetch,
+				log: () => undefined,
+			}),
+		).rejects.toThrow("发生变化");
+	});
+
 	it("status 显示权威 Release、Server 和 Client 摘要", async () => {
 		const { port } = await listen((request, response) => {
 			response.setHeader("content-type", "application/json");

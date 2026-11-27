@@ -225,8 +225,10 @@ export async function assembleRelease(opts: {
 	targetDir: string;
 	baselineDir: string | null;
 	files: ReleaseFileEntry[];
+	/** 通用发布包过滤回调：在全量预检通过后筛选本机「角色 + 平台」子集落盘。 */
+	filter?: (file: ReleaseFileEntry) => boolean;
 }): Promise<void> {
-	const { extractedDir, targetDir, baselineDir, files } = opts;
+	const { extractedDir, targetDir, baselineDir, files, filter } = opts;
 	try {
 		for (const file of files) {
 			if (!isSafeReleaseFilePath(file.path)) {
@@ -236,8 +238,9 @@ export async function assembleRelease(opts: {
 				);
 			}
 		}
+		const selected = filter ? files.filter(filter) : files;
 		mkdirSync(targetDir, { recursive: true });
-		for (const file of files) {
+		for (const file of selected) {
 			assembleOne(extractedDir, targetDir, baselineDir, file);
 		}
 	} catch (err) {

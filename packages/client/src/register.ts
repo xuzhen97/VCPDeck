@@ -12,9 +12,11 @@ import type {
 } from "@vcpdeck/shared";
 import {
 	FRP_RECONCILE_PROTOCOL_VERSION,
+	LAUNCHER_FEATURES,
 	TAILNET_CAPABILITY,
 	TAILNET_PROTOCOL_VERSION,
 	VERSION,
+	parseLauncherFeatures,
 } from "@vcpdeck/shared";
 import { isFrpAvailable } from "./frpc-daemon.js";
 import type { RuntimeSecurityInfo } from "./privileged-capability.js";
@@ -120,6 +122,17 @@ export function getRegisterInfo(
 	// ADR-0065：发布平台只在真实探测出结果时上报；旧 Server 会忽略未知字段。
 	if (runtimeSecurity?.releasePlatform !== undefined) {
 		register.releasePlatform = runtimeSecurity.releasePlatform;
+	}
+	// ADR-0067：从 Launcher 注入的受支持特性白名单中过滤已知项上报（向后/向前兼容）。
+	const rawLauncherFeatures = env.VCPDECK_LAUNCHER_FEATURES;
+	if (rawLauncherFeatures) {
+		const known = rawLauncherFeatures
+			.split(",")
+			.map((s) => s.trim())
+			.filter((s) => (LAUNCHER_FEATURES as readonly string[]).includes(s));
+		if (known.length > 0) {
+			register.launcherFeatures = parseLauncherFeatures(known);
+		}
 	}
 	return register;
 }

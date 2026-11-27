@@ -17,9 +17,10 @@ import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import type { AddressInfo } from "node:net";
-import type {
-	LauncherPrepareStatus,
-	ReleaseDeltaCandidate,
+import {
+	LAUNCHER_FEATURES,
+	type LauncherPrepareStatus,
+	type ReleaseDeltaCandidate,
 } from "@vcpdeck/shared";
 
 const execFileAsync = promisify(execFile);
@@ -155,6 +156,10 @@ export async function createControlServer(
 			}
 			if (req.method === "GET" && req.url === "/prepare/status") {
 				respond(res, 200, options.handlers.prepareStatus());
+				return;
+			}
+			if (req.method === "GET" && req.url === "/capabilities") {
+				respond(res, 200, { features: [...LAUNCHER_FEATURES] });
 				return;
 			}
 			if (req.method === "POST" && req.url === "/apply") {

@@ -17,10 +17,12 @@ import {
 	ReleaseArtifactErrorCode,
 	parseReleaseDeltaManifest,
 	parseReleaseFileEntry,
+	releaseFileApplies,
 	type ReleaseArtifactKind,
 	type ReleaseDeltaCandidate,
 	type ReleaseDeltaManifest,
 	type ReleaseFileEntry,
+	type RuntimePlatform,
 	type UpdateManifest,
 } from "@vcpdeck/shared";
 import {
@@ -52,6 +54,10 @@ export interface UpdaterDeps {
 	probeIntervalMs?: number;
 	/** musl 目标不接受 delta：跨 libc 没有可信基线（ADR-0065）；函数形式在 prepare 时才求值。 */
 	acceptsDelta?: boolean | (() => boolean);
+	/** 本机运行时平台（universal 布局按此过滤组装条目）。 */
+	runtimePlatform?: RuntimePlatform;
+	/** 组装与清单落盘后、validatePreparedTarget 前准备运行依赖。 */
+	ensureArtifactDeps?: (version: string) => Promise<void>;
 	/** 准备完成与停旧进程前都要验证目标（签名/完整性/平台/role/runtime）。 */
 	validatePreparedTarget?: (version: string) => Promise<void>;
 }
@@ -94,6 +100,17 @@ class DeltaAssembleFailure extends Error {
 
 function sleep(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** x.y.z 降序比较，体积相同时优先较近基线。 */
+function compareXyzDesc(a: string, b: string): number {
+	const pa = a.split(".").map(Number);
+	const pb = b.split(".").map(Number);
+	for (let i = 0; i < 3; i += 1) {
+		const diff = (pb[i] ?? 0) - (pa[i] ?? 0);
+		if (diff !== 0) return diff;
+	}
+	return 0;
 }
 
 /** 距给定起点经过的秒数（一位小数） */
@@ -145,14 +162,18 @@ export class Updater {
 			typeof this.deps.acceptsDelta === "function"
 				? this.deps.acceptsDelta()
 				: this.deps.acceptsDelta !== false;
-		const candidate =
-			!acceptsDelta
-				? undefined
-				: input.candidates?.find(
+		const candidate = !acceptsDelta
+			? undefined
+			: (input.candidates ?? [])
+					.filter(
 						(c) =>
 							c.fromVersion !== input.version &&
 							this.baselineAvailable(c.fromVersion),
-					);
+					)
+					.sort(
+						(a, b) =>
+							a.size - b.size || compareXyzDesc(a.fromVersion, b.fromVersion),
+					)[0];
 		const startedAt = Date.now();
 		if (candidate) {
 			try {
@@ -290,8 +311,27 @@ export class Updater {
 				fromVersion !== null
 					? this.deps.versions.versionDir(fromVersion)
 					: null;
+			const isUniversal =
+				opts.kind === "delta"
+					? this.isBaselineUniversal(fromVersion as string)
+					: manifest.layout === "universal";
+			const filter =
+				isUniversal && this.deps.runtimePlatform
+					? (entry: ReleaseFileEntry) =>
+							releaseFileApplies(
+								entry.path,
+								this.deps.artifact,
+								this.deps.runtimePlatform!,
+							)
+					: undefined;
 			try {
-				await assembleRelease({ extractedDir, targetDir, baselineDir, files });
+				await assembleRelease({
+					extractedDir,
+					targetDir,
+					baselineDir,
+					files,
+					...(filter ? { filter } : {}),
+				});
 			} catch (err) {
 				throw new DeltaAssembleFailure(err);
 			}
@@ -312,11 +352,25 @@ export class Updater {
 			if (opts.kind === "full") {
 				writeFileSync(join(targetDir, "manifest.json.sig"), signature);
 			}
+			// 放在 DeltaAssembleFailure catch 之外：依赖安装失败不触发降级 full（full 依赖相同）。
+			await this.deps.ensureArtifactDeps?.(opts.version);
 		} finally {
 			await rm(zipPath, { force: true }).catch(() => undefined);
 			await rm(extractedDir, { recursive: true, force: true }).catch(
 				() => undefined,
 			);
+		}
+	}
+
+	private isBaselineUniversal(fromVersion: string): boolean {
+		try {
+			const raw = readFileSync(
+				join(this.deps.versions.versionDir(fromVersion), "manifest.json"),
+				"utf8",
+			);
+			return (JSON.parse(raw) as { layout?: unknown }).layout === "universal";
+		} catch {
+			return false;
 		}
 	}
 

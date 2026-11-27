@@ -28,6 +28,9 @@ const DEFAULT_WAIT_TIMEOUT_SECONDS = 1_800;
 const DEFAULT_POLL_INTERVAL_MS = 5_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 
+const DEFAULT_PART_UPLOAD_CONCURRENCY = 4;
+const PRE_FULL_UPLOAD_CONCURRENCY = 3;
+
 export interface ReleaseCommandContext {
 	paths?: ConfigPaths;
 	processEnv?: NodeJS.ProcessEnv;
@@ -38,6 +41,8 @@ export interface ReleaseCommandContext {
 	directFetch?: typeof globalThis.fetch;
 	/** 分片重试退避；测试可缩短。 */
 	directRetryDelayMs?: number;
+	/** 直传分片并发数；默认 4，测试可覆盖。 */
+	partConcurrency?: number;
 }
 
 interface ReleaseClientCounts {
@@ -254,8 +259,8 @@ async function uploadRelease(
 		),
 	].sort();
 	let firstFullPending = true;
-	// musl 全量先传、增量次之、双平台 full 最后：常规编排在双平台齐备时才启动，
-	// 因此第三包晚到时不会出现「已开始更新但 musl 包还没传」的半支持状态。
+	// musl 全量先传、增量次之（有界并发）、双平台 full 最后：常规编排在双平台齐备时才启动，
+	// 因此必须等前置组全部完成再传 full，确保 candidates 齐备且首个 full 稳定声明 expectedFromVersions。
 	const ordered = zipPaths
 		.map((zipPath, index) => ({ zipPath, index, archive: archives[index] }))
 		.sort(
@@ -263,11 +268,33 @@ async function uploadRelease(
 				uploadOrderRank(a.archive) - uploadOrderRank(b.archive) ||
 				a.index - b.index,
 		);
-	for (const { zipPath, archive } of ordered) {
-		const isFirstFull =
-			archive.artifactKind === "full" &&
-			archive.platform !== "linux-x64-musl" &&
-			firstFullPending;
+	const muslItems = ordered.filter(
+		({ archive }) => uploadOrderRank(archive) === 0,
+	);
+	const deltaItems = ordered.filter(
+		({ archive }) => uploadOrderRank(archive) === 1,
+	);
+	const fullItems = ordered.filter(
+		({ archive }) => uploadOrderRank(archive) === 2,
+	);
+	for (const { zipPath, archive } of muslItems) {
+		await uploadOne(client, zipPath, log, context, archive);
+	}
+	if (deltaItems.length > 0) {
+		let deltaIndex = 0;
+		const workers = Array.from(
+			{ length: Math.min(PRE_FULL_UPLOAD_CONCURRENCY, deltaItems.length) },
+			async () => {
+				while (deltaIndex < deltaItems.length) {
+					const { zipPath, archive } = deltaItems[deltaIndex++];
+					await uploadOne(client, zipPath, log, context, archive);
+				}
+			},
+		);
+		await Promise.all(workers);
+	}
+	for (const { zipPath, archive } of fullItems) {
+		const isFirstFull = firstFullPending;
 		if (isFirstFull) firstFullPending = false;
 		await uploadOne(client, zipPath, log, context, {
 			...archive,
@@ -684,7 +711,7 @@ async function uploadDirectArchive(
 	zipPath: string,
 	platform: ReleasePlatform,
 	size: number,
-	expectedSha256: string,
+	_expectedSha256: string,
 	session: {
 		sessionId: string;
 		partSize: number;
@@ -705,33 +732,51 @@ async function uploadDirectArchive(
 	) {
 		throw new Error("Server 返回的 Release 直传分片不完整或 URL 不安全");
 	}
+	const initialStat = await stat(zipPath);
 	const handle = await open(zipPath, "r");
-	const uploadedHash = createHash("sha256");
+	const concurrency = Math.max(
+		1,
+		Math.min(
+			parts.length,
+			context.partConcurrency ?? DEFAULT_PART_UPLOAD_CONCURRENCY,
+		),
+	);
+	let nextIndex = 0;
+	let completedBytes = 0;
 	try {
-		for (const part of parts) {
-			const start = (part.partNumber - 1) * session.partSize;
-			const length = Math.min(session.partSize, size - start);
-			const bytes = Buffer.allocUnsafe(length);
-			const { bytesRead } = await handle.read(bytes, 0, length, start);
-			if (bytesRead !== length)
-				throw new Error(`读取分片 ${part.partNumber} 不完整`);
-			uploadedHash.update(bytes);
-			await putDirectPart(
-				client,
-				session.sessionId,
-				part.partNumber,
-				part.url,
-				bytes,
-				context,
-			);
-			log(
-				`[vcpdeck] ${platform} 直传进度 ${Math.min(100, ((start + length) / size) * 100).toFixed(1)}%`,
-			);
-		}
+		const workers = Array.from({ length: concurrency }, async () => {
+			while (nextIndex < parts.length) {
+				const part = parts[nextIndex++];
+				const start = (part.partNumber - 1) * session.partSize;
+				const length = Math.min(session.partSize, size - start);
+				const bytes = Buffer.allocUnsafe(length);
+				const { bytesRead } = await handle.read(bytes, 0, length, start);
+				if (bytesRead !== length) {
+					throw new Error(`读取分片 ${part.partNumber} 不完整`);
+				}
+				await putDirectPart(
+					client,
+					session.sessionId,
+					part.partNumber,
+					part.url,
+					bytes,
+					context,
+				);
+				completedBytes += length;
+				log(
+					`[vcpdeck] ${platform} 直传进度 ${Math.min(100, (completedBytes / size) * 100).toFixed(1)}%`,
+				);
+			}
+		});
+		await Promise.all(workers);
 	} finally {
 		await handle.close();
 	}
-	if (uploadedHash.digest("hex") !== expectedSha256) {
+	const finalStat = await stat(zipPath);
+	if (
+		finalStat.size !== initialStat.size ||
+		finalStat.mtimeMs !== initialStat.mtimeMs
+	) {
 		throw new Error("构件在计算 SHA-256 后发生变化，拒绝完成上传");
 	}
 }

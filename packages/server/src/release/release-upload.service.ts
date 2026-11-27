@@ -45,6 +45,17 @@ function parseDeclared(raw: string): string[] {
 	}
 }
 
+/** x.y.z 降序比较；尺寸相同时优先尝试较近的基线版本。 */
+function compareSemverDesc(a: string, b: string): number {
+	const pa = a.split(".").map(Number);
+	const pb = b.split(".").map(Number);
+	for (let i = 0; i < 3; i += 1) {
+		const diff = (pb[i] ?? 0) - (pa[i] ?? 0);
+		if (diff !== 0) return diff;
+	}
+	return 0;
+}
+
 type RegisteredArtifact = {
 	sha256: string;
 	size: number;
@@ -464,7 +475,11 @@ export class ReleaseUploadService {
 					),
 					// delta 的对象 key 必须落库，否则 /file?fromVersion= 拿不到增量包。
 					providerKey: session.providerKey,
-				}));
+				}))
+				// 按体积升序（同体积按基线降序），确保旧端取首候选也命中最小增量包。
+				.sort(
+					(a, b) => a.size - b.size || compareSemverDesc(a.fromVersion, b.fromVersion),
+				);
 			archives[platform] = {
 				sha256: full.sha256,
 				size: full.size,

@@ -8,6 +8,8 @@
 ## 背景
 
 > 后续扩展（2026-11-14）：[ADR-0065](./0065-istoreos-musl-procd-client.md) 已获批准，仅为 iStoreOS 增加 musl PTY 与 Client-only 平台构件，并扩展第 3、4、4.1 节的构件选择边界。本文其余 Accepted 结论及历史正文保持不变；批准不表示兼容实现已交付。
+>
+> 后续扩展草案（2026-11-27）：[ADR-0067](./0067-universal-release-and-target-side-dependencies.md)（Proposed）在阶段 1 移除未使用的 `frps`/冗余 `.gz`/非目标平台绑定并开启 esbuild minify，同时在 Launcher 休眠预置 `universal` 单包与 Server 目标机 `npm` 依赖缓存支持（阶段 2 全集群就绪后再切换默认打包布局）。
 
 原发布构件把 `server/` 与 `client/` 的**整个生产 node_modules**（约 500MB、十余万文件）原样复制进 archive，再依赖构建机平台差异产出 zip/tar.gz。存在以下问题：
 

@@ -3,7 +3,11 @@ import {
 	type FrpCapabilityStatus,
 } from "./frp-runtime.js";
 import { parseReleasePlatform } from "./release-target.js";
-import type { ReleasePlatform } from "./update.js";
+import {
+	parseLauncherFeatures,
+	type LauncherFeature,
+	type ReleasePlatform,
+} from "./update.js";
 import type { TerminalCapabilityStatus } from "./terminal.js";
 import {
 	parseGitSshCapability,
@@ -179,6 +183,8 @@ export interface MachineRegister {
 	};
 	/** 可选：Client 实际运行的发布目标平台（ADR-0065；旧 Client 缺省即未报告） */
 	releasePlatform?: ReleasePlatform;
+	/** 可选：本机 Launcher 上报的受支持特性集合（ADR-0067；旧 Launcher/Client 缺省即未报告） */
+	launcherFeatures?: LauncherFeature[];
 	/** 可选：安装模式摘要（旧 Client 缺省表示未报告） */
 	installation?: MachineInstallationStatus;
 	/**
@@ -451,6 +457,10 @@ export function parseMachineRegister(value: unknown): MachineRegister {
 
 	if (value.releasePlatform !== undefined) {
 		result.releasePlatform = parseReleasePlatform(value.releasePlatform);
+	}
+
+	if (value.launcherFeatures !== undefined) {
+		result.launcherFeatures = parseLauncherFeatures(value.launcherFeatures);
 	}
 
 	if (value.installation !== undefined) {

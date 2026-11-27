@@ -398,6 +398,25 @@ describe("ReleaseService", () => {
 				"1.2.1",
 				"c1",
 				ReleaseClientState.FAILED,
+				"unsupported platform",
+				{ kind: "permanent" },
+			);
+
+			expect(states.c1).toMatchObject({
+				state: "failed",
+				kind: "permanent",
+				attempts: 1,
+			});
+		});
+
+		it("永久失败原因与类别保留", async () => {
+			prisma.release.findUnique.mockResolvedValue(dbRow());
+			prisma.release.update.mockResolvedValue(dbRow());
+
+			const states = await service.markClientState(
+				"1.2.1",
+				"c1",
+				ReleaseClientState.FAILED,
 				"平台不受支持或构件缺失: linux",
 				{ kind: "permanent" },
 			);
@@ -407,6 +426,37 @@ describe("ReleaseService", () => {
 				kind: "permanent",
 				attempts: 1,
 			});
+		});
+
+		it("并发 markClientState 按版本串行化，不发生读-改-写互相覆盖", async () => {
+			let stored = "{}";
+			prisma.release.findUnique.mockImplementation(async () => {
+				const snapshot = stored;
+				await new Promise((r) => setTimeout(r, 1));
+				return dbRow({ clientStates: snapshot });
+			});
+			prisma.release.update.mockImplementation(
+				async ({ data }: { data: { clientStates: string } }) => {
+					stored = data.clientStates;
+					return dbRow({ clientStates: stored });
+				},
+			);
+
+			await Promise.all(
+				Array.from({ length: 20 }, (_, i) =>
+					service.markClientState(
+						"1.2.1",
+						`client-${i}`,
+						ReleaseClientState.DONE,
+					),
+				),
+			);
+
+			const finalStates = JSON.parse(stored) as Record<string, unknown>;
+			expect(Object.keys(finalStates)).toHaveLength(20);
+			for (let i = 0; i < 20; i++) {
+				expect(finalStates[`client-${i}`]).toMatchObject({ state: "done" });
+			}
 		});
 	});
 

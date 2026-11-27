@@ -295,6 +295,7 @@ describe("ReleaseOrchestrator", () => {
 
 	describe("resumeAfterStartup", () => {
 		it("updating_server 且版本匹配 → 进入客户端阶段并逐个更新", async () => {
+			orchestrator = createOrchestrator(deps, { clientConcurrency: 1 });
 			deps.releases.getActiveRelease.mockResolvedValue(
 				releaseInfo({ status: ReleaseStatus.UPDATING_SERVER }),
 			);
@@ -397,6 +398,7 @@ describe("ReleaseOrchestrator", () => {
 	describe("客户端循环", () => {
 		it("超时的客户端标记 failed 并继续下一台", async () => {
 			vi.useFakeTimers();
+			orchestrator = createOrchestrator(deps, { clientConcurrency: 1 });
 			deps.releases.getActiveRelease.mockResolvedValue(
 				releaseInfo({ status: ReleaseStatus.UPDATING_CLIENTS }),
 			);
@@ -780,6 +782,7 @@ describe("ReleaseOrchestrator", () => {
 					},
 				},
 			});
+			orchestrator = createOrchestrator(deps, { clientConcurrency: 1 });
 			deps.releases.getActiveRelease.mockResolvedValue(target);
 			deps.releases.getLatestActiveTarget.mockResolvedValue(target);
 			deps.releases.findByVersion.mockResolvedValue(target);
@@ -854,6 +857,7 @@ describe("ReleaseOrchestrator", () => {
 			);
 		});
 		it("周期对账与进行中的阶段共用互斥，不并发开启第二条循环", async () => {
+			orchestrator = createOrchestrator(deps, { clientConcurrency: 1 });
 			const target = releaseInfo({ status: ReleaseStatus.UPDATING_CLIENTS });
 			deps.releases.getActiveRelease.mockResolvedValue(target);
 			deps.releases.getLatestActiveTarget.mockResolvedValue(target);
@@ -1244,6 +1248,45 @@ describe("ReleaseOrchestrator", () => {
 
 			orchestrator.onClientRegistered("c1", "1.2.1");
 			await phase;
+		});
+	});
+
+	describe("有界并发客户端更新", () => {
+		it("clientConcurrency=3 时最多同时更新 3 台，单台慢机不阻塞其余机器完成", async () => {
+			const concurrent = createOrchestrator(deps, { clientConcurrency: 3 });
+			deps.releases.getActiveRelease.mockResolvedValue(
+				releaseInfo({ status: ReleaseStatus.UPDATING_CLIENTS }),
+			);
+			mockLoopRelease(deps, ReleaseStatus.UPDATING_CLIENTS);
+			deps.channel.listOnlineClients.mockResolvedValue([
+				{ clientId: "c1", clientVersion: "1.1.0", os: "win32 10.0.26200" },
+				{ clientId: "c2", clientVersion: "1.1.0", os: "win32 10.0.26200" },
+				{ clientId: "c3", clientVersion: "1.1.0", os: "linux 6.8 x64" },
+				{ clientId: "c4", clientVersion: "1.1.0", os: "linux 6.8 x64" },
+				{ clientId: "c5", clientVersion: "1.1.0", os: "win32 10.0.26200" },
+			]);
+			deps.releases.markClientState.mockResolvedValue({});
+
+			const phase = concurrent.resumeAfterStartup();
+			// 首波恰好并发派出 3 台
+			await vi.waitFor(() => {
+				expect(deps.channel.sendUpdateRequest).toHaveBeenCalledTimes(3);
+			});
+			// c1 保持卡顿不注册；c2/c3 完成后应立即补位派发 c4/c5
+			concurrent.onClientRegistered("c2", "1.2.1");
+			concurrent.onClientRegistered("c3", "1.2.1");
+			await vi.waitFor(() => {
+				expect(deps.channel.sendUpdateRequest).toHaveBeenCalledTimes(5);
+			});
+			concurrent.onClientRegistered("c4", "1.2.1");
+			concurrent.onClientRegistered("c5", "1.2.1");
+			concurrent.onUpdateFailed("c1", "1.2.1", "下载超时");
+			await phase;
+
+			expect(deps.releases.transitionStatus).toHaveBeenCalledWith(
+				"1.2.1",
+				ReleaseStatus.DONE,
+			);
 		});
 	});
 });

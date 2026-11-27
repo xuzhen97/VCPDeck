@@ -3,38 +3,63 @@
  * - ensure-node 保障运行时 → 启动 current 版本 → 崩溃退避拉起（更新期间抑制）
  * - 控制通道 /prepare、/apply → Updater 两阶段更新 + preStart 钩子 + 探活回退
  */
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createReadStream, existsSync, readFileSync, createWriteStream } from "node:fs";
+import {
+	createReadStream,
+	createWriteStream,
+	existsSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { promisify } from "node:util";
 import {
+	LAUNCHER_FEATURES,
 	ReleaseArtifactErrorCode,
+	parseMuslReleaseTarget,
+	parseReleaseArtifactDeps,
+	parseReleaseFileEntry,
+	releaseFileApplies,
 	type LauncherPrepareStatus,
 	type MuslReleaseTarget,
-	parseMuslReleaseTarget,
+	type ReleaseFileEntry,
+	type RuntimePlatform,
 	type UpdateManifest,
 } from "@vcpdeck/shared";
 import { extractArchive } from "./archive.js";
-import { ensureNodeRuntime } from "./ensure-node.js";
-import { ensureMuslRuntime } from "./musl-runtime.js";
-import { verifyManifestSignature } from "./assemble.js";
-import { loadTrustedPublicKeyPem } from "./trusted-key.js";
 import {
-	readOwnedProcessFacts,
-	reclaimOwnedProcess,
-	writeOwnedLedger,
-} from "./ownership.js";
-import { VersionStore } from "./versions.js";
-import { Updater } from "./updater.js";
+	assembleRelease,
+	assertSafeExtractedTree,
+	verifyManifestSignature,
+} from "./assemble.js";
 import {
 	createControlServer,
 	runPreStart,
 	type ControlHandlers,
 } from "./control.js";
+import {
+	cleanupUnusedDeps,
+	collectActiveDepsKeys,
+	ensureArtifactDeps,
+} from "./deps-cache.js";
+import { ensureNodeRuntime } from "./ensure-node.js";
+import { ensureMuslRuntime } from "./musl-runtime.js";
+import {
+	readOwnedProcessFacts,
+	reclaimOwnedProcess,
+	writeOwnedLedger,
+} from "./ownership.js";
+import { loadTrustedPublicKeyPem } from "./trusted-key.js";
+import { Updater } from "./updater.js";
 import { VersionRetention, type RetentionCleanupResult } from "./version-retention.js";
+import { VersionStore } from "./versions.js";
+
+const execFileAsync = promisify(execFile);
 
 export interface DaemonConfig {
 	/** launcher 应用目录（默认 ~/.vcpdeck/launcher） */
@@ -89,13 +114,27 @@ export function readManifest(versionDir: string): UpdateManifest | null {
 	}
 }
 
-/** 读取版本目录下的 musl 运行时描述；没有则说明是双平台 glibc 包。 */
+/** 读取版本目录下的 musl 运行时描述（兼容 universal 与旧平台路径）；没有则返回 null。 */
 export function readClientReleaseTarget(
 	versionDir: string,
 ): MuslReleaseTarget | null {
-	const path = join(versionDir, "client", "release-target.json");
+	const nativePath = join(
+		versionDir,
+		"client",
+		"native",
+		"linux-x64-musl",
+		"release-target.json",
+	);
+	const legacyPath = join(versionDir, "client", "release-target.json");
+	const path = existsSync(nativePath) ? nativePath : legacyPath;
 	if (!existsSync(path)) return null;
 	return parseMuslReleaseTarget(JSON.parse(readFileSync(path, "utf-8")));
+}
+
+/** 根据当前宿主机 OS 与 libc 推导运行时发布平台。 */
+export function detectRuntimePlatform(): RuntimePlatform {
+	if (process.platform === "win32") return "win-x64";
+	return localRuntimeIsMusl() ? "linux-x64-musl" : "linux-x64";
 }
 
 /**
@@ -166,8 +205,54 @@ export function assertPreparedTarget(input: {
 			"目标入口缺失",
 		);
 	}
+	const rawDeps = (target as { deps?: unknown }).deps;
+	if (rawDeps !== undefined) {
+		let parsedDeps: ReturnType<typeof parseReleaseArtifactDeps>;
+		try {
+			parsedDeps = parseReleaseArtifactDeps(rawDeps);
+		} catch {
+			throw releaseTargetError(
+				ReleaseArtifactErrorCode.RELEASE_ARTIFACTS_INCOMPLETE,
+				"目标依赖配置无效",
+			);
+		}
+		if (parsedDeps.mode === "vendored" || parsedDeps.mode === "npm") {
+			const nmDir = join(versionDir, target.dir, "node_modules");
+			if (!existsSync(nmDir)) {
+				throw releaseTargetError(
+					ReleaseArtifactErrorCode.RELEASE_ARTIFACTS_INCOMPLETE,
+					"目标缺少 node_modules",
+				);
+			}
+			if (parsedDeps.mode === "npm") {
+				for (const entry of parsedDeps.verifyEntries) {
+					if (!existsSync(join(nmDir, entry))) {
+						throw releaseTargetError(
+							ReleaseArtifactErrorCode.RELEASE_ARTIFACTS_INCOMPLETE,
+							"目标依赖关键入口缺失",
+						);
+					}
+				}
+			}
+		}
+	}
 	if (artifact !== "client") return null;
 
+	const nativeDescriptorPath = join(
+		versionDir,
+		"client",
+		"native",
+		"linux-x64-musl",
+		"release-target.json",
+	);
+	const legacyDescriptorPath = join(versionDir, "client", "release-target.json");
+	const hasNativeDescriptor = existsSync(nativeDescriptorPath);
+	const descriptorRel = hasNativeDescriptor
+		? "client/native/linux-x64-musl/release-target.json"
+		: "client/release-target.json";
+	const descriptorPath = hasNativeDescriptor
+		? nativeDescriptorPath
+		: legacyDescriptorPath;
 	const descriptor = readClientReleaseTarget(versionDir);
 	if (!descriptor) {
 		if (localMusl) {
@@ -184,19 +269,25 @@ export function assertPreparedTarget(input: {
 			"目标平台与本机运行时不一致",
 		);
 	}
-	if (artifacts?.server) {
+	if (manifest.layout === "universal") {
+		if (existsSync(join(versionDir, "server"))) {
+			throw releaseTargetError(
+				ReleaseArtifactErrorCode.RELEASE_ARTIFACTS_INCOMPLETE,
+				"musl Client 目录不得落盘 Server 构件",
+			);
+		}
+	} else if (artifacts?.server) {
 		throw releaseTargetError(
 			ReleaseArtifactErrorCode.RELEASE_ARTIFACTS_INCOMPLETE,
 			"musl Client 包不得携带 Server 构件",
 		);
 	}
-	const descriptorPath = join(versionDir, "client", "release-target.json");
 	const files = Array.isArray(manifest.files) ? manifest.files : [];
 	const entry = files.find(
 		(file) =>
 			file &&
 			typeof file === "object" &&
-			(file as { path?: string }).path === "client/release-target.json",
+			(file as { path?: string }).path === descriptorRel,
 	) as { sha256?: string } | undefined;
 	if (
 		!entry ||
@@ -310,6 +401,7 @@ export class Daemon {
 	private readonly log: (msg: string) => void;
 	private readonly versions: VersionStore;
 	private readonly retention: VersionRetentionLike;
+	private readonly runtimePlatform: RuntimePlatform = detectRuntimePlatform();
 	private retentionTimer: ReturnType<typeof setTimeout> | null = null;
 	private child: ChildProcess | null = null;
 	private childStartedAt = 0;
@@ -325,6 +417,7 @@ export class Daemon {
 		version: null,
 	};
 	private nodePath: string | null = null;
+	private resolvedNodeMajor = Number(process.versions.node.split(".")[0]) || 24;
 	private updater!: Updater;
 
 	constructor(config: DaemonConfig) {
@@ -473,6 +566,7 @@ export class Daemon {
 			windowsHide: true,
 			env: {
 				...process.env,
+				VCPDECK_LAUNCHER_FEATURES: LAUNCHER_FEATURES.join(","),
 				VCPDECK_LAUNCHER_PORT: port ? String(port) : undefined,
 				VCPDECK_LAUNCHER_TOKEN: token,
 			} as NodeJS.ProcessEnv,
@@ -506,6 +600,56 @@ export class Daemon {
 		return ensureNodeRuntime({
 			constraint: manifest?.nodeVersion ?? ">=24",
 			cacheDir: join(this.appDir, "node"),
+		});
+	}
+
+	private async resolveDepsRuntime(
+		versionDir: string,
+		manifest: UpdateManifest | null,
+	): Promise<{ nodePath: string; nodeMajor: number }> {
+		const rawPath = await this.resolveClientRuntime(versionDir, manifest);
+		if (rawPath === process.execPath) {
+			const major = Number(process.versions.node.split(".")[0]) || 24;
+			this.resolvedNodeMajor = major;
+			return { nodePath: rawPath, nodeMajor: major };
+		}
+		const { stdout } = await execFileAsync(
+			rawPath,
+			["-p", "JSON.stringify({p:process.execPath,m:Number(process.versions.node.split('.')[0])})"],
+			{ timeout: 10_000, windowsHide: true },
+		);
+		const info = JSON.parse(stdout.trim()) as { p: string; m: number };
+		this.resolvedNodeMajor = info.m || 24;
+		return { nodePath: info.p, nodeMajor: this.resolvedNodeMajor };
+	}
+
+	private async ensureDepsForVersion(version: string): Promise<void> {
+		const versionDir = join(this.appDir, "apps", version);
+		const manifest = readManifest(versionDir);
+		if (!manifest) return;
+		const artifactDeps = (
+			manifest.artifacts?.[this.artifact] as { deps?: { mode?: string } } | undefined
+		)?.deps;
+		if (!artifactDeps || artifactDeps.mode === "bundled") return;
+		const { nodePath, nodeMajor } = await this.resolveDepsRuntime(
+			versionDir,
+			manifest,
+		);
+		await ensureArtifactDeps({
+			appDir: this.appDir,
+			versionDir,
+			role: this.artifact,
+			runtimePlatform: this.runtimePlatform,
+			nodePath,
+			nodeMajor,
+			manifest,
+			ensureNpmNode: () =>
+				ensureNodeRuntime({
+					constraint: manifest.nodeVersion ?? ">=24",
+					cacheDir: join(this.appDir, "node"),
+					currentRuntime: { version: "0.0.0", execPath: "" },
+					execNodeVersion: async () => null,
+				}),
 		});
 	}
 
@@ -654,6 +798,20 @@ export class Daemon {
 	): Promise<void> {
 		try {
 			const result = await this.retention.cleanup(protectedVersions);
+			const appsDir = join(this.appDir, "apps");
+			if (!result.disabled && existsSync(appsDir)) {
+				const kept = new Set<string>(await this.versions.listVersions());
+				for (const v of protectedVersions ?? []) kept.add(v);
+				if (this.pendingVersion) kept.add(this.pendingVersion);
+				const activeKeys = collectActiveDepsKeys(
+					appsDir,
+					[...kept],
+					this.artifact,
+					this.runtimePlatform,
+					this.resolvedNodeMajor,
+				);
+				cleanupUnusedDeps(join(this.appDir, "deps"), activeKeys);
+			}
 			this.log(
 				`版本清理完成: 删除 ${result.removed.length} 项，失败 ${result.failed.length} 项`,
 			);
@@ -677,6 +835,7 @@ export class Daemon {
 		return new Updater({
 			versions: this.versions,
 			artifact: this.artifact,
+			runtimePlatform: this.runtimePlatform,
 			downloadZip: async (url, destPath) => {
 				// 相对路径（服务端自更新）拼本机服务地址
 				const fullUrl = url.startsWith("http")
@@ -703,11 +862,144 @@ export class Daemon {
 			probe: (version) => this.probe(version),
 			// musl 私有运行时缓存已存在说明本机是 musl 安装：跨 libc 不接受 delta。
 			acceptsDelta: () => !existsSync(join(this.appDir, "runtime")),
+			ensureArtifactDeps: (version) => this.ensureDepsForVersion(version),
 			validatePreparedTarget: (version) => this.validatePreparedTarget(version),
 			onSuccessfulApply: (version, previous) =>
 				this.onSuccessfulApply(version, previous),
 		});
 	}
+}
+
+/** 一次性为指定版本目录准备运行依赖（供安装器在切换/db push 前调用）。 */
+export async function ensureVersionDeps(opts: {
+	appDir: string;
+	artifact: "server" | "client";
+	version: string;
+	runtimePlatform?: RuntimePlatform;
+}): Promise<void> {
+	const runtimePlatform = opts.runtimePlatform ?? detectRuntimePlatform();
+	const versionDir = join(opts.appDir, "apps", opts.version);
+	const manifest = readManifest(versionDir);
+	if (!manifest) {
+		throw new Error(`版本清单缺失或无效: ${versionDir}`);
+	}
+	const target =
+		opts.artifact === "client" ? readClientReleaseTarget(versionDir) : null;
+	const rawNode = target
+		? await ensureMuslRuntime(
+				target,
+				join(opts.appDir, "runtime"),
+				manifest.nodeVersion ?? ">=24",
+			)
+		: await ensureNodeRuntime({
+				constraint: manifest.nodeVersion ?? ">=24",
+				cacheDir: join(opts.appDir, "node"),
+			});
+	let nodePath = rawNode;
+	let nodeMajor = Number(process.versions.node.split(".")[0]) || 24;
+	if (rawNode !== process.execPath) {
+		const { stdout } = await execFileAsync(
+			rawNode,
+			["-p", "JSON.stringify({p:process.execPath,m:Number(process.versions.node.split('.')[0])})"],
+			{ timeout: 10_000, windowsHide: true },
+		);
+		const info = JSON.parse(stdout.trim()) as { p: string; m: number };
+		nodePath = info.p;
+		nodeMajor = info.m || 24;
+	}
+	await ensureArtifactDeps({
+		appDir: opts.appDir,
+		versionDir,
+		role: opts.artifact,
+		runtimePlatform,
+		nodePath,
+		nodeMajor,
+		manifest,
+		ensureNpmNode: () =>
+			ensureNodeRuntime({
+				constraint: manifest.nodeVersion ?? ">=24",
+				cacheDir: join(opts.appDir, "node"),
+				currentRuntime: { version: "0.0.0", execPath: "" },
+				execNodeVersion: async () => null,
+			}),
+	});
+}
+
+/**
+ * 一次性物化已解压 staging 目录到 `<appDir>/apps/<version>`（验签 → 预检 → 过滤组装 → 准备依赖 → 切换 current）。
+ */
+export async function materializeStagingVersion(opts: {
+	appDir: string;
+	artifact: "server" | "client";
+	stagingDir: string;
+	version: string;
+	runtimePlatform?: RuntimePlatform;
+}): Promise<void> {
+	const runtimePlatform = opts.runtimePlatform ?? detectRuntimePlatform();
+	const manifestPath = join(opts.stagingDir, "manifest.json");
+	const sigPath = join(opts.stagingDir, "manifest.json.sig");
+	const manifest = JSON.parse(
+		readFileSync(manifestPath, "utf-8"),
+	) as UpdateManifest;
+	if (manifest.version !== opts.version) {
+		throw new Error(
+			`manifest 版本 ${manifest.version} 与目标版本 ${opts.version} 不一致`,
+		);
+	}
+	if (!existsSync(sigPath)) {
+		throw new Error("staging 缺少 manifest.json.sig");
+	}
+	const signature = readFileSync(sigPath, "utf-8").trim();
+	if (
+		!verifyManifestSignature(
+			manifest as unknown as Record<string, unknown>,
+			signature,
+			loadTrustedPublicKeyPem(),
+		)
+	) {
+		throw new Error("staging 清单签名无效");
+	}
+	const files: ReleaseFileEntry[] = (manifest.files ?? []).map((entry) =>
+		parseReleaseFileEntry(entry),
+	);
+	// full 清单不在自身 files[] 中；内容已读入内存，先移出 staging 再预检，组装后写回 versionDir。
+	rmSync(manifestPath, { force: true });
+	assertSafeExtractedTree(opts.stagingDir, files);
+
+	const store = new VersionStore({ appsDir: join(opts.appDir, "apps") });
+	const versionDir = store.versionDir(opts.version);
+	await store.removeVersion(opts.version);
+	const filter =
+		manifest.layout === "universal"
+			? (entry: ReleaseFileEntry) =>
+					releaseFileApplies(entry.path, opts.artifact, runtimePlatform)
+			: undefined;
+	await assembleRelease({
+		extractedDir: opts.stagingDir,
+		targetDir: versionDir,
+		baselineDir: null,
+		files,
+		...(filter ? { filter } : {}),
+	});
+	writeFileSync(join(versionDir, "manifest.json"), JSON.stringify(manifest));
+	writeFileSync(join(versionDir, "manifest.json.sig"), signature);
+	try {
+		await ensureVersionDeps({
+			appDir: opts.appDir,
+			artifact: opts.artifact,
+			version: opts.version,
+			runtimePlatform,
+		});
+		assertPreparedTarget({
+			versionDir,
+			artifact: opts.artifact,
+			localMusl: runtimePlatform === "linux-x64-musl",
+		});
+	} catch (err) {
+		await store.removeVersion(opts.version);
+		throw err;
+	}
+	await store.switchTo(opts.version);
 }
 
 /**

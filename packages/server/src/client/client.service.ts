@@ -8,11 +8,13 @@ import {
 	parseFrpCapabilityStatus,
 	parseMachineInstallation,
 	parseGitSshCapability,
+	parseLauncherFeatures,
 	parsePrivilegedCapabilityStatus,
 	parseReleasePlatform,
 	parseTailnetCapability,
 	type ClientAnnotations,
 	type ClientAnnotationsInput,
+	type LauncherFeature,
 	type MachineInstallationStatus,
 	type MachineRegister,
 	type PrivilegedCapabilityStatus,
@@ -72,6 +74,9 @@ export class ClientService {
     const storedDetails: Record<string, unknown> = { ...(dto.capabilityDetails ?? {}) };
     if (dto.releasePlatform !== undefined) {
       storedDetails.releasePlatform = dto.releasePlatform;
+    }
+    if (dto.launcherFeatures !== undefined) {
+      storedDetails.launcherFeatures = dto.launcherFeatures;
     }
     if (dto.installation !== undefined) {
       storedDetails.installation = dto.installation;
@@ -325,8 +330,12 @@ export class ClientService {
     } catch {
       // ponytail: stored as JSON, fallback to empty on corruption
     }
-    const { details: capabilityDetails, installation, releasePlatform } =
-      this.parseStoredDetails(c.capabilityDetails);
+    const {
+      details: capabilityDetails,
+      installation,
+      releasePlatform,
+      launcherFeatures,
+    } = this.parseStoredDetails(c.capabilityDetails);
     const info: ClientInfo = {
       clientId: c.id,
       name: c.name ?? c.hostname,
@@ -348,6 +357,9 @@ export class ClientService {
     }
     if (releasePlatform !== null) {
       info.releasePlatform = releasePlatform;
+    }
+    if (launcherFeatures !== null) {
+      info.launcherFeatures = launcherFeatures;
     }
     const annotations = this.parseStoredAnnotations(c.annotations);
     if (annotations !== null) {
@@ -389,6 +401,8 @@ export class ClientService {
     installation: MachineInstallationStatus | null;
     /** 已持久化的发布平台；旧记录/无法探测时为 null（未报告），不推断 */
     releasePlatform: ReleasePlatform | null;
+    /** 已持久化的 Launcher 特性列表；旧记录未上报时为 null */
+    launcherFeatures: LauncherFeature[] | null;
   } {
     const result: {
       details: {
@@ -402,7 +416,13 @@ export class ClientService {
       };
       installation: MachineInstallationStatus | null;
       releasePlatform: ReleasePlatform | null;
-    } = { details: {}, installation: null, releasePlatform: null };
+      launcherFeatures: LauncherFeature[] | null;
+    } = {
+      details: {},
+      installation: null,
+      releasePlatform: null,
+      launcherFeatures: null,
+    };
     let raw: unknown;
     try {
       raw = JSON.parse(json);
@@ -464,6 +484,13 @@ export class ClientService {
         result.releasePlatform = parseReleasePlatform(record.releasePlatform);
       } catch {
         // releasePlatform 损坏：省略，按未报告处理，不猜测平台。
+      }
+    }
+    if (record.launcherFeatures !== undefined) {
+      try {
+        result.launcherFeatures = parseLauncherFeatures(record.launcherFeatures);
+      } catch {
+        // launcherFeatures 损坏：省略，按未上报处理。
       }
     }
     if (record.installation !== undefined) {

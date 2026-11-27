@@ -796,4 +796,46 @@ describe("ClientService iStoreOS musl/procd 投影（ADR-0065）", () => {
 		expect(status.nonInteractiveSudo).toBeNull();
 		expect(status.releasePlatform).toBe("linux-x64-musl");
 	});
+
+	it("register 与 listAll/listOnline 透传并过滤损坏的 launcherFeatures", async () => {
+		const prisma = prismaMock() as never;
+		const service = new ClientService(prisma);
+
+		await service.register(
+			{
+				...registerDto,
+				launcherFeatures: ["universal-layout", "deps-cache"],
+			},
+			"socket-lf",
+		);
+		const upsert = (prisma as { client: { upsert: ReturnType<typeof vi.fn> } })
+			.client.upsert;
+		const callArg = upsert.mock.calls[0]?.[0] as
+			| { create?: { capabilityDetails?: string } }
+			| undefined;
+		const stored = JSON.parse(
+			callArg?.create?.capabilityDetails ?? "{}",
+		) as Record<string, unknown>;
+		expect(stored.launcherFeatures).toEqual(["universal-layout", "deps-cache"]);
+
+		const findMany = vi.fn().mockResolvedValue([
+			{
+				...clientRow,
+				online: true,
+				capabilityDetails: JSON.stringify({
+					launcherFeatures: ["universal-layout"],
+				}),
+			},
+			{
+				...clientRow,
+				id: "c2",
+				online: true,
+				capabilityDetails: JSON.stringify({ launcherFeatures: ["bad-feature"] }),
+			},
+		]);
+		const listService = new ClientService(prismaMock({ findMany }) as never);
+		const online = await listService.listOnline();
+		expect(online[0]?.launcherFeatures).toEqual(["universal-layout"]);
+		expect(online[1]?.launcherFeatures).toBeUndefined();
+	});
 });

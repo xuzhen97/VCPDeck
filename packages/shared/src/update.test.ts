@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import * as update from "./update.js";
 import {
+	canonicalReleaseManifestJson,
 	hasAllReleaseArchives,
 	isCatchUpTarget,
 	isReleaseArchiveAvailable,
 	parseReleaseUploadComplete,
 	parseReleaseUploadCreateInput,
 	parseReleaseUploadPartRefresh,
+	ReleaseArtifactErrorCode,
 	ReleaseStatus,
 	selectLatestCatchUpTarget,
 	type ReleaseArchiveInfo,
@@ -359,13 +361,13 @@ describe("清单规范化与 delta 清单解析", () => {
 });
 
 describe("控制协议常量与稳定错误码", () => {
-	it("CONTROL_PROTOCOL_VERSION 为 2 且七个错误码自映射", () => {
+	it("CONTROL_PROTOCOL_VERSION 为 2 且八个错误码自映射", () => {
 		expect(releaseContract.CONTROL_PROTOCOL_VERSION).toBe(2);
 		const codes = releaseContract.ReleaseArtifactErrorCode as Record<
 			string,
 			string
 		>;
-		expect(Object.keys(codes)).toHaveLength(7);
+		expect(Object.keys(codes)).toHaveLength(8);
 		for (const key of [
 			"LAUNCHER_UPGRADE_REQUIRED",
 			"MANIFEST_SIGNATURE_INVALID",
@@ -374,6 +376,7 @@ describe("控制协议常量与稳定错误码", () => {
 			"DELTA_BASELINE_UNAVAILABLE",
 			"ASSEMBLE_FAILED",
 			"RELEASE_ARTIFACTS_INCOMPLETE",
+			"DEPS_INSTALL_FAILED",
 		]) {
 			expect(codes[key]).toBe(key);
 		}
@@ -508,5 +511,89 @@ describe("可选 musl 构件与旧双平台齐备规则（ADR-0065）", () => {
 			parseReleaseUploadCreateInput({ ...base, artifactKind: "full" })
 				.artifactKind,
 		).toBe("full");
+	});
+});
+
+describe("目标机依赖描述与 Launcher 特性解析（ADR-0067）", () => {
+	it("parseReleaseArtifactDeps 严格校验三种依赖模式", () => {
+		expect(update.parseReleaseArtifactDeps({ mode: "bundled" })).toEqual({
+			mode: "bundled",
+		});
+		expect(
+			update.parseReleaseArtifactDeps({
+				mode: "vendored",
+				dir: "native/win-x64/node_modules",
+			}),
+		).toEqual({
+			mode: "vendored",
+			dir: "native/win-x64/node_modules",
+		});
+		expect(
+			update.parseReleaseArtifactDeps({
+				mode: "npm",
+				packageJson: "package.json",
+				lockfile: "package-lock.json",
+				hash: "a".repeat(64),
+				verifyEntries: ["prisma/build/index.js"],
+			}),
+		).toEqual({
+			mode: "npm",
+			packageJson: "package.json",
+			lockfile: "package-lock.json",
+			hash: "a".repeat(64),
+			verifyEntries: ["prisma/build/index.js"],
+		});
+		expect(() =>
+			update.parseReleaseArtifactDeps({ mode: "bundled", extra: 1 }),
+		).toThrow();
+		expect(() =>
+			update.parseReleaseArtifactDeps({ mode: "vendored", dir: "../bad" }),
+		).toThrow();
+		expect(() =>
+			update.parseReleaseArtifactDeps({
+				mode: "npm",
+				packageJson: "package.json",
+				lockfile: "package-lock.json",
+				hash: "bad",
+				verifyEntries: ["a"],
+			}),
+		).toThrow();
+		expect(() =>
+			update.parseReleaseArtifactDeps({
+				mode: "npm",
+				packageJson: "package.json",
+				lockfile: "package-lock.json",
+				hash: "a".repeat(64),
+				verifyEntries: [],
+			}),
+		).toThrow();
+	});
+
+	it("canonicalReleaseManifestJson 在无 layout 时保持既有字节，含 layout 时稳定参与规范化", () => {
+		const legacy = {
+			version: "0.24.1",
+			artifacts: { server: { dir: "server", entry: "dist/main.js" } },
+			sha256: "",
+		};
+		const universal = { ...legacy, layout: "universal" };
+		expect(canonicalReleaseManifestJson(legacy)).not.toContain("layout");
+		expect(canonicalReleaseManifestJson(universal)).toContain(
+			'"layout":"universal"',
+		);
+	});
+
+	it("parseLauncherFeatures 白名单去重并拒绝未知特性", () => {
+		expect(
+			update.parseLauncherFeatures([
+				"universal-layout",
+				"deps-cache",
+				"universal-layout",
+			]),
+		).toEqual(["universal-layout", "deps-cache"]);
+		expect(() => update.parseLauncherFeatures("universal-layout")).toThrow();
+		expect(() => update.parseLauncherFeatures(["unknown-feature"])).toThrow();
+		expect(ReleaseArtifactErrorCode.DEPS_INSTALL_FAILED).toBe(
+			"DEPS_INSTALL_FAILED",
+		);
 	});
 });

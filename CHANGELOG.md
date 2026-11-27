@@ -2,6 +2,23 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
+## [Unreleased]
+
+### Added
+
+- **发版提速、能力上报与 Universal 单包休眠兼容层（[ADR-0067](docs/adr/0067-universal-release-and-target-side-dependencies.md) 阶段 1）**：
+  - **Shared 协议扩展**：新增 `RuntimePlatform`、`releaseFileApplies`、`ReleaseArtifactDeps`（`bundled`/`vendored`/`npm`）、`UpdateManifest.layout`（在 `RELEASE_MANIFEST_KEY_ORDER` 末尾追加 `"layout"`，不影响存量清单签名规范化字节）、`LAUNCHER_FEATURES`（`["universal-layout", "deps-cache"]`）、`DEPS_INSTALL_FAILED` 错误码以及 `MachineRegister.launcherFeatures` / `ClientInfo.launcherFeatures`。
+  - **Launcher 休眠能力与控制面暴露**：新增 `deps-cache.ts`（实现 `vendored` 平台目录挂接与 `npm` 模式 `<appDir>/deps/` 内容寻址缓存、`npm ci --omit=dev --ignore-scripts --prefer-offline` 多源降级重试、`.ready` 原子落盘与 24 小时超时 staging 清理）；`Updater` 与 `assembleRelease` 支持 `universal` 按角色与平台过滤组装、`removeVersion` 先解除 `node_modules` junction/symlink 再删目录；控制通道新增 `GET /capabilities`；Daemon 将支持特性通过 `VCPDECK_LAUNCHER_FEATURES` 注入 Client 进程并随注册上报 Server（持久化在 `Client.capabilityDetails` JSON，无需数据库迁移）。
+
+### Changed
+
+- **打包瘦身与版本对齐**：`scripts/build/bundle-apps.ts` 对 Server/Client/Launcher 启用 `minify: true, keepNames: true`；`scripts/build/pack-release.ts` 移除生产从未使用但随包分发的 `frps` 与 `linux-x64` zip 内冗余 `.gz` 副本（Client 仍保留 `frpc`），在 `VARIANT_EXCLUDES` 中排除跨平台 `linux-x64-musl` 绑定与 `.d.ts`/`.d.ts.map`/`.js.map`，并将外部依赖精确锁定到工作区 `.pnpm` store 实际版本。
+- **增量优先级与多路并发上传/推包**：`reconcileArchives` 与 Launcher `Updater` 改为按 `size` 升序（其次 `fromVersion` 降序）挑选最小增量包；CLI `uploadDirectArchive` 启用 4 路分片并发直传并在完成后核验源文件大小与 mtime；`uploadRelease` 按 `musl` → 3 路并发 `deltas` → 串行 `fulls` 执行；Server `ReleaseOrchestrator` 默认以 `5` 并发更新在线 Client（支持 `VCPDECK_RELEASE_CLIENT_CONCURRENCY` 1–10 配置）。
+
+### Fixed
+
+- **并发更新 `Release.clientStates` 竞态修复**：`ReleaseService.markClientState` 增加按版本号串行的进程内 Promise 队列，修复多 Client 并发回写 `clientStates` JSON 时的读改写互相覆盖问题。
+
 ## [0.24.1] - 2026-11-27
 
 ### Added

@@ -569,6 +569,19 @@ describe("iStoreOS musl/procd 契约（ADR-0065）", () => {
 		).toThrow();
 	});
 
+	it("注册消息可选上报 launcherFeatures，缺省兼容旧端且拒绝未知特性", () => {
+		const parsed = parseMachineRegister(
+			validRegister({ launcherFeatures: ["universal-layout", "deps-cache"] }),
+		);
+		expect(parsed.launcherFeatures).toEqual(["universal-layout", "deps-cache"]);
+		expect(parseMachineRegister(validRegister()).launcherFeatures).toBeUndefined();
+		expect(() =>
+			parseMachineRegister(
+				validRegister({ launcherFeatures: ["not-in-whitelist"] as never }),
+			),
+		).toThrow();
+	});
+
 	it("procd-root + direct-root 合规；musl 声明必须搭配 Linux 与 procd", () => {
 		const directRoot = {
 			available: true,
