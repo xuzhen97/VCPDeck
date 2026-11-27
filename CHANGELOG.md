@@ -2,6 +2,12 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
+## [Unreleased]
+
+### Added
+
+- **musl Client 构件支持本机预编译 PTY 缓存免重编自动打包**：`scripts/build/pack-release.ts` 新增对 `~/.vcpdeck/musl-pty`（以及 `--musl-pty-dir` / `VCPDECK_MUSL_PTY_DIR`）本地已验证 `pty.node` + `build-meta.json` 缓存的自动检测与内存隔离注入，打包 musl 包时不改动 staging 中的 glibc `pty.node`，并联动校验 `musl-inputs.lock.json` 与 `@lydell/node-pty` 版本（不匹配即 fail-closed 拒绝），支持 `--no-musl-client` 显式跳过。
+
 ## [0.24.0] - 2026-11-27
 
 ### Added

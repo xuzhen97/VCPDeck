@@ -32,7 +32,7 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,8 +61,12 @@ interface Args {
 	version: string;
 	output: string;
 	nodeConstraint: string;
-	/** 显式开启可选的 linux-x64-musl Client 构件（ADR-0065）；默认不要求 musl 环境。 */
+	/** 显式开启可选的 linux-x64-musl Client 构件（ADR-0065）。 */
 	includeMuslClient: boolean;
+	/** 显式禁用 musl Client 构件，即使本机存在 musl PTY 缓存。 */
+	noMuslClient: boolean;
+	/** 显式指定的 musl PTY 缓存目录（含 pty.node 与 build-meta.json）。 */
+	muslPtyDir?: string;
 }
 
 function parseArgs(argv: string[]): Args {
@@ -81,11 +85,20 @@ function parseArgs(argv: string[]): Args {
 	if (!/^>=\d+$/.test(nodeConstraint)) {
 		throw new Error(`--node-constraint 格式应为 >=数字: ${nodeConstraint}`);
 	}
+	const muslPtyDirArg = argv.find((a) => a.startsWith("--musl-pty-dir="));
+	const muslPtyDir = muslPtyDirArg
+		? muslPtyDirArg.slice("--musl-pty-dir=".length)
+		: undefined;
+	if (muslPtyDir !== undefined && (muslPtyDir.trim() === "" || /\0/.test(muslPtyDir))) {
+		throw new Error(`--musl-pty-dir 非法: ${muslPtyDir}`);
+	}
 	return {
 		version,
 		output,
 		nodeConstraint,
 		includeMuslClient: argv.includes("--include-musl-client"),
+		noMuslClient: argv.includes("--no-musl-client"),
+		muslPtyDir,
 	};
 }
 
@@ -581,31 +594,192 @@ export async function createArchive(
 	});
 }
 
+/** musl 预编译 PTY 在包内的固定目标路径（与 build-musl-pty.sh 保持一致）。 */
+export const MUSL_PTY_RELATIVE_PATH =
+	"client/node_modules/@lydell/node-pty-linux-x64/prebuilds/linux-x64/pty.node";
+/** musl PTY 构建来源凭证在包内的固定目标路径。 */
+export const MUSL_PTY_META_RELATIVE_PATH =
+	"client/node_modules/@lydell/node-pty-linux-x64/prebuilds/linux-x64/build-meta.json";
+
+/** 本机默认 musl PTY 缓存目录（存放于仓库之外，供跨版本发版免重编复用）。 */
+export function defaultMuslPtyCacheDir(): string {
+	return join(homedir(), ".vcpdeck", "musl-pty");
+}
+
+/** musl Client 打包策略解析结果。 */
+export interface MuslPtyResolution {
+	includeMuslClient: boolean;
+	muslPtyDir?: string;
+	source?: "flag" | "env" | "default-cache";
+}
+
+/**
+ * 解析本次发布是否包含 `linux-x64-musl` 构件以及 musl PTY 缓存来源：
+ * - `--no-musl-client` 显式关闭；
+ * - `--musl-pty-dir` / `VCPDECK_MUSL_PTY_DIR` 显式指定并启用；
+ * - 未显式关闭且默认缓存 `~/.vcpdeck/musl-pty` 同时存在 `pty.node` 与 `build-meta.json` 时自动启用；
+ * - 否则回落到 `--include-musl-client` 布尔开关（无缓存机器保持双平台兼容）。
+ */
+export function resolveMuslPtyConfig(opts: {
+	includeFlag: boolean;
+	noMuslFlag: boolean;
+	muslPtyDirFlag?: string;
+	envDir?: string;
+	defaultDir?: string;
+}): MuslPtyResolution {
+	if (opts.noMuslFlag) {
+		return { includeMuslClient: false };
+	}
+	if (opts.muslPtyDirFlag && opts.muslPtyDirFlag.trim().length > 0) {
+		return {
+			includeMuslClient: true,
+			muslPtyDir: resolve(opts.muslPtyDirFlag),
+			source: "flag",
+		};
+	}
+	if (opts.envDir && opts.envDir.trim().length > 0) {
+		return {
+			includeMuslClient: true,
+			muslPtyDir: resolve(opts.envDir),
+			source: "env",
+		};
+	}
+	const defaultDir = opts.defaultDir ?? defaultMuslPtyCacheDir();
+	if (
+		existsSync(join(defaultDir, "pty.node")) &&
+		existsSync(join(defaultDir, "build-meta.json"))
+	) {
+		return {
+			includeMuslClient: true,
+			muslPtyDir: defaultDir,
+			source: "default-cache",
+		};
+	}
+	return { includeMuslClient: opts.includeFlag };
+}
+
+/** 经来源、运行时锁与 SHA-256 校验通过的本地 musl PTY 缓存载荷。 */
+export interface VerifiedMuslPtyPayload {
+	ptyBytes: Buffer;
+	ptySha256: string;
+	metaBytes: Buffer;
+	metaSha256: string;
+}
+
+/**
+ * 从本机缓存目录加载并严格校验 musl `pty.node` 与 `build-meta.json`。
+ * 只要平台、角色、SHA-256、Node 运行时锁或 `@lydell/node-pty` 版本任一项不匹配即 fail-closed 报错。
+ */
+export function loadVerifiedMuslPtyCache(
+	cacheDir: string,
+	expectedLock: { runtime: { version: string; sha256: string } },
+	expectedNodePtyVersion?: string,
+): VerifiedMuslPtyPayload {
+	const ptyPath = join(cacheDir, "pty.node");
+	const metaPath = join(cacheDir, "build-meta.json");
+	if (!existsSync(ptyPath) || !existsSync(metaPath)) {
+		throw new Error(
+			`MUSL_PTY_CACHE_INCOMPLETE: ${cacheDir} 必须同时包含 pty.node 与 build-meta.json`,
+		);
+	}
+	const ptyBytes = readFileSync(ptyPath);
+	const metaBytes = readFileSync(metaPath);
+	const ptySha256 = createHash("sha256").update(ptyBytes).digest("hex");
+	const metaSha256 = createHash("sha256").update(metaBytes).digest("hex");
+
+	let meta: Record<string, unknown>;
+	try {
+		meta = JSON.parse(metaBytes.toString("utf8")) as Record<string, unknown>;
+	} catch {
+		throw new Error(`MUSL_PTY_UNVERIFIED: ${metaPath} 不是合法 JSON`);
+	}
+	if (meta.platform !== "linux-x64-musl") {
+		throw new Error(
+			`MUSL_PTY_UNVERIFIED: 缓存 build-meta 平台为 ${String(meta.platform)}`,
+		);
+	}
+	if (meta.role !== undefined && meta.role !== "client") {
+		throw new Error(
+			`MUSL_PTY_UNVERIFIED: 缓存 build-meta role 为 ${String(meta.role)}`,
+		);
+	}
+	const expectedSha = String(meta.ptySha256 ?? "").toLowerCase();
+	if (expectedSha !== ptySha256) {
+		throw new Error("MUSL_PTY_UNVERIFIED: 缓存 pty.node 与 build-meta 的 SHA-256 不一致");
+	}
+	const runtime = meta.runtime as
+		| { version?: unknown; sha256?: unknown }
+		| undefined;
+	if (
+		!runtime ||
+		runtime.version !== expectedLock.runtime.version ||
+		String(runtime.sha256 ?? "").toLowerCase() !==
+			expectedLock.runtime.sha256.toLowerCase()
+	) {
+		throw new Error(
+			`MUSL_PTY_LOCK_MISMATCH: 缓存运行时 (${String(runtime?.version ?? "unknown")}) 与 musl-inputs.lock.json (${expectedLock.runtime.version}) 不一致，请使用 build-musl-pty.sh 重新编译`,
+		);
+	}
+	if (expectedNodePtyVersion) {
+		const expectedSource = `node-pty@${expectedNodePtyVersion}`;
+		if (meta.source !== expectedSource) {
+			throw new Error(
+				`MUSL_PTY_SOURCE_MISMATCH: 缓存来源 (${String(meta.source ?? "unknown")}) 与当前 @lydell/node-pty (${expectedSource}) 不一致，请使用 build-musl-pty.sh 重新编译`,
+			);
+		}
+	}
+	return { ptyBytes, ptySha256, metaBytes, metaSha256 };
+}
+
+/** `createMuslClientArchive` 可选参数：支持从本机缓存隔离注入 musl PTY。 */
+export interface MuslClientArchiveOptions {
+	muslPtyDir?: string;
+	expectedNodePtyVersion?: string;
+}
+
 /**
  * 生成 musl Client-only 全量包（ADR-0065）。
  *
  * 与双平台包的区别：只保留 client/launcher/installers 三个根，只注入 frpc（不含 frps）；
  * artifacts 只声明 client；不产出 delta（跨 libc 不可增量）。
+ * 当提供 `options.muslPtyDir` 时，仅在当前 musl 归档内替换 `pty.node` 并写入 `build-meta.json`，
+ * 不改动 `stagingDir` 上的 glibc 文件，保证 `linux-x64` 构件完全隔离。
  */
 export async function createMuslClientArchive(
 	stagingDir: string,
 	version: string,
 	output: string,
+	options: MuslClientArchiveOptions = {},
 ): Promise<string> {
 	const baseManifest = JSON.parse(
 		readFileSync(join(stagingDir, "manifest.json"), "utf8"),
 	) as Record<string, unknown>;
 	const privateKeyPem = readReleasePrivateKeyPem();
+	const muslLock = loadMuslInputLock(join(ROOT, MUSL_INPUT_LOCK_PATH));
+	const cachedPty = options.muslPtyDir
+		? loadVerifiedMuslPtyCache(
+				options.muslPtyDir,
+				muslLock,
+				options.expectedNodePtyVersion,
+			)
+		: null;
 
-	const packedFiles = collectFiles(stagingDir, []).filter(
-		(f) =>
-			f.name !== "manifest.json" &&
-			f.name !== "client/release-target.json" &&
-			includeInMuslClientArchive(f.name),
-	);
+	const packedFiles = collectFiles(stagingDir, []).filter((f) => {
+		if (f.name === "manifest.json" || f.name === "client/release-target.json") {
+			return false;
+		}
+		if (
+			cachedPty &&
+			(f.name === MUSL_PTY_RELATIVE_PATH ||
+				f.name === MUSL_PTY_META_RELATIVE_PATH)
+		) {
+			return false;
+		}
+		return includeInMuslClientArchive(f.name);
+	});
 	// 描述文件只写入 musl 包与对应签名清单，旧平台包内容保持不变。
 	const descriptorBytes = Buffer.from(
-		`${JSON.stringify(loadMuslInputLock(join(ROOT, MUSL_INPUT_LOCK_PATH)), null, 2)}\n`,
+		`${JSON.stringify(muslLock, null, 2)}\n`,
 		"utf8",
 	);
 	const descriptorEntry: ReleaseFileEntry = {
@@ -625,6 +799,22 @@ export async function createMuslClientArchive(
 		size: frpc.length,
 		mode: 0o755,
 	};
+	const cachedEntries: ReleaseFileEntry[] = cachedPty
+		? [
+				{
+					path: MUSL_PTY_RELATIVE_PATH,
+					sha256: cachedPty.ptySha256,
+					size: cachedPty.ptyBytes.length,
+					mode: 0o755,
+				},
+				{
+					path: MUSL_PTY_META_RELATIVE_PATH,
+					sha256: cachedPty.metaSha256,
+					size: cachedPty.metaBytes.length,
+					mode: 0o644,
+				},
+			]
+		: [];
 	const files: ReleaseFileEntry[] = [
 		...packedFiles.map((f) => ({
 			path: f.name,
@@ -632,12 +822,15 @@ export async function createMuslClientArchive(
 			size: f.size,
 			mode: f.mode,
 		})),
+		...cachedEntries,
 		frpcEntry,
 		descriptorEntry,
 	].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 
-	// 先验 musl pty.node 的来源证据，再进清单：缺 build-meta 或 SHA 不符时不允许产出包。
-	assertMuslPtyProvenance(stagingDir, files);
+	// 若未通过本机缓存注入，则在 staging 目录内校对 musl pty.node 的来源证据；缺证或 SHA 不符直接拒绝。
+	if (!cachedPty) {
+		assertMuslPtyProvenance(stagingDir, files);
+	}
 	const manifest: Record<string, unknown> = {
 		...baseManifest,
 		artifacts: {
@@ -665,6 +858,16 @@ export async function createMuslClientArchive(
 		archive.on("error", reject);
 		archive.pipe(out);
 		for (const f of packedFiles) archive.file(f.abs, { name: f.name });
+		if (cachedPty) {
+			archive.append(cachedPty.ptyBytes, {
+				name: MUSL_PTY_RELATIVE_PATH,
+				mode: 0o755,
+			});
+			archive.append(cachedPty.metaBytes, {
+				name: MUSL_PTY_META_RELATIVE_PATH,
+				mode: 0o644,
+			});
+		}
 		archive.append(frpc, { name: frpcEntry.path, mode: 0o755 });
 		archive.append(descriptorBytes, {
 			name: descriptorEntry.path,
@@ -990,11 +1193,30 @@ async function main(): Promise<void> {
 		}
 
 		// 3.0 可选 musl Client-only 全量包：不参与 delta，不要求 Server 侧 musl。
-		if (args.includeMuslClient) {
+		//     本机存在已校验的 musl PTY 缓存（~/.vcpdeck/musl-pty 或 --musl-pty-dir / VCPDECK_MUSL_PTY_DIR）时自动打包。
+		const muslConfig = resolveMuslPtyConfig({
+			includeFlag: args.includeMuslClient,
+			noMuslFlag: args.noMuslClient,
+			muslPtyDirFlag: args.muslPtyDir,
+			envDir: process.env.VCPDECK_MUSL_PTY_DIR,
+		});
+		if (muslConfig.includeMuslClient) {
+			const expectedNodePtyVersion = resolveExternalDeps("client")[
+				"@lydell/node-pty"
+			]?.replace(/^[^\d]+/, "");
+			if (muslConfig.muslPtyDir) {
+				console.log(
+					`[pack-release] 复用本地 musl PTY 缓存（${muslConfig.source}）: ${muslConfig.muslPtyDir}`,
+				);
+			}
 			const muslPath = await createMuslClientArchive(
 				stagingDir,
 				args.version,
 				args.output,
+				{
+					muslPtyDir: muslConfig.muslPtyDir,
+					expectedNodePtyVersion,
+				},
 			);
 			const sha256 = createHash("sha256")
 				.update(readFileSync(muslPath))
