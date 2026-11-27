@@ -2,6 +2,12 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
+## [0.26.1] - 2026-11-27
+
+### Fixed
+
+- **Client 重连看门狗与 SSH 探测超时加固**：`attachConnectionRecovery` 改为仅在收到 `REGISTER` ack 后才撤销 5 分钟看门狗（避免「连上但未注册」心跳超时循环不断重置看门狗导致静默假死）；`readSshVersion` 与 `onConnected()` 注册前探测统一增加 3 秒硬超时，防止 `ssh -V` 或外部探针阻塞 `REGISTER` 发送。
+
 ## [0.26.0] - 2026-11-27
 
 ### Changed

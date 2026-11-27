@@ -192,16 +192,29 @@ describe("attachConnectionRecovery 断开自愈", () => {
 		expect(exit).toHaveBeenCalledWith(1);
 	});
 
-	it("重新连上后撤销看门狗", () => {
+	it("收到 REGISTER ack 后才撤销看门狗；仅 connect 未注册的循环仍会触发看门狗退出", () => {
 		const { socket, handlers } = fakeSocket();
 		socket.connect = vi.fn();
 		const exit = vi.fn();
 		attachConnectionRecovery(socket, { exit });
 		handlers["disconnect"]?.[0]?.("io server disconnect");
 		vi.advanceTimersByTime(4 * 60 * 1000);
+		// 仅触发 connect 但未完成 REGISTER ack，不能清掉看门狗
 		handlers["connect"]?.[0]?.();
+		vi.advanceTimersByTime(60 * 1000);
+		expect(exit).toHaveBeenCalledWith(1);
+
+		// 另一条连接在收到 REGISTER ack 后真正撤销看门狗
+		const s2 = fakeSocket();
+		s2.socket.connect = vi.fn();
+		const exit2 = vi.fn();
+		attachConnectionRecovery(s2.socket, { exit: exit2 });
+		s2.handlers["disconnect"]?.[0]?.("io server disconnect");
+		vi.advanceTimersByTime(4 * 60 * 1000);
+		s2.handlers["connect"]?.[0]?.();
+		s2.handlers["ack"]?.[0]?.({ event: Events.REGISTER });
 		vi.advanceTimersByTime(30 * 60 * 1000);
-		expect(exit).not.toHaveBeenCalled();
+		expect(exit2).not.toHaveBeenCalled();
 	});
 });
 

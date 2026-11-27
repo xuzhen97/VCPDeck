@@ -82,22 +82,43 @@ export function buildGitSshCommand(
 	return `"${sshPath}" -F "${configPath}"`;
 }
 
-/** 读取 `ssh -V`（版本信息写在 stderr）。 */
-function readSshVersion(program: string): Promise<string | null> {
+const SSH_PROBE_TIMEOUT_MS = 3_000;
+
+/** 读取 `ssh -V`（版本信息写在 stderr），带硬超时防杀软或子进程卡死阻塞注册。 */
+export function readSshVersion(
+	program: string,
+	timeoutMs = SSH_PROBE_TIMEOUT_MS,
+): Promise<string | null> {
 	return new Promise((resolve) => {
 		let output = "";
+		let settled = false;
 		const child = spawn(program, ["-V"], {
 			stdio: ["ignore", "pipe", "pipe"],
 			windowsHide: true,
 		});
+		const finish = (value: string | null) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			resolve(value);
+		};
+		const timer = setTimeout(() => {
+			try {
+				child.kill();
+			} catch {
+				// 忽略已退出进程
+			}
+			finish(null);
+		}, timeoutMs);
+		(timer as { unref?: () => void }).unref?.();
 		child.stdout?.on("data", (chunk: Buffer) => {
 			output += chunk.toString();
 		});
 		child.stderr?.on("data", (chunk: Buffer) => {
 			output += chunk.toString();
 		});
-		child.on("error", () => resolve(null));
-		child.on("close", () => resolve(output.length > 0 ? output : null));
+		child.on("error", () => finish(null));
+		child.on("close", () => finish(output.length > 0 ? output : null));
 	});
 }
 

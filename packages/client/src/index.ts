@@ -211,11 +211,13 @@ export function attachClientBridge(
 			const terminalStatus = await deps.getTerminalStatus().catch(() => undefined);
 			// 运行时安全摘要：探测超时/失败降级为未报告（deps 内部已包 3s 超时），不阻塞注册。
 			const runtimeSecurity = await deps.getRuntimeSecurity().catch(() => undefined);
-			// Git SSH 能力与注入结论必须在 REGISTER 前就绪：Server 只向已上报能力的 Client 下发密钥。
-			const gitSshStatus = await probeGitSshCapabilityForClient().catch(() => undefined);
-			await refreshGitSshEnv();
+			// Git SSH 能力与注入结论必须在 REGISTER 前就绪，但加 3s 超时兜底防阻塞重连。
+			const gitSshStatus = await withProbeTimeout(probeGitSshCapabilityForClient).catch(
+				() => undefined,
+			);
+			await withProbeTimeout(refreshGitSshEnv).catch(() => undefined);
 			const tailnetStatus = deps.getTailnetStatus
-				? await deps.getTailnetStatus().catch(() => undefined)
+				? await withProbeTimeout(deps.getTailnetStatus).catch(() => undefined)
 				: undefined;
 			if (generation !== connectionGeneration) return;
 			const payload = deps.getRegister(
@@ -247,10 +249,41 @@ export interface ConnectionRecoveryOptions {
 	exit?: (code: number) => void;
 }
 
+/** 能力探测硬超时上限：不得阻塞 REGISTER 发送而触发服务端心跳超时。 */
+function withProbeTimeout<T>(probe: () => Promise<T>, timeoutMs = 3000): Promise<T> {
+	return new Promise<T>((resolve, reject) => {
+		let settled = false;
+		const timer = setTimeout(() => {
+			if (settled) return;
+			settled = true;
+			reject(new Error("capability probe timeout"));
+		}, timeoutMs);
+		(timer as { unref?: () => void }).unref?.();
+		probe()
+			.then((value) => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				resolve(value);
+			})
+			.catch((err) => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				reject(err);
+			});
+	});
+}
+
+export interface ConnectionRecoveryHandle {
+	/** 仅在 REGISTER 成功后调用，避免「连上但未注册」循环不断重置看门狗。 */
+	markRegistered: () => void;
+}
+
 export function attachConnectionRecovery(
 	socket: Socket,
 	options: ConnectionRecoveryOptions = {},
-): void {
+): ConnectionRecoveryHandle {
 	const exitAfterMs = options.exitAfterMs ?? CONNECTION_EXIT_AFTER_MS;
 	const exit = options.exit ?? ((code: number) => process.exit(code));
 	let watchdog: ReturnType<typeof setTimeout> | null = null;
@@ -269,13 +302,13 @@ export function attachConnectionRecovery(
 			reconnectTimer = null;
 		}
 	};
-	// 只要一直连不上（含从未连上过）就走同一条退出路径。
+	// 只要一直未能完成注册（含从未连上、或连上后 45s 心跳超时断开循环）就走同一条退出路径。
 	const armWatchdog = (): void => {
 		if (watchdog) return;
 		watchdog = setTimeout(() => {
 			watchdog = null;
 			console.error(
-				`[vcpdeck] 已连续 ${Math.round(exitAfterMs / 1000)} 秒未能连上 Server，退出以避免静默假死`,
+				`[vcpdeck] 已连续 ${Math.round(exitAfterMs / 1000)} 秒未能注册到 Server，退出以避免静默假死`,
 			);
 			exit(1);
 		}, exitAfterMs);
@@ -284,7 +317,10 @@ export function attachConnectionRecovery(
 	socket.on("connect", () => {
 		reconnectAttempt = 0;
 		clearReconnect();
-		clearWatchdog();
+	});
+
+	socket.on("ack", (payload: { event?: string } | undefined) => {
+		if (payload?.event === Events.REGISTER) clearWatchdog();
 	});
 
 	socket.on("disconnect", (reason: string) => {
@@ -305,6 +341,7 @@ export function attachConnectionRecovery(
 	});
 
 	socket.on("connect_error", () => armWatchdog());
+	return { markRegistered: clearWatchdog };
 }
 
 export function connect(): Socket {
@@ -434,30 +471,7 @@ export function connect(): Socket {
 	}
 
 	// 能力探测上限：终端/特权探测 3s，均不得阻塞 REGISTER。
-	function probeWithTimeout<T>(probe: () => Promise<T>, timeoutMs = 3000): Promise<T> {
-		return new Promise<T>((resolve, reject) => {
-			let settled = false;
-			const timer = setTimeout(() => {
-				if (settled) return;
-				settled = true;
-				reject(new Error("capability probe timeout"));
-			}, timeoutMs);
-			(timer as { unref?: () => void }).unref?.();
-			probe()
-				.then((value) => {
-					if (settled) return;
-					settled = true;
-					clearTimeout(timer);
-					resolve(value);
-				})
-				.catch((err) => {
-					if (settled) return;
-					settled = true;
-					clearTimeout(timer);
-					reject(err);
-				});
-		});
-	}
+	const probeWithTimeout = withProbeTimeout;
 
 	const bridge = attachClientBridge(
 		socket,
