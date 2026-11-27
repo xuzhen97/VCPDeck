@@ -222,6 +222,32 @@ describe("AlibabaStorageProvider 直传会话", () => {
 		await expect(provider.delete("file-missing-400")).resolves.toBeUndefined();
 	});
 
+	it("OpenAPI delete 返回 HTTP 400 OperationNotSupport（已在回收站）时视为幂等已删除", async () => {
+		const provider = new AlibabaStorageProvider({
+			...baseConfig,
+			driveId: "drive-1",
+		} as never);
+		const trashedBody = JSON.stringify({
+			code: "OperationNotSupport",
+			message:
+				"This operation is not supported. file in system recycle bin is not supported",
+		});
+		const otherOpBody = JSON.stringify({
+			code: "OperationNotSupport",
+			message: "This operation is not supported for current account",
+		});
+		vi.stubGlobal(
+			"fetch",
+			vi
+				.fn()
+				.mockResolvedValueOnce(new Response(trashedBody, { status: 400 }))
+				.mockResolvedValueOnce(new Response(otherOpBody, { status: 400 })),
+		);
+
+		await expect(provider.delete("file-in-recycle-bin")).resolves.toBeUndefined();
+		await expect(provider.delete("file-other-op-error")).rejects.toThrow(/400/);
+	});
+
 	it("授权、参数或临时 OpenAPI 错误不分类为永久缺失，delete 仍向上抛错", async () => {
 		const provider = new AlibabaStorageProvider({
 			...baseConfig,

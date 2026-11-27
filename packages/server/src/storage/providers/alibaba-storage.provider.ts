@@ -80,6 +80,21 @@ function isAlibabaObjectNotFound(error: unknown): boolean {
 	return /\b404\b|not found/i.test(msg);
 }
 
+/**
+ * 判断删除调用是否可按「已不存在/已删除」幂等放行：
+ * 除明确 NotFound 外，文件已在阿里云盘系统回收站时 /openFile/delete 会返回
+ * HTTP 400 + code=OperationNotSupport ("file in system recycle bin is not supported")。
+ */
+function isAlibabaAlreadyDeleted(error: unknown): boolean {
+	if (isAlibabaObjectNotFound(error)) return true;
+	return (
+		error instanceof AlibabaOpenApiError &&
+		error.status === 400 &&
+		/"code"\s*:\s*"OperationNotSupport"/i.test(error.message) &&
+		/recycle bin/i.test(error.message)
+	);
+}
+
 /** 刷新后需要持久化的 token 字段 */
 export interface TokenPersistence {
 	accessToken: string;
@@ -533,7 +548,7 @@ export class AlibabaStorageProvider implements StorageProvider {
 		try {
 			await client.deleteFile({ driveId: rt.driveId, fileId: key });
 		} catch (err) {
-			if (!isAlibabaObjectNotFound(err)) throw err;
+			if (!isAlibabaAlreadyDeleted(err)) throw err;
 		}
 	}
 

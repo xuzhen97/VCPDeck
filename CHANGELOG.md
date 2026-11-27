@@ -2,6 +2,12 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
+## [0.26.4] - 2026-11-27
+
+### Fixed
+
+- **识别阿里云盘回收站文件的 `OperationNotSupport` 为幂等已删除**：文件已在阿里云盘系统回收站时 `/adrive/v1.0/openFile/delete` 返回 HTTP `400` + `code=OperationNotSupport`（`file in system recycle bin is not supported`）；`AlibabaStorageProvider.delete()` 现将其视作已删除并放行 `cleaned`，解决 `0.18.0`–`0.18.2` 重复清理失败的问题（`0.26.3` 实机日志定位）。
+
 ## [0.26.3] - 2026-11-27
 
 ### Fixed
