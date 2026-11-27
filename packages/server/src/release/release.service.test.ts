@@ -17,6 +17,9 @@ function mockPrisma() {
 			updateMany: vi.fn(),
 			update: vi.fn(),
 		},
+		client: {
+			findMany: vi.fn().mockResolvedValue([]),
+		},
 	};
 }
 
@@ -462,7 +465,7 @@ describe("ReleaseService", () => {
 
 	describe("list", () => {
 		it("分页返回 data/total/totalPages", async () => {
-			prisma.release.findMany.mockResolvedValue([dbRow()]);
+			prisma.release.findMany.mockResolvedValue([dbRow({ notes: "修复某问题" })]);
 			prisma.release.count.mockResolvedValue(1);
 
 			const result = await service.list(1, 20);
@@ -474,6 +477,34 @@ describe("ReleaseService", () => {
 				totalPages: 1,
 			});
 			expect(result.data[0].version).toBe("1.2.1");
+			expect(result.data[0].notes).toBe("修复某问题");
+		});
+
+		it("为 clientStates 动态注入 Client 名称（含离线与 hostname 回退）", async () => {
+			prisma.release.findMany.mockResolvedValue([
+				dbRow({
+					clientStates: JSON.stringify({
+						c_named: { state: "done", at: "2026-08-15T00:00:00.000Z" },
+						c_host: { state: "failed", reason: "超时", at: "2026-08-15T00:00:00.000Z" },
+						c_deleted: { state: "pending", at: "2026-08-15T00:00:00.000Z" },
+					}),
+				}),
+			]);
+			prisma.release.count.mockResolvedValue(1);
+			prisma.client.findMany.mockResolvedValue([
+				{ id: "c_named", name: "北京生产机", hostname: "bj-01" },
+				{ id: "c_host", name: null, hostname: "win-fallback" },
+			]);
+
+			const result = await service.list(1, 20);
+			const states = result.data[0].clientStates;
+			expect(states.c_named.clientName).toBe("北京生产机");
+			expect(states.c_host.clientName).toBe("win-fallback");
+			expect(states.c_deleted.clientName).toBeUndefined();
+			expect(prisma.client.findMany).toHaveBeenCalledWith({
+				where: { id: { in: ["c_named", "c_host", "c_deleted"] } },
+				select: { id: true, name: true, hostname: true },
+			});
 		});
 	});
 

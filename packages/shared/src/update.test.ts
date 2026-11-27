@@ -131,6 +131,36 @@ describe("Release 上传会话 parser", () => {
 			}),
 		).toThrow("expectedFromVersions");
 	});
+
+	it("解析并校验可选发版说明 notes", () => {
+		const base = {
+			version: "0.26.5",
+			platform: "universal" as const,
+			sha256: "a".repeat(64),
+			size: 123,
+		};
+		expect(
+			parseReleaseUploadCreateInput({
+				...base,
+				notes: "  修复某问题\n优化发版页  ",
+			}),
+		).toEqual({
+			...base,
+			notes: "修复某问题\n优化发版页",
+		});
+		expect(
+			parseReleaseUploadCreateInput({ ...base, notes: "   " }),
+		).toEqual(base);
+		expect(() =>
+			parseReleaseUploadCreateInput({ ...base, notes: 123 }),
+		).toThrow("notes");
+		expect(() =>
+			parseReleaseUploadCreateInput({
+				...base,
+				notes: "a".repeat(update.RELEASE_NOTES_MAX_LENGTH + 1),
+			}),
+		).toThrow("notes");
+	});
 });
 
 describe("Release 补更目标判定", () => {

@@ -444,7 +444,8 @@ var require_update = __commonJS({
   "../shared/dist/update.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
-    exports2.ReleaseRetryErrorCode = exports2.ReleaseUploadErrorCode = exports2.ReleaseClientState = exports2.ReleaseStatus = exports2.LAUNCHER_FEATURES = exports2.ReleaseArtifactErrorCode = exports2.MIN_UPDATE_PLAN_LAUNCHER_VERSION = exports2.CONTROL_PROTOCOL_VERSION = void 0;
+    exports2.RELEASE_NOTES_MAX_LENGTH = exports2.ReleaseRetryErrorCode = exports2.ReleaseUploadErrorCode = exports2.ReleaseClientState = exports2.ReleaseStatus = exports2.LAUNCHER_FEATURES = exports2.ReleaseArtifactErrorCode = exports2.MIN_UPDATE_PLAN_LAUNCHER_VERSION = exports2.CONTROL_PROTOCOL_VERSION = void 0;
+    exports2.parseReleaseNotes = parseReleaseNotes;
     exports2.parseReleaseUploadCreateInput = parseReleaseUploadCreateInput;
     exports2.parseReleaseUploadPartRefresh = parseReleaseUploadPartRefresh;
     exports2.parseReleaseUploadComplete = parseReleaseUploadComplete;
@@ -501,8 +502,23 @@ var require_update = __commonJS({
       CLIENT_NOT_FOUND: "RELEASE_CLIENT_NOT_FOUND",
       RETRY_NOT_ALLOWED: "RELEASE_RETRY_NOT_ALLOWED"
     };
+    exports2.RELEASE_NOTES_MAX_LENGTH = 2e3;
+    function parseReleaseNotes(value) {
+      if (value === void 0 || value === null)
+        return void 0;
+      if (typeof value !== "string") {
+        throw new Error("notes \u5E94\u4E3A\u5B57\u7B26\u4E32");
+      }
+      const trimmed = value.trim();
+      if (!trimmed)
+        return void 0;
+      if (trimmed.length > exports2.RELEASE_NOTES_MAX_LENGTH) {
+        throw new Error(`notes \u957F\u5EA6\u4E0D\u80FD\u8D85\u8FC7 ${exports2.RELEASE_NOTES_MAX_LENGTH} \u5B57\u7B26`);
+      }
+      return trimmed;
+    }
     function parseReleaseUploadCreateInput(value) {
-      const shapeError = "body \u5FC5\u987B\u4E14\u53EA\u80FD\u5305\u542B version/platform/sha256/size\uFF08\u53EF\u9644 artifactKind/fromVersion/expectedFromVersions\uFF09";
+      const shapeError = "body \u5FC5\u987B\u4E14\u53EA\u80FD\u5305\u542B version/platform/sha256/size\uFF08\u53EF\u9644 artifactKind/fromVersion/expectedFromVersions/notes\uFF09";
       const requiredKeys = [
         "version",
         "platform",
@@ -513,7 +529,8 @@ var require_update = __commonJS({
         ...requiredKeys,
         "artifactKind",
         "fromVersion",
-        "expectedFromVersions"
+        "expectedFromVersions",
+        "notes"
       ];
       if (!isRecord3(value) || Object.keys(value).some((key) => !allowedKeys.includes(key)) || requiredKeys.some((key) => !Object.keys(value).includes(key))) {
         throw new Error(shapeError);
@@ -557,6 +574,12 @@ var require_update = __commonJS({
       }
       if (platform === "linux-x64-musl" && (result.artifactKind === "delta" || result.fromVersion !== void 0 && result.fromVersion !== "" || result.expectedFromVersions !== void 0 && result.expectedFromVersions.length > 0)) {
         throw new Error("linux-x64-musl \u53EA\u63A5\u53D7\u5B8C\u6574\u6784\u4EF6\uFF0C\u4E0D\u63A5\u53D7\u589E\u91CF\u5305\u6216\u57FA\u7EBF\u5217\u8868");
+      }
+      if (value.notes !== void 0) {
+        const notes = parseReleaseNotes(value.notes);
+        if (notes !== void 0) {
+          result.notes = notes;
+        }
       }
       return result;
     }
@@ -4325,8 +4348,8 @@ var require_dist = __commonJS({
       for (var p in m) if (p !== "default" && !Object.prototype.hasOwnProperty.call(exports3, p)) __createBinding(exports3, m, p);
     };
     Object.defineProperty(exports2, "__esModule", { value: true });
-    exports2.ReleaseArtifactErrorCode = exports2.CONTROL_PROTOCOL_VERSION = exports2.isReleaseArchiveAvailable = exports2.platformFromOs = exports2.parseReleaseUploadPartRefresh = exports2.parseReleaseUploadCreateInput = exports2.parseReleaseUploadComplete = exports2.ReleaseUploadErrorCode = exports2.ReleaseStatus = exports2.ReleaseClientState = exports2.parseJobLogLine = exports2.JobLogProtocolError = exports2.JOB_LOG_SERVER_EVENTS = exports2.JOB_LOG_LIMITS = exports2.JOB_LOG_LEVELS = exports2.JOB_LOG_CLIENT_EVENTS = exports2.parseTailnetStatus = exports2.parseTailnetSnapshot = exports2.parseTailnetSecretResponse = exports2.parseTailnetSecretRequest = exports2.parseTailnetKeyInput = exports2.parseTailnetKeyInfo = exports2.parseTailnetJobResult = exports2.parseTailnetJobPayload = exports2.parseTailnetCapability = exports2.isTailnetErrorCode = exports2.assertTailnetSecretUsable = exports2.TAILNET_PROTOCOL_VERSION = exports2.TAILNET_ERROR_CODES = exports2.TAILNET_CAPABILITY = exports2.parseGitSshTargetInput = exports2.parseGitSshCommand = exports2.parseGitSshCapability = exports2.parseGitSshAck = exports2.isGitSshTargetState = exports2.isGitSshFailureCode = exports2.GitSshProtocolError = exports2.GIT_SSH_TARGET_STATES = exports2.GIT_SSH_PROTOCOL_VERSION = exports2.GIT_SSH_MAX_TARGETS = exports2.GIT_SSH_FAILURE_CODES = exports2.parseClientInstallerPlatform = exports2.parseClientInstallerNameUpdate = exports2.parseClientInstallerConfigUpdate = exports2.ClientInstallerErrorCode = exports2.parseClientAnnotationsInput = exports2.parseClientAnnotations = exports2.hasClientAnnotations = exports2.describeTransportError = exports2.VERSION = void 0;
-    exports2.parseFeatureVerificationReport = exports2.parseFeatureUpdateInput = exports2.parseFeatureInvocation = exports2.parseFeatureInputs = exports2.parseFeatureCreateInput = exports2.parseFeatureContract = exports2.getFeatureFreshness = exports2.FeatureProtocolError = exports2.FEATURE_VERIFICATION_SOURCES = exports2.FEATURE_STATUSES = exports2.FEATURE_STALE_AFTER_DAYS = exports2.FEATURE_SCOPES = exports2.FEATURE_ERROR_CODES = exports2.parseFrpRuntimeStateReport = exports2.parseFrpRuntimeStateAck = exports2.parseFrpReconcileResult = exports2.parseFrpReconcilePayload = exports2.parseFrpCapabilityStatus = exports2.FRP_RECONCILE_PROTOCOL_VERSION = exports2.StorageShareErrorCode = exports2.FrpJobType = exports2.FrpProtocolError = exports2.FRP_ERROR_CODES = exports2.FRP_MAPPING_STATUSES = exports2.StorageProviderKind = exports2.AuthErrorCode = exports2.FileErrorCode = exports2.parseFileJobPayload = exports2.FILE_TEXT_MAX_BYTES = exports2.FILE_RANGE_MAX_BYTES = exports2.FILE_PREVIEW_MAX_BYTES = exports2.FILE_PATH_MAX_LENGTH = exports2.parsePrivilegedCapabilityStatus = exports2.parseMachineRegister = exports2.parseMachineInstallation = exports2.parseRemoteDevCapabilityStatus = exports2.parseAcpCapabilityStatus = exports2.getClientInstallationCompliance = exports2.PrivilegedCapabilityMode = exports2.MachineInstallationMode = exports2.ClientInstallationComplianceReason = exports2.JobStatus = exports2.JobType = exports2.Events = exports2.parseReleaseDeltaManifest = exports2.parseReleaseFileEntry = exports2.canonicalReleaseManifestJson = exports2.isSafeReleaseFilePath = void 0;
+    exports2.isReleaseArchiveAvailable = exports2.platformFromOs = exports2.parseReleaseUploadPartRefresh = exports2.parseReleaseUploadCreateInput = exports2.parseReleaseUploadComplete = exports2.parseReleaseNotes = exports2.RELEASE_NOTES_MAX_LENGTH = exports2.ReleaseUploadErrorCode = exports2.ReleaseStatus = exports2.ReleaseClientState = exports2.parseJobLogLine = exports2.JobLogProtocolError = exports2.JOB_LOG_SERVER_EVENTS = exports2.JOB_LOG_LIMITS = exports2.JOB_LOG_LEVELS = exports2.JOB_LOG_CLIENT_EVENTS = exports2.parseTailnetStatus = exports2.parseTailnetSnapshot = exports2.parseTailnetSecretResponse = exports2.parseTailnetSecretRequest = exports2.parseTailnetKeyInput = exports2.parseTailnetKeyInfo = exports2.parseTailnetJobResult = exports2.parseTailnetJobPayload = exports2.parseTailnetCapability = exports2.isTailnetErrorCode = exports2.assertTailnetSecretUsable = exports2.TAILNET_PROTOCOL_VERSION = exports2.TAILNET_ERROR_CODES = exports2.TAILNET_CAPABILITY = exports2.parseGitSshTargetInput = exports2.parseGitSshCommand = exports2.parseGitSshCapability = exports2.parseGitSshAck = exports2.isGitSshTargetState = exports2.isGitSshFailureCode = exports2.GitSshProtocolError = exports2.GIT_SSH_TARGET_STATES = exports2.GIT_SSH_PROTOCOL_VERSION = exports2.GIT_SSH_MAX_TARGETS = exports2.GIT_SSH_FAILURE_CODES = exports2.parseClientInstallerPlatform = exports2.parseClientInstallerNameUpdate = exports2.parseClientInstallerConfigUpdate = exports2.ClientInstallerErrorCode = exports2.parseClientAnnotationsInput = exports2.parseClientAnnotations = exports2.hasClientAnnotations = exports2.describeTransportError = exports2.VERSION = void 0;
+    exports2.parseFeatureVerificationReport = exports2.parseFeatureUpdateInput = exports2.parseFeatureInvocation = exports2.parseFeatureInputs = exports2.parseFeatureCreateInput = exports2.parseFeatureContract = exports2.getFeatureFreshness = exports2.FeatureProtocolError = exports2.FEATURE_VERIFICATION_SOURCES = exports2.FEATURE_STATUSES = exports2.FEATURE_STALE_AFTER_DAYS = exports2.FEATURE_SCOPES = exports2.FEATURE_ERROR_CODES = exports2.parseFrpRuntimeStateReport = exports2.parseFrpRuntimeStateAck = exports2.parseFrpReconcileResult = exports2.parseFrpReconcilePayload = exports2.parseFrpCapabilityStatus = exports2.FRP_RECONCILE_PROTOCOL_VERSION = exports2.StorageShareErrorCode = exports2.FrpJobType = exports2.FrpProtocolError = exports2.FRP_ERROR_CODES = exports2.FRP_MAPPING_STATUSES = exports2.StorageProviderKind = exports2.AuthErrorCode = exports2.FileErrorCode = exports2.parseFileJobPayload = exports2.FILE_TEXT_MAX_BYTES = exports2.FILE_RANGE_MAX_BYTES = exports2.FILE_PREVIEW_MAX_BYTES = exports2.FILE_PATH_MAX_LENGTH = exports2.parsePrivilegedCapabilityStatus = exports2.parseMachineRegister = exports2.parseMachineInstallation = exports2.parseRemoteDevCapabilityStatus = exports2.parseAcpCapabilityStatus = exports2.getClientInstallationCompliance = exports2.PrivilegedCapabilityMode = exports2.MachineInstallationMode = exports2.ClientInstallationComplianceReason = exports2.JobStatus = exports2.JobType = exports2.Events = exports2.parseReleaseDeltaManifest = exports2.parseReleaseFileEntry = exports2.canonicalReleaseManifestJson = exports2.isSafeReleaseFilePath = exports2.ReleaseArtifactErrorCode = exports2.CONTROL_PROTOCOL_VERSION = void 0;
     exports2.parseFrpOperationTimeout = parseFrpOperationTimeout;
     exports2.parseFrpMappingCreateRequest = parseFrpMappingCreateRequest;
     var version_js_1 = require_version();
@@ -4468,6 +4491,12 @@ var require_dist = __commonJS({
     } });
     Object.defineProperty(exports2, "ReleaseUploadErrorCode", { enumerable: true, get: function() {
       return update_js_1.ReleaseUploadErrorCode;
+    } });
+    Object.defineProperty(exports2, "RELEASE_NOTES_MAX_LENGTH", { enumerable: true, get: function() {
+      return update_js_1.RELEASE_NOTES_MAX_LENGTH;
+    } });
+    Object.defineProperty(exports2, "parseReleaseNotes", { enumerable: true, get: function() {
+      return update_js_1.parseReleaseNotes;
     } });
     Object.defineProperty(exports2, "parseReleaseUploadComplete", { enumerable: true, get: function() {
       return update_js_1.parseReleaseUploadComplete;
@@ -5202,6 +5231,8 @@ function createReleasesApi(client) {
         platform: input.platform,
         sha256: input.sha256
       });
+      if (input.notes)
+        params.set("notes", input.notes);
       const result = await client.requestRaw("POST", `/api/releases/upload?${params.toString()}`, {
         body: input.archive,
         headers: {

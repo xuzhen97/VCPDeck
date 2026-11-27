@@ -2,6 +2,14 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
+## [0.26.5] - 2026-11-27
+
+### Added
+
+- **发版说明与发版详情客户端名称跳转**：
+  - 数据库 `Release` / `ReleaseUploadSession` 新增可空 `notes` 字段，支持在 `vcpdeck release upload` 时通过 `--notes` / `--notes-file` 传入本次发版说明（缺省时自动从 `CHANGELOG.md` 对应版本小节提取），并在发版页面列表与详情抽屉中只读展示。
+  - 服务端查询 `Release` 列表与详情时关联 `Client` 表（含离线机器）动态注入 `clientStates[clientId].clientName`；前端发版详情「客户端更新明细」改为展示 Client 名称并支持点击跳转到 `/machines/:clientId/overview`。
+
 ## [0.26.4] - 2026-11-27
 
 ### Fixed

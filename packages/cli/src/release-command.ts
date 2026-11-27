@@ -1,11 +1,14 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { open, stat } from "node:fs/promises";
+import { open, readFile, stat } from "node:fs/promises";
+import { join } from "node:path";
 import { VcpDeckApiError, type VcpDeckClient } from "@vcpdeck/sdk";
 import {
+	RELEASE_NOTES_MAX_LENGTH,
 	REQUIRED_RELEASE_PLATFORMS,
 	ReleaseClientState,
 	ReleaseStatus,
+	parseReleaseNotes,
 	selectLatestCatchUpTarget,
 	type ReleaseArtifactKind,
 	type ReleaseInfo,
@@ -81,7 +84,7 @@ function releaseUsage(): string {
 		"  vcpdeck release status <version> [--env=<name>]",
 		"  vcpdeck release wait <version> [--env=<name>] [--timeout=<seconds>]",
 		"  vcpdeck release retry <client> [--version=<version>] [--env=<name>] [--json]",
-		"  vcpdeck release upload <universal.zip | win-x64.zip linux-x64.zip> [--env=<name>] [--wait] [--timeout=<seconds>]",
+		"  vcpdeck release upload <universal.zip | win-x64.zip linux-x64.zip> [--notes=<text> | --notes-file=<path>] [--env=<name>] [--wait] [--timeout=<seconds>]",
 		"  兼容直连: 添加 --server=<url> [--username=<name> --password=<value>]",
 	].join("\n");
 }
@@ -150,7 +153,16 @@ async function runUploadCommand(
 	context: ReleaseCommandContext,
 ): Promise<void> {
 	const { positionals, options } = parseCommandArgs(argv, {
-		value: ["env", "environment", "server", "username", "password", "timeout"],
+		value: [
+			"env",
+			"environment",
+			"server",
+			"username",
+			"password",
+			"timeout",
+			"notes",
+			"notes-file",
+		],
 		boolean: ["wait"],
 	});
 	if (positionals.length < 1) throw new Error(releaseUsage());
@@ -158,13 +170,26 @@ async function runUploadCommand(
 	if (!options.wait && options.timeout !== undefined) {
 		throw new Error("--timeout 仅与 --wait 一起使用");
 	}
-	const environment = await resolveCommandEnvironment(options, context);
+	const version = platformOfFile(positionals[0]).version;
 	const log = context.log ?? console.log;
-	const client = await uploadRelease(positionals, environment, log, context);
+	const notes = await resolveUploadNotes(
+		version,
+		options,
+		context.paths?.cwd ?? process.cwd(),
+		log,
+	);
+	const environment = await resolveCommandEnvironment(options, context);
+	const client = await uploadRelease(
+		positionals,
+		environment,
+		log,
+		context,
+		notes,
+	);
 	if (options.wait) {
 		await waitForRelease(
 			client,
-			platformOfFile(positionals[0]).version,
+			version,
 			parseTimeoutSeconds(options),
 			log,
 			context,
@@ -174,6 +199,81 @@ async function runUploadCommand(
 			"[vcpdeck] 上传成功不代表更新完成；使用 release wait <version> 或上传时添加 --wait 验收终态",
 		);
 	}
+}
+
+/**
+ * 解析本次发版说明：优先读取显式 --notes / --notes-file；
+ * 均未提供时尝试从当前目录 CHANGELOG.md 提取对应版本小节，缺失则留空不阻塞上传。
+ */
+async function resolveUploadNotes(
+	version: string,
+	options: Record<string, string | true>,
+	cwd: string,
+	log: (message: string) => void,
+): Promise<string | undefined> {
+	const inlineNotes = stringOption(options, "notes");
+	const notesFile = stringOption(options, "notes-file");
+	if (inlineNotes !== undefined && notesFile !== undefined) {
+		throw new Error("--notes 与 --notes-file 不能同时使用");
+	}
+	if (inlineNotes !== undefined) {
+		const parsed = parseReleaseNotes(inlineNotes);
+		if (!parsed) throw new Error("--notes 不能为空");
+		return parsed;
+	}
+	if (notesFile !== undefined) {
+		const content = await readFile(notesFile, "utf8");
+		const parsed = parseReleaseNotes(content);
+		if (!parsed) throw new Error("--notes-file 文件内容不能为空");
+		return parsed;
+	}
+	try {
+		const changelog = await readFile(join(cwd, "CHANGELOG.md"), "utf8");
+		const extracted = extractChangelogSection(changelog, version);
+		if (!extracted) return undefined;
+		const truncated = truncateReleaseNotes(
+			extracted,
+			RELEASE_NOTES_MAX_LENGTH,
+		);
+		log(`[vcpdeck] 已从 CHANGELOG.md 提取 ${version} 发版说明`);
+		return truncated;
+	} catch {
+		return undefined;
+	}
+}
+
+/** 从 Keep a Changelog 风格文档提取指定版本 `## [x.y.z]` 小节正文。 */
+function extractChangelogSection(
+	markdown: string,
+	version: string,
+): string | undefined {
+	const escaped = version.replaceAll(".", "\\.");
+	const headerRe = new RegExp(`^##\\s+\\[${escaped}\\](?:\\s|$)`);
+	const lines = markdown.split(/\r?\n/);
+	let start = -1;
+	for (let i = 0; i < lines.length; i += 1) {
+		if (headerRe.test(lines[i] ?? "")) {
+			start = i + 1;
+			break;
+		}
+	}
+	if (start === -1) return undefined;
+	const section: string[] = [];
+	for (let i = start; i < lines.length; i += 1) {
+		const line = lines[i] ?? "";
+		if (/^##\s+/.test(line)) break;
+		section.push(line);
+	}
+	const body = section.join("\n").trim();
+	return body || undefined;
+}
+
+function truncateReleaseNotes(notes: string, maxLength: number): string {
+	if (notes.length <= maxLength) return notes;
+	const sliced = notes.slice(0, maxLength - 1);
+	const lastNewline = sliced.lastIndexOf("\n");
+	const prefix = lastNewline > maxLength / 2 ? sliced.slice(0, lastNewline) : sliced;
+	return `${prefix.trimEnd()}…`;
 }
 
 async function runInspectCommand(
@@ -249,6 +349,7 @@ async function uploadRelease(
 	environment: ResolvedEnvironment,
 	log: (message: string) => void,
 	context: ReleaseCommandContext,
+	notes?: string,
 ): Promise<VcpDeckClient> {
 	log(formatEnvironmentSummary(environment));
 	const client = await createAuthenticatedClient(environment);
@@ -287,12 +388,15 @@ async function uploadRelease(
 		const workers = Array.from(
 			{ length: Math.min(PRE_FULL_UPLOAD_CONCURRENCY, deltaItems.length) },
 			async () => {
-				while (deltaIndex < deltaItems.length) {
+				while (nextDeltaIndexAvailable()) {
 					const { zipPath, archive } = deltaItems[deltaIndex++];
 					await uploadOne(client, zipPath, log, context, archive);
 				}
 			},
 		);
+		function nextDeltaIndexAvailable() {
+			return deltaIndex < deltaItems.length;
+		}
 		await Promise.all(workers);
 	}
 	for (const { zipPath, archive } of fullItems) {
@@ -301,6 +405,7 @@ async function uploadRelease(
 		await uploadOne(client, zipPath, log, context, {
 			...archive,
 			expectedFromVersions: isFirstFull ? expectedFromVersions : undefined,
+			...(notes ? { notes } : {}),
 		});
 	}
 	log("[vcpdeck] 上传完成（构件齐备后服务端自动开始更新）");
@@ -392,6 +497,7 @@ function formatReleaseSummary(
 		`版本: ${release.version}`,
 		`Server: ${serverVersion}`,
 		`Release: ${release.status}`,
+		...(release.notes ? [`说明: ${release.notes}`] : []),
 		`客户端: 成功 ${counts.done} · 失败 ${counts.failed} · 进行中 ${counts.updating} · 待更新 ${counts.pending}`,
 	];
 	const entries = Object.entries(release.clientStates).sort(([a], [b]) =>
@@ -400,7 +506,7 @@ function formatReleaseSummary(
 	if (entries.length > 0) {
 		lines.push("逐台明细:");
 		for (const [clientId, entry] of entries) {
-			const name = clientNames.get(clientId) ?? clientId;
+			const name = entry.clientName ?? clientNames.get(clientId) ?? clientId;
 			const parts = [`  ${name}`, entry.state];
 			if (entry.kind) parts.push(entry.kind === "permanent" ? "永久失败" : "可重试");
 			if (entry.attempts !== undefined) parts.push(`已试 ${entry.attempts} 次`);
@@ -602,6 +708,7 @@ function sha256File(path: string): Promise<string> {
 /** uploadOne 的产物描述；expectedFromVersions 仅首个 full 会话携带。 */
 type ArchiveUpload = ReturnType<typeof platformOfFile> & {
 	expectedFromVersions?: string[];
+	notes?: string;
 };
 
 /**
@@ -621,6 +728,7 @@ async function uploadOne(
 		artifactKind,
 		fromVersion,
 		expectedFromVersions,
+		notes,
 	} = archive;
 	const sha256 = await sha256File(zipPath);
 	const { size } = await stat(zipPath);
@@ -638,11 +746,12 @@ async function uploadOne(
 			artifactKind,
 			fromVersion,
 			expectedFromVersions,
+			...(notes ? { notes } : {}),
 		});
 	} catch (error) {
 		if (!(error instanceof VcpDeckApiError)) throw error;
 		// 旧 Server 有两种形态：完全没有直传会话路由（404），或路由存在但只接受
-		// version/platform/sha256/size 四字段请求体（400）。
+		// 较少字段请求体（400）。
 		const olderServer =
 			error.status === 404 ||
 			(error.status === 400 &&
@@ -658,28 +767,57 @@ async function uploadOne(
 		}
 		if (error.status === 404) {
 			log("[vcpdeck] 旧 Server 没有直传会话路由，使用 legacy 引导上传");
-			return legacyUpload(client, zipPath, version, platform, sha256);
+			return legacyUpload(client, zipPath, version, platform, sha256, notes);
 		}
-		// 会话路由在，只是请求体多带了增量字段：按四字段重开一次直传会话。
-		// 不能在这里直接退到 legacy raw——Alibaba 后端的旧 Server 会用
-		// RELEASE_DIRECT_UPLOAD_REQUIRED 拒绝 raw 上传。
-		log(`[vcpdeck] 旧 Server 只接受四字段上传会话，改用兼容请求体重试（${platform}）`);
-		try {
-			session = await client.releases.createUploadSession({
-				version,
-				platform,
-				sha256,
-				size,
-			});
-		} catch (retryError) {
-			if (
-				!(retryError instanceof VcpDeckApiError) ||
-				retryError.status !== 404
-			) {
-				throw retryError;
+		// 若旧 Server 仅不认识 notes 字段（如 0.25–0.26.4），先去掉 notes 重试以保留增量元数据；
+		// 仍被拒绝则再退回四字段请求体。
+		if (notes) {
+			try {
+				session = await client.releases.createUploadSession({
+					version,
+					platform,
+					sha256,
+					size,
+					artifactKind,
+					fromVersion,
+					expectedFromVersions,
+				});
+			} catch (withoutNotesError) {
+				if (
+					!(withoutNotesError instanceof VcpDeckApiError) ||
+					(withoutNotesError.status !== 404 &&
+						!(
+							withoutNotesError.status === 400 &&
+							withoutNotesError.message.includes("version/platform/sha256/size")
+						))
+				) {
+					throw withoutNotesError;
+				}
+				if (withoutNotesError.status === 404) {
+					log("[vcpdeck] 旧 Server 没有直传会话路由，使用 legacy 引导上传");
+					return legacyUpload(client, zipPath, version, platform, sha256, notes);
+				}
 			}
-			log("[vcpdeck] 旧 Server 没有直传会话路由，使用 legacy 引导上传");
-			return legacyUpload(client, zipPath, version, platform, sha256);
+		}
+		if (!session) {
+			log(`[vcpdeck] 旧 Server 只接受四字段上传会话，改用兼容请求体重试（${platform}）`);
+			try {
+				session = await client.releases.createUploadSession({
+					version,
+					platform,
+					sha256,
+					size,
+				});
+			} catch (retryError) {
+				if (
+					!(retryError instanceof VcpDeckApiError) ||
+					retryError.status !== 404
+				) {
+					throw retryError;
+				}
+				log("[vcpdeck] 旧 Server 没有直传会话路由，使用 legacy 引导上传");
+				return legacyUpload(client, zipPath, version, platform, sha256, notes);
+			}
 		}
 	}
 
@@ -688,7 +826,7 @@ async function uploadOne(
 		return session.release;
 	}
 	if (session.mode === "server") {
-		return legacyUpload(client, zipPath, version, platform, sha256);
+		return legacyUpload(client, zipPath, version, platform, sha256, notes);
 	}
 	if (session.mode !== "direct") {
 		throw new Error("Server 返回未知 Release 上传模式");
@@ -717,11 +855,13 @@ async function legacyUpload(
 	version: string,
 	platform: ReleasePlatform,
 	sha256: string,
+	notes?: string,
 ): Promise<ReleaseInfo> {
 	const { release } = await client.releases.upload({
 		version,
 		platform,
 		sha256,
+		...(notes ? { notes } : {}),
 		archive: createReadStream(zipPath) as unknown as BodyInit,
 		duplex: "half",
 	});

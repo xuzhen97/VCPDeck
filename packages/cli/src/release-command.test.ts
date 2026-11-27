@@ -1356,4 +1356,116 @@ describe("release command", () => {
 			).rejects.toThrow(/RELEASE_RETRY_NOT_ALLOWED|永久失败/);
 		});
 	});
+
+	describe("release upload 发版说明", () => {
+		it("支持 --notes、--notes-file 与缺省从 CHANGELOG.md 提取发版说明", async () => {
+			const f1 = await uploadSessionsFixture(["vcpdeck-1.2.3-universal.zip"]);
+			await runReleaseCommand(
+				"upload",
+				[...f1.zipPaths, "--notes=本次新增发版说明"],
+				{
+					paths: f1.state.paths,
+					processEnv: f1.state.processEnv,
+					log: () => undefined,
+				},
+			);
+			expect(f1.sessions[0].notes).toBe("本次新增发版说明");
+
+			const f2 = await uploadSessionsFixture(["vcpdeck-1.2.3-universal.zip"]);
+			const notesPath = join(f2.state.root, "notes.txt");
+			await writeFile(notesPath, "第一行说明\n第二行说明\n");
+			await runReleaseCommand(
+				"upload",
+				[...f2.zipPaths, `--notes-file=${notesPath}`],
+				{
+					paths: f2.state.paths,
+					processEnv: f2.state.processEnv,
+					log: () => undefined,
+				},
+			);
+			expect(f2.sessions[0].notes).toBe("第一行说明\n第二行说明");
+
+			const f3 = await uploadSessionsFixture(["vcpdeck-1.2.3-universal.zip"]);
+			await writeFile(
+				join(f3.state.root, "CHANGELOG.md"),
+				"# 更新日志\n\n## [1.2.3] - 2026-11-27\n\n- 自动提取变更\n\n## [1.2.2] - 2026-11-26\n\n- 旧版本\n",
+			);
+			await runReleaseCommand("upload", f3.zipPaths, {
+				paths: f3.state.paths,
+				processEnv: f3.state.processEnv,
+				log: () => undefined,
+			});
+			expect(f3.sessions[0].notes).toBe("- 自动提取变更");
+		});
+
+		it("--notes 与 --notes-file 同时传入时拒绝", async () => {
+			const f = await uploadSessionsFixture(["vcpdeck-1.2.3-universal.zip"]);
+			await expect(
+				runReleaseCommand(
+					"upload",
+					[...f.zipPaths, "--notes=a", "--notes-file=b.txt"],
+					{
+						paths: f.state.paths,
+						processEnv: f.state.processEnv,
+						log: () => undefined,
+					},
+				),
+			).rejects.toThrow("不能同时使用");
+		});
+
+		it("0.26.4 等旧 Server 拒绝 notes 时自动去掉 notes 重试并保留增量字段", async () => {
+			const sessions: Array<Record<string, unknown>> = [];
+			const { port } = await listen((request, response) => {
+				const chunks: Buffer[] = [];
+				request.on("data", (chunk: Buffer) => chunks.push(chunk));
+				request.on("end", () => {
+					response.setHeader("content-type", "application/json");
+					if (request.url === "/api/releases/uploads") {
+						const body = JSON.parse(
+							Buffer.concat(chunks).toString("utf8"),
+						) as Record<string, unknown>;
+						sessions.push(body);
+						if ("notes" in body) {
+							response.statusCode = 400;
+							response.end(
+								JSON.stringify({
+									message:
+										"body 必须且只能包含 version/platform/sha256/size（可附 artifactKind/fromVersion/expectedFromVersions）",
+								}),
+							);
+							return;
+						}
+						response.end(JSON.stringify({ mode: "server" }));
+						return;
+					}
+					response.end(JSON.stringify({ release: release("uploaded") }));
+				});
+			});
+			const state = await fixture(port);
+			const fullZip = join(state.root, "vcpdeck-1.2.3-universal.zip");
+			const deltaZip = join(
+				state.root,
+				"vcpdeck-1.2.3-universal-delta-1.2.2.zip",
+			);
+			await writeFile(fullZip, "full");
+			await writeFile(deltaZip, "delta");
+
+			await runReleaseCommand(
+				"upload",
+				[fullZip, deltaZip, "--notes=测试发版说明"],
+				{
+					paths: state.paths,
+					processEnv: state.processEnv,
+					log: () => undefined,
+				},
+			);
+
+			const fullFallback = sessions.find(
+				(s) => s.artifactKind === "full" && !("notes" in s),
+			);
+			expect(fullFallback).toMatchObject({
+				expectedFromVersions: ["1.2.2"],
+			});
+		});
+	});
 });

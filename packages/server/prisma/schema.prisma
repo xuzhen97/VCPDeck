@@ -183,6 +183,7 @@ model Release {
   archives     String   @default("{}") // 平台 -> { sha256, size, fileName }（JSON）
   status       String   @default("uploaded") // uploaded | updating_server | updating_clients | done | failed
   clientStates String   @default("{}")        // clientId -> { state, reason?, at }（JSON，审计用）
+  notes        String?  // 发版说明（本次发版变更内容摘要）
   errorMessage String?
   createdByName String? // 上传者（由 AuthGuard 注入）
   createdVia   String?  // 上传来源（web/cli）
@@ -207,6 +208,7 @@ model ReleaseUploadSession {
   artifactKind        String   @default("full")
   fromVersion         String   @default("")
   expectedFromVersions String  @default("[]")
+  notes               String?  // 发版说明（暂存，reconcileArchives 落库 Release）
   sha256              String
   size                Int
   provider            String

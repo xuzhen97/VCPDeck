@@ -7,6 +7,7 @@ import type {
 	ReleaseStatus,
 } from "@vcpdeck/shared";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { useSdk } from "@/api/context";
 import { useResource } from "@/api/hooks/use-resource";
 import { ErrorState, LoadingState } from "@/components/async-state";
@@ -283,6 +284,7 @@ export function ReleasesPage() {
 										<th className="px-4 py-3 font-medium">版本</th>
 										<th className="px-4 py-3 font-medium">状态</th>
 										<th className="px-4 py-3 font-medium">大小</th>
+										<th className="px-4 py-3 font-medium">发版说明</th>
 										<th className="px-4 py-3 font-medium">操作者</th>
 										<th className="px-4 py-3 font-medium">客户端</th>
 										<th className="px-4 py-3 font-medium">发起时间</th>
@@ -311,6 +313,18 @@ export function ReleasesPage() {
 											</td>
 											<td className="whitespace-nowrap px-4 py-3 text-muted-foreground">
 												{releaseSizeSummary(release)}
+											</td>
+											<td className="max-w-xs px-4 py-3 text-muted-foreground">
+												{release.notes ? (
+													<p
+														className="line-clamp-2 whitespace-pre-line text-xs leading-relaxed"
+														title={release.notes}
+													>
+														{release.notes}
+													</p>
+												) : (
+													"—"
+												)}
 											</td>
 											<td className="whitespace-nowrap px-4 py-3 text-muted-foreground">
 												{release.createdByName ?? "—"}
@@ -587,6 +601,16 @@ function ReleaseDetails({ release }: { release: ReleaseInfo }) {
 				</div>
 			</div>
 			<div>
+				<p className="text-sm font-medium">发版说明</p>
+				{release.notes ? (
+					<p className="mt-1 whitespace-pre-wrap rounded-md border border-border/60 bg-secondary/30 px-3 py-2 text-sm leading-relaxed text-foreground">
+						{release.notes}
+					</p>
+				) : (
+					<p className="mt-1 text-sm text-muted-foreground">暂无说明</p>
+				)}
+			</div>
+			<div>
 				<p className="text-sm font-medium">构件</p>
 				{Object.keys(release.archives).length === 0 ? (
 					<p className="mt-1 text-muted-foreground">—</p>
@@ -646,11 +670,19 @@ function ReleaseDetails({ release }: { release: ReleaseInfo }) {
 								</tr>
 							</thead>
 							<tbody className="divide-y divide-border/60">
-								{clients.map(([clientId, entry]) => (
-									<tr key={clientId}>
-										<td className="max-w-56 truncate px-3 py-2 font-mono text-xs">
-											{clientId}
-										</td>
+								{clients.map(([clientId, entry]) => {
+									const displayName = entry.clientName ?? clientId;
+									return (
+										<tr key={clientId}>
+											<td className="max-w-56 truncate px-3 py-2 text-xs">
+												<Link
+													to={`/machines/${encodeURIComponent(clientId)}/overview`}
+													className="rounded-sm font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+													title={displayName}
+												>
+													{displayName}
+												</Link>
+											</td>
 										<td className="px-3 py-2">
 											<StatusChip
 												label={clientStateLabel(entry.state)}
@@ -670,7 +702,8 @@ function ReleaseDetails({ release }: { release: ReleaseInfo }) {
 											{formatTime(entry.at)}
 										</td>
 									</tr>
-								))}
+									);
+								})}
 							</tbody>
 						</table>
 					</div>

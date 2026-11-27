@@ -82,6 +82,8 @@ export interface CreateReleaseInput {
 	version: string;
 	/** 平台 -> 构件信息（首次上传至少含一个平台，另一个平台经 addArchive 补充） */
 	archives: Record<string, ServerReleaseArchiveInfo>;
+	/** 发版说明（本次发版变更内容摘要；可选） */
+	notes?: string | null;
 	/** 上传者（由 AuthGuard 注入） */
 	createdByName?: string;
 	createdVia?: string;
@@ -123,6 +125,7 @@ interface ReleaseDbRow {
 	version: string;
 	archives: string;
 	status: string;
+	notes?: string | null;
 	errorMessage: string | null;
 	createdByName: string | null;
 	createdVia: string | null;
@@ -345,6 +348,7 @@ export function toReleaseInfo(row: ReleaseDbRow): ReleaseInfo {
 		version: row.version,
 		archives,
 		status: row.status as ReleaseStatus,
+		notes: row.notes ?? null,
 		errorMessage: row.errorMessage,
 		createdByName: row.createdByName,
 		createdVia: row.createdVia,
@@ -388,6 +392,7 @@ export class ReleaseService {
 				),
 				status: "uploaded",
 				clientStates: "{}",
+				notes: input.notes ?? null,
 				createdByName: input.createdByName ?? null,
 				createdVia: input.createdVia ?? null,
 			},
@@ -403,6 +408,7 @@ export class ReleaseService {
 		version: string,
 		platform: ReleasePlatform,
 		archive: ServerReleaseArchiveInfo,
+		notes?: string,
 	): Promise<ReleaseInfo> {
 		const row = await this.prisma.release.findUnique({ where: { version } });
 		if (!row) {
@@ -421,24 +427,31 @@ export class ReleaseService {
 		};
 		const updated = await this.prisma.release.update({
 			where: { version },
-			data: { archives: JSON.stringify(updatedArchives) },
+			data: {
+				archives: JSON.stringify(updatedArchives),
+				...(!row.notes && notes ? { notes } : {}),
+			},
 		});
 		return toReleaseInfo(updated);
 	}
 
-	/** 以会话表重算结果整表覆盖 archives（不改变 release 其余字段）。 */
+	/** 以会话表重算结果整表覆盖 archives（可按需补齐缺失的发版说明）。 */
 	async replaceArchives(
 		version: string,
 		archives: Record<string, ServerReleaseArchiveInfo>,
+		notes?: string,
 	): Promise<ReleaseInfo> {
 		const row = await this.prisma.release.update({
 			where: { version },
-			data: { archives: JSON.stringify(archives) },
+			data: {
+				archives: JSON.stringify(archives),
+				...(notes ? { notes } : {}),
+			},
 		});
 		return toReleaseInfo(row);
 	}
 
-	/** 分页列表（遵循 AGENTS.md 分页规范） */
+	/** 分页列表（遵循 AGENTS.md 分页规范，并动态补充客户端显示名） */
 	async list(page = 1, pageSize = 20): Promise<PaginatedResult<ReleaseInfo>> {
 		const [rows, total] = await Promise.all([
 			this.prisma.release.findMany({
@@ -448,8 +461,9 @@ export class ReleaseService {
 			}),
 			this.prisma.release.count(),
 		]);
+		const data = await this.attachClientNames(rows.map(toReleaseInfo));
 		return {
-			data: rows.map(toReleaseInfo),
+			data,
 			total,
 			page,
 			pageSize,
@@ -459,7 +473,9 @@ export class ReleaseService {
 
 	async findByVersion(version: string): Promise<ReleaseInfo | null> {
 		const row = await this.prisma.release.findUnique({ where: { version } });
-		return row ? toReleaseInfo(row) : null;
+		if (!row) return null;
+		const [enriched] = await this.attachClientNames([toReleaseInfo(row)]);
+		return enriched;
 	}
 
 	/** Server 内部读取 Release；仅供下载/清理/直传登记使用，不可直接返回 API。 */
@@ -713,7 +729,53 @@ export class ReleaseService {
 			},
 			orderBy: { createdAt: "desc" },
 		});
-		return row ? toReleaseInfo(row) : null;
+		if (!row) return null;
+		const [enriched] = await this.attachClientNames([toReleaseInfo(row)]);
+		return enriched;
+	}
+
+	/** 为 clientStates 条目补充来自 Client 表（含离线机器）的显示名。 */
+	private async attachClientNames(
+		releases: ReleaseInfo[],
+	): Promise<ReleaseInfo[]> {
+		const clientIds = [
+			...new Set(
+				releases.flatMap((release) => Object.keys(release.clientStates)),
+			),
+		];
+		if (clientIds.length === 0) return releases;
+		const clientDelegate = (
+			this.prisma as unknown as {
+				client?: {
+					findMany?: (args: {
+						where: { id: { in: string[] } };
+						select: { id: true; name: true; hostname: true };
+					}) => Promise<
+						Array<{ id: string; name: string | null; hostname: string }>
+					>;
+				};
+			}
+		).client;
+		if (!clientDelegate?.findMany) return releases;
+		const rows = await clientDelegate.findMany({
+			where: { id: { in: clientIds } },
+			select: { id: true, name: true, hostname: true },
+		});
+		const nameMap = new Map(
+			rows.map((row) => [row.id, row.name ?? row.hostname]),
+		);
+		return releases.map((release) => {
+			const entries = Object.entries(release.clientStates);
+			if (entries.length === 0) return release;
+			const clientStates: Record<string, ReleaseClientEntry> = {};
+			for (const [clientId, entry] of entries) {
+				const clientName = nameMap.get(clientId);
+				clientStates[clientId] = clientName
+					? { ...entry, clientName }
+					: entry;
+			}
+			return { ...release, clientStates };
+		});
 	}
 
 	/** 流式计算文件 sha256 并与期望值比对（文件不存在/读失败返回 false） */

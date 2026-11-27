@@ -6,6 +6,7 @@ import {
 	type ReleaseInfo,
 	ReleaseStatus,
 } from "@vcpdeck/shared";
+import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { SdkProvider } from "@/api/context";
 import { AuthProvider } from "@/auth-context";
@@ -27,6 +28,7 @@ function release(overrides: Partial<ReleaseInfo> = {}): ReleaseInfo {
 			},
 		},
 		status: ReleaseStatus.DONE,
+		notes: "修复某关键问题\n优化发版界面",
 		errorMessage: null,
 		createdByName: "Admin",
 		createdVia: "web",
@@ -35,10 +37,12 @@ function release(overrides: Partial<ReleaseInfo> = {}): ReleaseInfo {
 		clientStates: {
 			client_a: {
 				state: ReleaseClientState.DONE,
+				clientName: "北京生产机",
 				at: "2026-08-15T04:04:00.000Z",
 			},
 			client_b: {
 				state: ReleaseClientState.FAILED,
+				clientName: "上海测试机",
 				reason: "校验失败",
 				at: "2026-08-15T04:05:00.000Z",
 			},
@@ -306,13 +310,40 @@ describe("ReleasesPage", () => {
 	it("无发版记录时给出空态提示", async () => {
 		const client = makeClient([]);
 		render(
-			<SdkProvider client={client}>
-				<AuthProvider>
-					<ReleasesPage />
-				</AuthProvider>
-			</SdkProvider>,
+			<MemoryRouter>
+				<SdkProvider client={client}>
+					<AuthProvider>
+						<ReleasesPage />
+					</AuthProvider>
+				</SdkProvider>
+			</MemoryRouter>,
 		);
 
 		expect(await screen.findByText(/暂无发版记录/)).toBeVisible();
+	});
+
+	it("列表展示发版说明，详情抽屉展示完整说明与可跳转的 Client 名称", async () => {
+		const user = userEvent.setup();
+		const client = makeClient([release()]);
+		render(
+			<MemoryRouter>
+				<SdkProvider client={client}>
+					<AuthProvider>
+						<ReleasesPage />
+					</AuthProvider>
+				</SdkProvider>
+			</MemoryRouter>,
+		);
+
+		expect(await screen.findByText(/修复某关键问题/)).toBeVisible();
+		await user.click(screen.getAllByText("1.2.1")[1]!);
+
+		expect(screen.getByText("发版 1.2.1")).toBeVisible();
+		const linkA = screen.getByRole("link", { name: "北京生产机" });
+		expect(linkA).toHaveAttribute("href", "/machines/client_a/overview");
+		const linkB = screen.getByRole("link", { name: "上海测试机" });
+		expect(linkB).toHaveAttribute("href", "/machines/client_b/overview");
+		expect(screen.queryByText("client_a")).not.toBeInTheDocument();
+		expect(screen.queryByText("client_b")).not.toBeInTheDocument();
 	});
 });

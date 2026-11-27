@@ -129,10 +129,12 @@ Server 必须是 HTTP/HTTPS origin，不允许内嵌用户名密码、query、fr
 
 ```bash
 vcpdeck release upload \
-  vcpdeck-x.y.z-win-x64.zip \
-  vcpdeck-x.y.z-linux-x64.zip \
+  vcpdeck-x.y.z-universal.zip \
+  --notes="本次发版说明" \
   --wait --timeout=1800
 ```
+
+支持 `--notes=<text>` 与 `--notes-file=<path>` 传入发版说明；均未传入时 CLI 自动尝试从当前目录 `CHANGELOG.md` 提取对应 `## [x.y.z]` 小节（缺失则留空不阻塞上传）。
 
 已有发布可独立查询或等待；临时环境覆盖继续使用 `--env=prod`：
 

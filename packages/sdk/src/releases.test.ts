@@ -141,4 +141,30 @@ describe("releases", () => {
 			expect.objectContaining({ body: "zip-bytes" }),
 		);
 	});
+
+	it("upload 支持透传可选 notes 查询参数", async () => {
+		const requestRaw = vi.fn(async () => ({
+			data: { release: { version: "1.2.3" } },
+			response: new Response(),
+		}));
+		const api = createReleasesApi({
+			request: vi.fn(),
+			requestRaw,
+		} as never);
+
+		await api.upload({
+			version: "1.2.3",
+			platform: "universal",
+			sha256: "a".repeat(64),
+			archive: "zip-bytes",
+			notes: "修复某问题",
+			duplex: "half",
+		});
+
+		expect(requestRaw).toHaveBeenCalledWith(
+			"POST",
+			`/api/releases/upload?version=1.2.3&platform=universal&sha256=${"a".repeat(64)}&notes=%E4%BF%AE%E5%A4%8D%E6%9F%90%E9%97%AE%E9%A2%98`,
+			expect.objectContaining({ body: "zip-bytes" }),
+		);
+	});
 });

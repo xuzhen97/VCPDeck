@@ -452,7 +452,8 @@ var require_update = __commonJS({
   "../shared/dist/update.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
-    exports2.ReleaseRetryErrorCode = exports2.ReleaseUploadErrorCode = exports2.ReleaseClientState = exports2.ReleaseStatus = exports2.LAUNCHER_FEATURES = exports2.ReleaseArtifactErrorCode = exports2.MIN_UPDATE_PLAN_LAUNCHER_VERSION = exports2.CONTROL_PROTOCOL_VERSION = void 0;
+    exports2.RELEASE_NOTES_MAX_LENGTH = exports2.ReleaseRetryErrorCode = exports2.ReleaseUploadErrorCode = exports2.ReleaseClientState = exports2.ReleaseStatus = exports2.LAUNCHER_FEATURES = exports2.ReleaseArtifactErrorCode = exports2.MIN_UPDATE_PLAN_LAUNCHER_VERSION = exports2.CONTROL_PROTOCOL_VERSION = void 0;
+    exports2.parseReleaseNotes = parseReleaseNotes2;
     exports2.parseReleaseUploadCreateInput = parseReleaseUploadCreateInput;
     exports2.parseReleaseUploadPartRefresh = parseReleaseUploadPartRefresh;
     exports2.parseReleaseUploadComplete = parseReleaseUploadComplete;
@@ -509,8 +510,23 @@ var require_update = __commonJS({
       CLIENT_NOT_FOUND: "RELEASE_CLIENT_NOT_FOUND",
       RETRY_NOT_ALLOWED: "RELEASE_RETRY_NOT_ALLOWED"
     };
+    exports2.RELEASE_NOTES_MAX_LENGTH = 2e3;
+    function parseReleaseNotes2(value2) {
+      if (value2 === void 0 || value2 === null)
+        return void 0;
+      if (typeof value2 !== "string") {
+        throw new Error("notes \u5E94\u4E3A\u5B57\u7B26\u4E32");
+      }
+      const trimmed = value2.trim();
+      if (!trimmed)
+        return void 0;
+      if (trimmed.length > exports2.RELEASE_NOTES_MAX_LENGTH) {
+        throw new Error(`notes \u957F\u5EA6\u4E0D\u80FD\u8D85\u8FC7 ${exports2.RELEASE_NOTES_MAX_LENGTH} \u5B57\u7B26`);
+      }
+      return trimmed;
+    }
     function parseReleaseUploadCreateInput(value2) {
-      const shapeError = "body \u5FC5\u987B\u4E14\u53EA\u80FD\u5305\u542B version/platform/sha256/size\uFF08\u53EF\u9644 artifactKind/fromVersion/expectedFromVersions\uFF09";
+      const shapeError = "body \u5FC5\u987B\u4E14\u53EA\u80FD\u5305\u542B version/platform/sha256/size\uFF08\u53EF\u9644 artifactKind/fromVersion/expectedFromVersions/notes\uFF09";
       const requiredKeys = [
         "version",
         "platform",
@@ -521,7 +537,8 @@ var require_update = __commonJS({
         ...requiredKeys,
         "artifactKind",
         "fromVersion",
-        "expectedFromVersions"
+        "expectedFromVersions",
+        "notes"
       ];
       if (!isRecord3(value2) || Object.keys(value2).some((key) => !allowedKeys.includes(key)) || requiredKeys.some((key) => !Object.keys(value2).includes(key))) {
         throw new Error(shapeError);
@@ -565,6 +582,12 @@ var require_update = __commonJS({
       }
       if (platform === "linux-x64-musl" && (result.artifactKind === "delta" || result.fromVersion !== void 0 && result.fromVersion !== "" || result.expectedFromVersions !== void 0 && result.expectedFromVersions.length > 0)) {
         throw new Error("linux-x64-musl \u53EA\u63A5\u53D7\u5B8C\u6574\u6784\u4EF6\uFF0C\u4E0D\u63A5\u53D7\u589E\u91CF\u5305\u6216\u57FA\u7EBF\u5217\u8868");
+      }
+      if (value2.notes !== void 0) {
+        const notes = parseReleaseNotes2(value2.notes);
+        if (notes !== void 0) {
+          result.notes = notes;
+        }
       }
       return result;
     }
@@ -4333,8 +4356,8 @@ var require_dist = __commonJS({
       for (var p in m) if (p !== "default" && !Object.prototype.hasOwnProperty.call(exports3, p)) __createBinding(exports3, m, p);
     };
     Object.defineProperty(exports2, "__esModule", { value: true });
-    exports2.ReleaseArtifactErrorCode = exports2.CONTROL_PROTOCOL_VERSION = exports2.isReleaseArchiveAvailable = exports2.platformFromOs = exports2.parseReleaseUploadPartRefresh = exports2.parseReleaseUploadCreateInput = exports2.parseReleaseUploadComplete = exports2.ReleaseUploadErrorCode = exports2.ReleaseStatus = exports2.ReleaseClientState = exports2.parseJobLogLine = exports2.JobLogProtocolError = exports2.JOB_LOG_SERVER_EVENTS = exports2.JOB_LOG_LIMITS = exports2.JOB_LOG_LEVELS = exports2.JOB_LOG_CLIENT_EVENTS = exports2.parseTailnetStatus = exports2.parseTailnetSnapshot = exports2.parseTailnetSecretResponse = exports2.parseTailnetSecretRequest = exports2.parseTailnetKeyInput = exports2.parseTailnetKeyInfo = exports2.parseTailnetJobResult = exports2.parseTailnetJobPayload = exports2.parseTailnetCapability = exports2.isTailnetErrorCode = exports2.assertTailnetSecretUsable = exports2.TAILNET_PROTOCOL_VERSION = exports2.TAILNET_ERROR_CODES = exports2.TAILNET_CAPABILITY = exports2.parseGitSshTargetInput = exports2.parseGitSshCommand = exports2.parseGitSshCapability = exports2.parseGitSshAck = exports2.isGitSshTargetState = exports2.isGitSshFailureCode = exports2.GitSshProtocolError = exports2.GIT_SSH_TARGET_STATES = exports2.GIT_SSH_PROTOCOL_VERSION = exports2.GIT_SSH_MAX_TARGETS = exports2.GIT_SSH_FAILURE_CODES = exports2.parseClientInstallerPlatform = exports2.parseClientInstallerNameUpdate = exports2.parseClientInstallerConfigUpdate = exports2.ClientInstallerErrorCode = exports2.parseClientAnnotationsInput = exports2.parseClientAnnotations = exports2.hasClientAnnotations = exports2.describeTransportError = exports2.VERSION = void 0;
-    exports2.parseFeatureVerificationReport = exports2.parseFeatureUpdateInput = exports2.parseFeatureInvocation = exports2.parseFeatureInputs = exports2.parseFeatureCreateInput = exports2.parseFeatureContract = exports2.getFeatureFreshness = exports2.FeatureProtocolError = exports2.FEATURE_VERIFICATION_SOURCES = exports2.FEATURE_STATUSES = exports2.FEATURE_STALE_AFTER_DAYS = exports2.FEATURE_SCOPES = exports2.FEATURE_ERROR_CODES = exports2.parseFrpRuntimeStateReport = exports2.parseFrpRuntimeStateAck = exports2.parseFrpReconcileResult = exports2.parseFrpReconcilePayload = exports2.parseFrpCapabilityStatus = exports2.FRP_RECONCILE_PROTOCOL_VERSION = exports2.StorageShareErrorCode = exports2.FrpJobType = exports2.FrpProtocolError = exports2.FRP_ERROR_CODES = exports2.FRP_MAPPING_STATUSES = exports2.StorageProviderKind = exports2.AuthErrorCode = exports2.FileErrorCode = exports2.parseFileJobPayload = exports2.FILE_TEXT_MAX_BYTES = exports2.FILE_RANGE_MAX_BYTES = exports2.FILE_PREVIEW_MAX_BYTES = exports2.FILE_PATH_MAX_LENGTH = exports2.parsePrivilegedCapabilityStatus = exports2.parseMachineRegister = exports2.parseMachineInstallation = exports2.parseRemoteDevCapabilityStatus = exports2.parseAcpCapabilityStatus = exports2.getClientInstallationCompliance = exports2.PrivilegedCapabilityMode = exports2.MachineInstallationMode = exports2.ClientInstallationComplianceReason = exports2.JobStatus = exports2.JobType = exports2.Events = exports2.parseReleaseDeltaManifest = exports2.parseReleaseFileEntry = exports2.canonicalReleaseManifestJson = exports2.isSafeReleaseFilePath = void 0;
+    exports2.isReleaseArchiveAvailable = exports2.platformFromOs = exports2.parseReleaseUploadPartRefresh = exports2.parseReleaseUploadCreateInput = exports2.parseReleaseUploadComplete = exports2.parseReleaseNotes = exports2.RELEASE_NOTES_MAX_LENGTH = exports2.ReleaseUploadErrorCode = exports2.ReleaseStatus = exports2.ReleaseClientState = exports2.parseJobLogLine = exports2.JobLogProtocolError = exports2.JOB_LOG_SERVER_EVENTS = exports2.JOB_LOG_LIMITS = exports2.JOB_LOG_LEVELS = exports2.JOB_LOG_CLIENT_EVENTS = exports2.parseTailnetStatus = exports2.parseTailnetSnapshot = exports2.parseTailnetSecretResponse = exports2.parseTailnetSecretRequest = exports2.parseTailnetKeyInput = exports2.parseTailnetKeyInfo = exports2.parseTailnetJobResult = exports2.parseTailnetJobPayload = exports2.parseTailnetCapability = exports2.isTailnetErrorCode = exports2.assertTailnetSecretUsable = exports2.TAILNET_PROTOCOL_VERSION = exports2.TAILNET_ERROR_CODES = exports2.TAILNET_CAPABILITY = exports2.parseGitSshTargetInput = exports2.parseGitSshCommand = exports2.parseGitSshCapability = exports2.parseGitSshAck = exports2.isGitSshTargetState = exports2.isGitSshFailureCode = exports2.GitSshProtocolError = exports2.GIT_SSH_TARGET_STATES = exports2.GIT_SSH_PROTOCOL_VERSION = exports2.GIT_SSH_MAX_TARGETS = exports2.GIT_SSH_FAILURE_CODES = exports2.parseClientInstallerPlatform = exports2.parseClientInstallerNameUpdate = exports2.parseClientInstallerConfigUpdate = exports2.ClientInstallerErrorCode = exports2.parseClientAnnotationsInput = exports2.parseClientAnnotations = exports2.hasClientAnnotations = exports2.describeTransportError = exports2.VERSION = void 0;
+    exports2.parseFeatureVerificationReport = exports2.parseFeatureUpdateInput = exports2.parseFeatureInvocation = exports2.parseFeatureInputs = exports2.parseFeatureCreateInput = exports2.parseFeatureContract = exports2.getFeatureFreshness = exports2.FeatureProtocolError = exports2.FEATURE_VERIFICATION_SOURCES = exports2.FEATURE_STATUSES = exports2.FEATURE_STALE_AFTER_DAYS = exports2.FEATURE_SCOPES = exports2.FEATURE_ERROR_CODES = exports2.parseFrpRuntimeStateReport = exports2.parseFrpRuntimeStateAck = exports2.parseFrpReconcileResult = exports2.parseFrpReconcilePayload = exports2.parseFrpCapabilityStatus = exports2.FRP_RECONCILE_PROTOCOL_VERSION = exports2.StorageShareErrorCode = exports2.FrpJobType = exports2.FrpProtocolError = exports2.FRP_ERROR_CODES = exports2.FRP_MAPPING_STATUSES = exports2.StorageProviderKind = exports2.AuthErrorCode = exports2.FileErrorCode = exports2.parseFileJobPayload = exports2.FILE_TEXT_MAX_BYTES = exports2.FILE_RANGE_MAX_BYTES = exports2.FILE_PREVIEW_MAX_BYTES = exports2.FILE_PATH_MAX_LENGTH = exports2.parsePrivilegedCapabilityStatus = exports2.parseMachineRegister = exports2.parseMachineInstallation = exports2.parseRemoteDevCapabilityStatus = exports2.parseAcpCapabilityStatus = exports2.getClientInstallationCompliance = exports2.PrivilegedCapabilityMode = exports2.MachineInstallationMode = exports2.ClientInstallationComplianceReason = exports2.JobStatus = exports2.JobType = exports2.Events = exports2.parseReleaseDeltaManifest = exports2.parseReleaseFileEntry = exports2.canonicalReleaseManifestJson = exports2.isSafeReleaseFilePath = exports2.ReleaseArtifactErrorCode = exports2.CONTROL_PROTOCOL_VERSION = void 0;
     exports2.parseFrpOperationTimeout = parseFrpOperationTimeout;
     exports2.parseFrpMappingCreateRequest = parseFrpMappingCreateRequest;
     var version_js_1 = require_version();
@@ -4476,6 +4499,12 @@ var require_dist = __commonJS({
     } });
     Object.defineProperty(exports2, "ReleaseUploadErrorCode", { enumerable: true, get: function() {
       return update_js_1.ReleaseUploadErrorCode;
+    } });
+    Object.defineProperty(exports2, "RELEASE_NOTES_MAX_LENGTH", { enumerable: true, get: function() {
+      return update_js_1.RELEASE_NOTES_MAX_LENGTH;
+    } });
+    Object.defineProperty(exports2, "parseReleaseNotes", { enumerable: true, get: function() {
+      return update_js_1.parseReleaseNotes;
     } });
     Object.defineProperty(exports2, "parseReleaseUploadComplete", { enumerable: true, get: function() {
       return update_js_1.parseReleaseUploadComplete;
@@ -5258,6 +5287,8 @@ function createReleasesApi(client) {
         platform: input.platform,
         sha256: input.sha256
       });
+      if (input.notes)
+        params.set("notes", input.notes);
       const result = await client.requestRaw("POST", `/api/releases/upload?${params.toString()}`, {
         body: input.archive,
         headers: {
@@ -15664,8 +15695,8 @@ async function runAttach(argv, context) {
   });
 }
 function reconnectStorePath(context) {
-  const globalConfigPath = context.paths?.globalConfigPath ?? (0, import_node_path2.join)((0, import_node_os2.homedir)(), ".vcpdeck", "cli", "config.json");
-  return (0, import_node_path2.join)((0, import_node_path2.dirname)(globalConfigPath), "terminal-reconnect.json");
+  const globalConfigPath = context.paths?.globalConfigPath ?? (0, import_node_path3.join)((0, import_node_os2.homedir)(), ".vcpdeck", "cli", "config.json");
+  return (0, import_node_path3.join)((0, import_node_path3.dirname)(globalConfigPath), "terminal-reconnect.json");
 }
 async function loadReconnectToken(storePath, sessionId) {
   try {
@@ -15694,7 +15725,7 @@ async function removeReconnectToken(storePath, sessionId) {
   } catch {
   }
 }
-var import_shared9, import_promises5, import_node_os2, import_node_path2;
+var import_shared9, import_promises5, import_node_os2, import_node_path3;
 var init_terminal_command = __esm({
   "dist/terminal-command.js"() {
     "use strict";
@@ -15702,7 +15733,7 @@ var init_terminal_command = __esm({
     import_shared9 = __toESM(require_dist(), 1);
     import_promises5 = require("node:fs/promises");
     import_node_os2 = require("node:os");
-    import_node_path2 = require("node:path");
+    import_node_path3 = require("node:path");
     init_authenticated_client();
     init_arguments();
     init_client_resolver();
@@ -15800,7 +15831,7 @@ ${subPairs}
 async function runCompletionsCommand(subcommand, context = {}) {
   const log = context.log ?? console.log;
   const paths = context.paths ?? {
-    globalConfigPath: (0, import_node_path3.join)((0, import_node_os3.homedir)(), ".vcpdeck", "cli", "config.json"),
+    globalConfigPath: (0, import_node_path4.join)((0, import_node_os3.homedir)(), ".vcpdeck", "cli", "config.json"),
     cwd: process.cwd()
   };
   if (subcommand === void 0 || subcommand === "--help" || subcommand === "-h") {
@@ -15815,12 +15846,12 @@ ${completionsUsage()}`);
   const envNames = await resolveEnvironmentNames(paths);
   log(subcommand === "bash" ? generateBash(envNames) : generatePowerShell(envNames));
 }
-var import_node_os3, import_node_path3, COMMAND_TREE, TOP_LEVEL, COMMON_FLAGS;
+var import_node_os3, import_node_path4, COMMAND_TREE, TOP_LEVEL, COMMON_FLAGS;
 var init_completions_command = __esm({
   "dist/completions-command.js"() {
     "use strict";
     import_node_os3 = require("node:os");
-    import_node_path3 = require("node:path");
+    import_node_path4 = require("node:path");
     init_config();
     COMMAND_TREE = {
       env: ["list", "show", "current", "check", "add", "remove", "use"],
@@ -17836,6 +17867,7 @@ function formatTable4(rows, columns) {
 var import_node_crypto2 = require("node:crypto");
 var import_node_fs3 = require("node:fs");
 var import_promises4 = require("node:fs/promises");
+var import_node_path2 = require("node:path");
 init_dist();
 var import_shared7 = __toESM(require_dist(), 1);
 init_authenticated_client();
@@ -17870,7 +17902,7 @@ function releaseUsage() {
     "  vcpdeck release status <version> [--env=<name>]",
     "  vcpdeck release wait <version> [--env=<name>] [--timeout=<seconds>]",
     "  vcpdeck release retry <client> [--version=<version>] [--env=<name>] [--json]",
-    "  vcpdeck release upload <universal.zip | win-x64.zip linux-x64.zip> [--env=<name>] [--wait] [--timeout=<seconds>]",
+    "  vcpdeck release upload <universal.zip | win-x64.zip linux-x64.zip> [--notes=<text> | --notes-file=<path>] [--env=<name>] [--wait] [--timeout=<seconds>]",
     "  \u517C\u5BB9\u76F4\u8FDE: \u6DFB\u52A0 --server=<url> [--username=<name> --password=<value>]"
   ].join("\n");
 }
@@ -17920,7 +17952,16 @@ async function resolveCatchUpTargetVersion(client) {
 }
 async function runUploadCommand(argv, context) {
   const { positionals, options } = parseCommandArgs(argv, {
-    value: ["env", "environment", "server", "username", "password", "timeout"],
+    value: [
+      "env",
+      "environment",
+      "server",
+      "username",
+      "password",
+      "timeout",
+      "notes",
+      "notes-file"
+    ],
     boolean: ["wait"]
   });
   if (positionals.length < 1)
@@ -17929,14 +17970,78 @@ async function runUploadCommand(argv, context) {
   if (!options.wait && options.timeout !== void 0) {
     throw new Error("--timeout \u4EC5\u4E0E --wait \u4E00\u8D77\u4F7F\u7528");
   }
-  const environment = await resolveCommandEnvironment(options, context);
+  const version = platformOfFile(positionals[0]).version;
   const log = context.log ?? console.log;
-  const client = await uploadRelease(positionals, environment, log, context);
+  const notes = await resolveUploadNotes(version, options, context.paths?.cwd ?? process.cwd(), log);
+  const environment = await resolveCommandEnvironment(options, context);
+  const client = await uploadRelease(positionals, environment, log, context, notes);
   if (options.wait) {
-    await waitForRelease(client, platformOfFile(positionals[0]).version, parseTimeoutSeconds(options), log, context);
+    await waitForRelease(client, version, parseTimeoutSeconds(options), log, context);
   } else {
     log("[vcpdeck] \u4E0A\u4F20\u6210\u529F\u4E0D\u4EE3\u8868\u66F4\u65B0\u5B8C\u6210\uFF1B\u4F7F\u7528 release wait <version> \u6216\u4E0A\u4F20\u65F6\u6DFB\u52A0 --wait \u9A8C\u6536\u7EC8\u6001");
   }
+}
+async function resolveUploadNotes(version, options, cwd, log) {
+  const inlineNotes = stringOption(options, "notes");
+  const notesFile = stringOption(options, "notes-file");
+  if (inlineNotes !== void 0 && notesFile !== void 0) {
+    throw new Error("--notes \u4E0E --notes-file \u4E0D\u80FD\u540C\u65F6\u4F7F\u7528");
+  }
+  if (inlineNotes !== void 0) {
+    const parsed = (0, import_shared7.parseReleaseNotes)(inlineNotes);
+    if (!parsed)
+      throw new Error("--notes \u4E0D\u80FD\u4E3A\u7A7A");
+    return parsed;
+  }
+  if (notesFile !== void 0) {
+    const content = await (0, import_promises4.readFile)(notesFile, "utf8");
+    const parsed = (0, import_shared7.parseReleaseNotes)(content);
+    if (!parsed)
+      throw new Error("--notes-file \u6587\u4EF6\u5185\u5BB9\u4E0D\u80FD\u4E3A\u7A7A");
+    return parsed;
+  }
+  try {
+    const changelog = await (0, import_promises4.readFile)((0, import_node_path2.join)(cwd, "CHANGELOG.md"), "utf8");
+    const extracted = extractChangelogSection(changelog, version);
+    if (!extracted)
+      return void 0;
+    const truncated = truncateReleaseNotes(extracted, import_shared7.RELEASE_NOTES_MAX_LENGTH);
+    log(`[vcpdeck] \u5DF2\u4ECE CHANGELOG.md \u63D0\u53D6 ${version} \u53D1\u7248\u8BF4\u660E`);
+    return truncated;
+  } catch {
+    return void 0;
+  }
+}
+function extractChangelogSection(markdown, version) {
+  const escaped = version.replaceAll(".", "\\.");
+  const headerRe = new RegExp(`^##\\s+\\[${escaped}\\](?:\\s|$)`);
+  const lines = markdown.split(/\r?\n/);
+  let start = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (headerRe.test(lines[i] ?? "")) {
+      start = i + 1;
+      break;
+    }
+  }
+  if (start === -1)
+    return void 0;
+  const section = [];
+  for (let i = start; i < lines.length; i += 1) {
+    const line = lines[i] ?? "";
+    if (/^##\s+/.test(line))
+      break;
+    section.push(line);
+  }
+  const body = section.join("\n").trim();
+  return body || void 0;
+}
+function truncateReleaseNotes(notes, maxLength) {
+  if (notes.length <= maxLength)
+    return notes;
+  const sliced = notes.slice(0, maxLength - 1);
+  const lastNewline = sliced.lastIndexOf("\n");
+  const prefix = lastNewline > maxLength / 2 ? sliced.slice(0, lastNewline) : sliced;
+  return `${prefix.trimEnd()}\u2026`;
 }
 async function runInspectCommand(subcommand, argv, context) {
   const { positionals, options } = parseCommandArgs(argv, {
@@ -17982,7 +18087,7 @@ async function resolveCommandEnvironment(options, context) {
     processEnv: context.processEnv
   });
 }
-async function uploadRelease(zipPaths, environment, log, context) {
+async function uploadRelease(zipPaths, environment, log, context, notes) {
   log(formatEnvironmentSummary(environment));
   const client = await createAuthenticatedClient(environment);
   const archives = zipPaths.map(platformOfFile);
@@ -17998,9 +18103,13 @@ async function uploadRelease(zipPaths, environment, log, context) {
     await uploadOne(client, zipPath, log, context, archive);
   }
   if (deltaItems.length > 0) {
+    let nextDeltaIndexAvailable2 = function() {
+      return deltaIndex < deltaItems.length;
+    };
+    var nextDeltaIndexAvailable = nextDeltaIndexAvailable2;
     let deltaIndex = 0;
     const workers = Array.from({ length: Math.min(PRE_FULL_UPLOAD_CONCURRENCY, deltaItems.length) }, async () => {
-      while (deltaIndex < deltaItems.length) {
+      while (nextDeltaIndexAvailable2()) {
         const { zipPath, archive } = deltaItems[deltaIndex++];
         await uploadOne(client, zipPath, log, context, archive);
       }
@@ -18013,7 +18122,8 @@ async function uploadRelease(zipPaths, environment, log, context) {
       firstFullPending = false;
     await uploadOne(client, zipPath, log, context, {
       ...archive,
-      expectedFromVersions: isFirstFull ? expectedFromVersions : void 0
+      expectedFromVersions: isFirstFull ? expectedFromVersions : void 0,
+      ...notes ? { notes } : {}
     });
   }
   log("[vcpdeck] \u4E0A\u4F20\u5B8C\u6210\uFF08\u6784\u4EF6\u9F50\u5907\u540E\u670D\u52A1\u7AEF\u81EA\u52A8\u5F00\u59CB\u66F4\u65B0\uFF09");
@@ -18084,13 +18194,14 @@ function formatReleaseSummary(release, serverVersion, clientNames = /* @__PURE__
     `\u7248\u672C: ${release.version}`,
     `Server: ${serverVersion}`,
     `Release: ${release.status}`,
+    ...release.notes ? [`\u8BF4\u660E: ${release.notes}`] : [],
     `\u5BA2\u6237\u7AEF: \u6210\u529F ${counts.done} \xB7 \u5931\u8D25 ${counts.failed} \xB7 \u8FDB\u884C\u4E2D ${counts.updating} \xB7 \u5F85\u66F4\u65B0 ${counts.pending}`
   ];
   const entries = Object.entries(release.clientStates).sort(([a], [b]) => a.localeCompare(b));
   if (entries.length > 0) {
     lines.push("\u9010\u53F0\u660E\u7EC6:");
     for (const [clientId, entry] of entries) {
-      const name = clientNames.get(clientId) ?? clientId;
+      const name = entry.clientName ?? clientNames.get(clientId) ?? clientId;
       const parts2 = [`  ${name}`, entry.state];
       if (entry.kind)
         parts2.push(entry.kind === "permanent" ? "\u6C38\u4E45\u5931\u8D25" : "\u53EF\u91CD\u8BD5");
@@ -18239,7 +18350,7 @@ function sha256File(path) {
   });
 }
 async function uploadOne(client, zipPath, log, context, archive) {
-  const { version, platform, artifactKind, fromVersion, expectedFromVersions } = archive;
+  const { version, platform, artifactKind, fromVersion, expectedFromVersions, notes } = archive;
   const sha256 = await sha256File(zipPath);
   const { size } = await (0, import_promises4.stat)(zipPath);
   log(`[vcpdeck] \u4E0A\u4F20 ${zipPath} (${(size / 1024 / 1024).toFixed(1)} MB, ${platform}, sha256=${sha256.slice(0, 12)}\u2026)`);
@@ -18252,7 +18363,8 @@ async function uploadOne(client, zipPath, log, context, archive) {
       size,
       artifactKind,
       fromVersion,
-      expectedFromVersions
+      expectedFromVersions,
+      ...notes ? { notes } : {}
     });
   } catch (error) {
     if (!(error instanceof VcpDeckApiError))
@@ -18266,22 +18378,45 @@ async function uploadOne(client, zipPath, log, context, archive) {
     }
     if (error.status === 404) {
       log("[vcpdeck] \u65E7 Server \u6CA1\u6709\u76F4\u4F20\u4F1A\u8BDD\u8DEF\u7531\uFF0C\u4F7F\u7528 legacy \u5F15\u5BFC\u4E0A\u4F20");
-      return legacyUpload(client, zipPath, version, platform, sha256);
+      return legacyUpload(client, zipPath, version, platform, sha256, notes);
     }
-    log(`[vcpdeck] \u65E7 Server \u53EA\u63A5\u53D7\u56DB\u5B57\u6BB5\u4E0A\u4F20\u4F1A\u8BDD\uFF0C\u6539\u7528\u517C\u5BB9\u8BF7\u6C42\u4F53\u91CD\u8BD5\uFF08${platform}\uFF09`);
-    try {
-      session = await client.releases.createUploadSession({
-        version,
-        platform,
-        sha256,
-        size
-      });
-    } catch (retryError) {
-      if (!(retryError instanceof VcpDeckApiError) || retryError.status !== 404) {
-        throw retryError;
+    if (notes) {
+      try {
+        session = await client.releases.createUploadSession({
+          version,
+          platform,
+          sha256,
+          size,
+          artifactKind,
+          fromVersion,
+          expectedFromVersions
+        });
+      } catch (withoutNotesError) {
+        if (!(withoutNotesError instanceof VcpDeckApiError) || withoutNotesError.status !== 404 && !(withoutNotesError.status === 400 && withoutNotesError.message.includes("version/platform/sha256/size"))) {
+          throw withoutNotesError;
+        }
+        if (withoutNotesError.status === 404) {
+          log("[vcpdeck] \u65E7 Server \u6CA1\u6709\u76F4\u4F20\u4F1A\u8BDD\u8DEF\u7531\uFF0C\u4F7F\u7528 legacy \u5F15\u5BFC\u4E0A\u4F20");
+          return legacyUpload(client, zipPath, version, platform, sha256, notes);
+        }
       }
-      log("[vcpdeck] \u65E7 Server \u6CA1\u6709\u76F4\u4F20\u4F1A\u8BDD\u8DEF\u7531\uFF0C\u4F7F\u7528 legacy \u5F15\u5BFC\u4E0A\u4F20");
-      return legacyUpload(client, zipPath, version, platform, sha256);
+    }
+    if (!session) {
+      log(`[vcpdeck] \u65E7 Server \u53EA\u63A5\u53D7\u56DB\u5B57\u6BB5\u4E0A\u4F20\u4F1A\u8BDD\uFF0C\u6539\u7528\u517C\u5BB9\u8BF7\u6C42\u4F53\u91CD\u8BD5\uFF08${platform}\uFF09`);
+      try {
+        session = await client.releases.createUploadSession({
+          version,
+          platform,
+          sha256,
+          size
+        });
+      } catch (retryError) {
+        if (!(retryError instanceof VcpDeckApiError) || retryError.status !== 404) {
+          throw retryError;
+        }
+        log("[vcpdeck] \u65E7 Server \u6CA1\u6709\u76F4\u4F20\u4F1A\u8BDD\u8DEF\u7531\uFF0C\u4F7F\u7528 legacy \u5F15\u5BFC\u4E0A\u4F20");
+        return legacyUpload(client, zipPath, version, platform, sha256, notes);
+      }
     }
   }
   if (session.mode === "existing") {
@@ -18289,7 +18424,7 @@ async function uploadOne(client, zipPath, log, context, archive) {
     return session.release;
   }
   if (session.mode === "server") {
-    return legacyUpload(client, zipPath, version, platform, sha256);
+    return legacyUpload(client, zipPath, version, platform, sha256, notes);
   }
   if (session.mode !== "direct") {
     throw new Error("Server \u8FD4\u56DE\u672A\u77E5 Release \u4E0A\u4F20\u6A21\u5F0F");
@@ -18298,11 +18433,12 @@ async function uploadOne(client, zipPath, log, context, archive) {
   const { release } = await client.releases.completeUploadSession(session.sessionId, size);
   return release;
 }
-async function legacyUpload(client, zipPath, version, platform, sha256) {
+async function legacyUpload(client, zipPath, version, platform, sha256, notes) {
   const { release } = await client.releases.upload({
     version,
     platform,
     sha256,
+    ...notes ? { notes } : {},
     archive: (0, import_node_fs3.createReadStream)(zipPath),
     duplex: "half"
   });
@@ -18858,7 +18994,7 @@ function helpText() {
     "Release:",
     "  vcpdeck release status <version> [--env=<name>]",
     "  vcpdeck release wait <version> [--env=<name>] [--timeout=<seconds>]",
-    "  vcpdeck release upload <win-x64.zip> <linux-x64.zip> [--env=<name>] [--wait] [--timeout=<seconds>]",
+    "  vcpdeck release upload <universal.zip | win-x64.zip linux-x64.zip> [--notes=<text> | --notes-file=<path>] [--env=<name>] [--wait] [--timeout=<seconds>]",
     "  \u517C\u5BB9\u76F4\u8FDE: \u6DFB\u52A0 --server=<url> [--username=<name> --password=<value>]",
     "",
     "Shell \u8865\u5168:",

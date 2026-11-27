@@ -199,7 +199,7 @@ export function helpText(): string {
 		"Release:",
 		"  vcpdeck release status <version> [--env=<name>]",
 		"  vcpdeck release wait <version> [--env=<name>] [--timeout=<seconds>]",
-		"  vcpdeck release upload <win-x64.zip> <linux-x64.zip> [--env=<name>] [--wait] [--timeout=<seconds>]",
+		"  vcpdeck release upload <universal.zip | win-x64.zip linux-x64.zip> [--notes=<text> | --notes-file=<path>] [--env=<name>] [--wait] [--timeout=<seconds>]",
 		"  兼容直连: 添加 --server=<url> [--username=<name> --password=<value>]",
 		"",
 		"Shell 补全:",

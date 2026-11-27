@@ -77,12 +77,15 @@ node "<vcpdeck-cli>" <domain>        # 查看该命令域的完整子命令与�
 
 ### Release 与自更新（ADR-0067 `universal` 默认布局）
 1. **打包**（在 VCPDeck 仓库根目录）：`pnpm release --version=x.y.z`（需预先设置 `VCPDECK_RELEASE_PRIVATE_KEY_PATH` 或 `PEM`）。默认产出单一通用包 `dist-release/vcpdeck-x.y.z-universal.zip`（约 19 MB）与同基线增量包 `vcpdeck-x.y.z-universal-delta-<from>.zip`（约 3 MB；`--layout=platform` 仅作应急回退）。
-2. **上传前确认**：确认版本 `x.y.z` 未使用、已备份数据库与 Storage、目标机 Launcher 正常且无活动 Release，并向用户复述目标 Server、版本与待传构件路径。
+2. **准备发版说明与上传前确认**：
+   - 先结合本次发版范围内的提交记录（`git log`）与 `CHANGELOG.md` 归纳完整发版说明（覆盖实际改动内容，避免文档遗漏），通过 `--notes=<说明>`（或 `--notes-file=<path>`）传给 `release upload`；未显式传参时 CLI 会自动从当前目录 `CHANGELOG.md` 提取对应 `## [x.y.z]` 小节作为兜底。
+   - 确认版本 `x.y.z` 未使用、已备份数据库与 Storage、目标机 Launcher 正常且无活动 Release，并向用户复述目标 Server、版本、发版说明与待传构件路径。
 3. **上传与等待终态**：
    ```bash
    node "<vcpdeck-cli>" release upload \
      <repo>/dist-release/vcpdeck-x.y.z-universal.zip \
      [<repo>/dist-release/vcpdeck-x.y.z-universal-delta-*.zip ...] \
+     --notes="<本次发版说明>" \
      --wait --timeout=1800
    ```
    - 也兼容传入传统双平台全量包（`<win-x64.zip> <linux-x64.zip>`）；禁止 `universal` 与分平台包混传。

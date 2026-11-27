@@ -186,6 +186,8 @@ export type ReleaseFailureKind = "transient" | "permanent";
 /** 单客户端更新条目（含失败原因与时间戳，审计用） */
 export interface ReleaseClientEntry {
 	state: ReleaseClientState;
+	/** 客户端当前显示名称（服务端查询 Client 表动态注入，不落盘 clientStates JSON） */
+	clientName?: string;
 	/** 失败原因摘要（仅 failed 时非空，安全脱敏） */
 	reason?: string;
 	/** 最后状态变更时间（ISO 字符串） */
@@ -220,6 +222,23 @@ export const ReleaseRetryErrorCode = {
 	RETRY_NOT_ALLOWED: "RELEASE_RETRY_NOT_ALLOWED",
 } as const;
 
+/** 发版说明最大字符数（同时兼顾直传 JSON 与 legacy 查询串限制）。 */
+export const RELEASE_NOTES_MAX_LENGTH = 2_000;
+
+/** 严格解析可选发版说明；非字符串或超长抛错，空白串归一化为 undefined。 */
+export function parseReleaseNotes(value: unknown): string | undefined {
+	if (value === undefined || value === null) return undefined;
+	if (typeof value !== "string") {
+		throw new Error("notes 应为字符串");
+	}
+	const trimmed = value.trim();
+	if (!trimmed) return undefined;
+	if (trimmed.length > RELEASE_NOTES_MAX_LENGTH) {
+		throw new Error(`notes 长度不能超过 ${RELEASE_NOTES_MAX_LENGTH} 字符`);
+	}
+	return trimmed;
+}
+
 /** 创建 Release 上传会话的严格输入。 */
 export interface ReleaseUploadCreateInput {
 	version: string;
@@ -232,6 +251,8 @@ export interface ReleaseUploadCreateInput {
 	fromVersion?: string;
 	/** 该版本声明应齐备的 delta 基线集合；仅首个 full 会话携带 */
 	expectedFromVersions?: string[];
+	/** 发版说明（本次发版变更内容摘要；可选） */
+	notes?: string;
 }
 
 /** 外部 Provider 的单个直传分片。 */
@@ -257,7 +278,7 @@ export function parseReleaseUploadCreateInput(
 	value: unknown,
 ): ReleaseUploadCreateInput {
 	const shapeError =
-		"body 必须且只能包含 version/platform/sha256/size（可附 artifactKind/fromVersion/expectedFromVersions）";
+		"body 必须且只能包含 version/platform/sha256/size（可附 artifactKind/fromVersion/expectedFromVersions/notes）";
 	const requiredKeys: readonly string[] = [
 		"version",
 		"platform",
@@ -269,6 +290,7 @@ export function parseReleaseUploadCreateInput(
 		"artifactKind",
 		"fromVersion",
 		"expectedFromVersions",
+		"notes",
 	];
 	if (
 		!isRecord(value) ||
@@ -342,6 +364,12 @@ export function parseReleaseUploadCreateInput(
 	) {
 		// 跨 libc 无法用二进制差集拼包，服务端同样只接受 musl 全量构件。
 		throw new Error("linux-x64-musl 只接受完整构件，不接受增量包或基线列表");
+	}
+	if (value.notes !== undefined) {
+		const notes = parseReleaseNotes(value.notes);
+		if (notes !== undefined) {
+			result.notes = notes;
+		}
 	}
 	return result;
 }
@@ -815,6 +843,8 @@ export interface ReleaseInfo {
 	/** 平台 -> 构件信息（上传两个平台后完整；缺失平台的目标机无法更新） */
 	archives: Partial<Record<ReleasePlatform, ReleaseArchiveInfo>>;
 	status: ReleaseStatus;
+	/** 发版说明（本次发版变更内容摘要；可为空） */
+	notes?: string | null;
 	errorMessage?: string | null;
 	/** 发版操作者（上传者身份；由 AuthGuard 注入） */
 	createdByName?: string | null;

@@ -307,6 +307,39 @@ describe("ReleaseController", () => {
 			);
 		});
 
+		it("上传时携带 notes 透传到 service.create，超长 notes 返回 400", async () => {
+			service.verifyZipSha256.mockResolvedValue(true);
+			service.findByVersion.mockResolvedValue(null);
+			service.create.mockResolvedValue({ version: "1.2.1" });
+
+			await controller.upload(
+				fakeReq(),
+				"1.2.1",
+				"universal",
+				"a".repeat(64),
+				undefined,
+				"  本次修复存储清理问题  ",
+			);
+
+			expect(service.create).toHaveBeenCalledWith(
+				expect.objectContaining({
+					notes: "本次修复存储清理问题",
+				}),
+			);
+
+			const err = await catchHttpError(
+				controller.upload(
+					fakeReq(),
+					"1.2.1",
+					"universal",
+					"a".repeat(64),
+					undefined,
+					"x".repeat(2001),
+				),
+			);
+			expect(err.getStatus()).toBe(400);
+		});
+
 		it("Alibaba 后端在读取 raw body 前拒绝旧上传入口（ADR-0019）", async () => {
 			storage.getBackendConfig.mockResolvedValue({
 				kind: "alibaba",

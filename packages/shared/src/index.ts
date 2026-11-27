@@ -168,6 +168,8 @@ export {
 	ReleaseClientState,
 	ReleaseStatus,
 	ReleaseUploadErrorCode,
+	RELEASE_NOTES_MAX_LENGTH,
+	parseReleaseNotes,
 	parseReleaseUploadComplete,
 	parseReleaseUploadCreateInput,
 	parseReleaseUploadPartRefresh,

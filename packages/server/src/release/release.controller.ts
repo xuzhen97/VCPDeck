@@ -40,6 +40,7 @@ import {
 	hasAllReleaseArchives,
 	isReleaseArchiveAvailable,
 	isReleasePlatform,
+	parseReleaseNotes,
 	type ActorContext,
 	type ReleaseDeltaCandidate,
 	type ReleasePlatform,
@@ -392,6 +393,7 @@ export class ReleaseController {
 		@Query("platform") platform?: string,
 		@Query("sha256") sha256?: string,
 		@Actor() actor?: ActorContext,
+		@Query("notes") rawNotes?: string,
 	) {
 		if (!version || !VERSION_RE.test(version)) {
 			throw new BadRequestException("版本号格式应为 x.y.z");
@@ -403,6 +405,14 @@ export class ReleaseController {
 		}
 		if (!sha256 || !SHA256_RE.test(sha256)) {
 			throw new BadRequestException("sha256 应为 64 位十六进制");
+		}
+		let notes: string | undefined;
+		try {
+			notes = parseReleaseNotes(rawNotes);
+		} catch (error) {
+			throw new BadRequestException(
+				error instanceof Error ? error.message : "notes 参数非法",
+			);
 		}
 		const backend = await this.storage.getBackendConfig();
 		if (backend.kind === "alibaba") {
@@ -451,10 +461,13 @@ export class ReleaseController {
 			moved = true;
 			const archive = { sha256, fileName, size };
 			const release = existing
-				? await this.service.addArchive(version, platform, archive)
+				? notes !== undefined
+					? await this.service.addArchive(version, platform, archive, notes)
+					: await this.service.addArchive(version, platform, archive)
 				: await this.service.create({
 						version,
 						archives: { [platform]: archive },
+						...(notes !== undefined ? { notes } : {}),
 						createdByName: actor?.displayName,
 						createdVia: actor?.source,
 					});

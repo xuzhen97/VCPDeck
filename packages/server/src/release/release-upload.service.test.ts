@@ -717,5 +717,21 @@ describe("ReleaseUploadService", () => {
 				["0.21.0", 10_000],
 			]);
 		});
+
+		it("直传会话透传 notes 并在 reconcileArchives 落库 Release", async () => {
+			const f = fixture();
+			await f.service.createSession({
+				...input,
+				platform: "universal",
+				notes: "新增发版说明\n优化详情显示",
+			});
+			const sessionId = f.getRow().id as string;
+			await f.service.completeSession(sessionId, 100);
+			expect(f.releases.create).toHaveBeenCalledWith(
+				expect.objectContaining({
+					notes: "新增发版说明\n优化详情显示",
+				}),
+			);
+		});
 	});
 });

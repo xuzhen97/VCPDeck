@@ -22,6 +22,7 @@ export interface ReleaseUploadInput {
 	platform: ReleasePlatform;
 	sha256: string;
 	archive: BodyInit;
+	notes?: string;
 	contentType?: string;
 	/** Node.js Readable 等流式 body 需要设置为 half。 */
 	duplex?: "half";
@@ -98,6 +99,7 @@ export function createReleasesApi(
 				platform: input.platform,
 				sha256: input.sha256,
 			});
+			if (input.notes) params.set("notes", input.notes);
 			const result = await client.requestRaw<{ release: ReleaseInfo }>(
 				"POST",
 				`/api/releases/upload?${params.toString()}`,

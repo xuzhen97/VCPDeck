@@ -109,6 +109,8 @@ type ReleaseUploadSessionRow = {
 	fromVersion: string;
 	/** 该版本声明应齐备的 delta 基线集合，JSON 数组文本；仅首个 full 会话写入。 */
 	expectedFromVersions: string;
+	/** 发版说明（暂存，reconcileArchives 落库 Release）。 */
+	notes?: string | null;
 	sha256: string;
 	size: number;
 	provider: string;
@@ -145,6 +147,7 @@ type ReleaseUploadSessionDelegate = {
 			artifactKind: string;
 			fromVersion: string;
 			expectedFromVersions: string;
+			notes: string | null;
 			sha256: string;
 			size: number;
 			provider: string;
@@ -305,6 +308,7 @@ export class ReleaseUploadService {
 				artifactKind,
 				fromVersion,
 				expectedFromVersions: JSON.stringify(input.expectedFromVersions ?? []),
+				notes: input.notes ?? null,
 				sha256: input.sha256,
 				size: input.size,
 				provider: "alibaba",
@@ -449,6 +453,10 @@ export class ReleaseUploadService {
 				break;
 			}
 		}
+		const notes =
+			ready.find((session) => typeof session.notes === "string" && session.notes)?.notes ??
+			row.notes ??
+			undefined;
 		const archives: Record<string, ServerReleaseArchiveInfo> = {};
 		for (const platform of RELEASE_PLATFORMS) {
 			const full = ready.find(
@@ -497,11 +505,15 @@ export class ReleaseUploadService {
 		}
 		const current = await this.releases.findByVersionWithStorage(row.version);
 		if (current) {
-			return this.releases.replaceArchives(row.version, archives);
+			const missingNotes = !current.notes && notes ? notes : undefined;
+			return missingNotes
+				? this.releases.replaceArchives(row.version, archives, missingNotes)
+				: this.releases.replaceArchives(row.version, archives);
 		}
 		return this.releases.create({
 			version: row.version,
 			archives,
+			...(notes ? { notes } : {}),
 			createdByName: row.createdByName ?? undefined,
 			createdVia: row.createdVia ?? undefined,
 		});

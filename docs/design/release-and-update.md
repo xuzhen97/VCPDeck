@@ -53,8 +53,8 @@ Launcher 是稳定的外部生命周期管理器。它随发布 zip 提供并由
 
 | 信息 | 权威位置 | 说明 |
 | --- | --- | --- |
-| Release 元数据和阶段 | SQLite `Release` | Server 重启后恢复编排的依据 |
-| 单 Client 更新结果 | `Release.clientStates` JSON | `clientId → {state,reason?,at}` |
+| Release 元数据和阶段 | SQLite `Release` | Server 重启后恢复编排的依据；含可选发版说明 `Release.notes`（上传时传入或默认从 `CHANGELOG.md` 提取） |
+| 单 Client 更新结果 | `Release.clientStates` JSON | `clientId → {state,reason?,at}`；API 读出时由服务端关联 `Client` 表（含离线机器）动态注入 `clientName` |
 | Release archive | Local 后端：`VCPDECK_RELEASES_DIR`，默认 `./data/releases`；外部存储后端：Provider 对象（key 仅由 Server 内部从 `Release.archives[platform].storage` 读取） | 必须位于应用版本目录之外；外部后端上传/下载数据面直连（ADR-0019）；Release API 投影不返回 Provider key |
 | 当前应用版本 | Launcher `apps/current` 或 `apps/state.json` | Linux 使用 symlink；Windows 使用 state 文件 |
 | 已准备目标版本 | Launcher 进程内 `pendingVersion` | Launcher 重启后不保留 |
