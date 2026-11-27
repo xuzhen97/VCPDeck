@@ -32,7 +32,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.25.0";
+    exports2.VERSION = "0.26.0";
   }
 });
 
@@ -279,7 +279,9 @@ var require_release_target = __commonJS({
     exports2.clientReleasePlatform = clientReleasePlatform;
     exports2.releaseFileApplies = releaseFileApplies;
     exports2.parseMuslReleaseTarget = parseMuslReleaseTarget;
+    exports2.selectClientReleaseTarget = selectClientReleaseTarget;
     exports2.selectClientReleaseArchive = selectClientReleaseArchive;
+    exports2.selectServerReleaseTarget = selectServerReleaseTarget;
     var update_js_1 = require_update();
     exports2.REQUIRED_RELEASE_PLATFORMS = [
       "win-x64",
@@ -405,10 +407,34 @@ var require_release_target = __commonJS({
         runtime: { version, url, sha256 }
       };
     }
-    function selectClientReleaseArchive(release, os, reported) {
+    function selectClientReleaseTarget(release, os, reported, launcherFeatures) {
       const platform = clientReleasePlatform(os, reported);
-      const archive = platform ? release.archives?.[platform] : void 0;
-      return (0, update_js_1.isReleaseArchiveAvailable)(archive) ? archive : void 0;
+      if (!platform)
+        return void 0;
+      if (launcherFeatures?.includes("universal-layout")) {
+        const universal = release.archives?.universal;
+        if ((0, update_js_1.isReleaseArchiveAvailable)(universal)) {
+          return { platform: "universal", archive: universal };
+        }
+      }
+      const archive = release.archives?.[platform];
+      return (0, update_js_1.isReleaseArchiveAvailable)(archive) ? { platform, archive } : void 0;
+    }
+    function selectClientReleaseArchive(release, os, reported, launcherFeatures) {
+      return selectClientReleaseTarget(release, os, reported, launcherFeatures)?.archive;
+    }
+    function selectServerReleaseTarget(release, os, launcherFeatures) {
+      if (launcherFeatures?.includes("universal-layout")) {
+        const universal = release.archives?.universal;
+        if ((0, update_js_1.isReleaseArchiveAvailable)(universal)) {
+          return { platform: "universal", archive: universal };
+        }
+      }
+      const platform = (0, update_js_1.platformFromOs)(os);
+      if (!platform)
+        return void 0;
+      const archive = release.archives?.[platform];
+      return (0, update_js_1.isReleaseArchiveAvailable)(archive) ? { platform, archive } : void 0;
     }
   }
 });
@@ -716,17 +742,19 @@ var require_update = __commonJS({
     function isReleaseArchiveAvailable(archive) {
       return Boolean(archive && (archive.availability === void 0 || archive.availability === "available"));
     }
+    function isArchiveComplete(archive) {
+      if (!isReleaseArchiveAvailable(archive))
+        return false;
+      const deltas = archive.deltas ?? [];
+      const present = new Set(deltas.map((delta) => delta.fromVersion));
+      const expected = archive.expectedFromVersions ?? [];
+      return expected.every((fromVersion) => present.has(fromVersion));
+    }
     function hasAllReleaseArchives(release) {
       const archives = release.archives ?? {};
-      return release_target_js_1.REQUIRED_RELEASE_PLATFORMS.every((platform) => {
-        const archive = archives[platform];
-        if (!isReleaseArchiveAvailable(archive))
-          return false;
-        const deltas = archive.deltas ?? [];
-        const present = new Set(deltas.map((delta) => delta.fromVersion));
-        const expected = archive.expectedFromVersions ?? [];
-        return expected.every((fromVersion) => present.has(fromVersion));
-      });
+      if (isArchiveComplete(archives.universal))
+        return true;
+      return release_target_js_1.REQUIRED_RELEASE_PLATFORMS.every((platform) => isArchiveComplete(archives[platform]));
     }
     function isCatchUpTarget(release) {
       if (release.status !== ReleaseStatus.UPDATING_CLIENTS && release.status !== ReleaseStatus.DONE) {

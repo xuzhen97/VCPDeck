@@ -40,7 +40,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.25.0";
+    exports2.VERSION = "0.26.0";
   }
 });
 
@@ -287,7 +287,9 @@ var require_release_target = __commonJS({
     exports2.clientReleasePlatform = clientReleasePlatform;
     exports2.releaseFileApplies = releaseFileApplies;
     exports2.parseMuslReleaseTarget = parseMuslReleaseTarget;
+    exports2.selectClientReleaseTarget = selectClientReleaseTarget;
     exports2.selectClientReleaseArchive = selectClientReleaseArchive;
+    exports2.selectServerReleaseTarget = selectServerReleaseTarget;
     var update_js_1 = require_update();
     exports2.REQUIRED_RELEASE_PLATFORMS = [
       "win-x64",
@@ -413,10 +415,34 @@ var require_release_target = __commonJS({
         runtime: { version, url: url2, sha256 }
       };
     }
-    function selectClientReleaseArchive(release, os, reported) {
+    function selectClientReleaseTarget(release, os, reported, launcherFeatures) {
       const platform = clientReleasePlatform(os, reported);
-      const archive = platform ? release.archives?.[platform] : void 0;
-      return (0, update_js_1.isReleaseArchiveAvailable)(archive) ? archive : void 0;
+      if (!platform)
+        return void 0;
+      if (launcherFeatures?.includes("universal-layout")) {
+        const universal = release.archives?.universal;
+        if ((0, update_js_1.isReleaseArchiveAvailable)(universal)) {
+          return { platform: "universal", archive: universal };
+        }
+      }
+      const archive = release.archives?.[platform];
+      return (0, update_js_1.isReleaseArchiveAvailable)(archive) ? { platform, archive } : void 0;
+    }
+    function selectClientReleaseArchive(release, os, reported, launcherFeatures) {
+      return selectClientReleaseTarget(release, os, reported, launcherFeatures)?.archive;
+    }
+    function selectServerReleaseTarget(release, os, launcherFeatures) {
+      if (launcherFeatures?.includes("universal-layout")) {
+        const universal = release.archives?.universal;
+        if ((0, update_js_1.isReleaseArchiveAvailable)(universal)) {
+          return { platform: "universal", archive: universal };
+        }
+      }
+      const platform = (0, update_js_1.platformFromOs)(os);
+      if (!platform)
+        return void 0;
+      const archive = release.archives?.[platform];
+      return (0, update_js_1.isReleaseArchiveAvailable)(archive) ? { platform, archive } : void 0;
     }
   }
 });
@@ -724,17 +750,19 @@ var require_update = __commonJS({
     function isReleaseArchiveAvailable(archive) {
       return Boolean(archive && (archive.availability === void 0 || archive.availability === "available"));
     }
+    function isArchiveComplete(archive) {
+      if (!isReleaseArchiveAvailable(archive))
+        return false;
+      const deltas = archive.deltas ?? [];
+      const present = new Set(deltas.map((delta) => delta.fromVersion));
+      const expected = archive.expectedFromVersions ?? [];
+      return expected.every((fromVersion) => present.has(fromVersion));
+    }
     function hasAllReleaseArchives(release) {
       const archives = release.archives ?? {};
-      return release_target_js_1.REQUIRED_RELEASE_PLATFORMS.every((platform) => {
-        const archive = archives[platform];
-        if (!isReleaseArchiveAvailable(archive))
-          return false;
-        const deltas = archive.deltas ?? [];
-        const present = new Set(deltas.map((delta) => delta.fromVersion));
-        const expected = archive.expectedFromVersions ?? [];
-        return expected.every((fromVersion) => present.has(fromVersion));
-      });
+      if (isArchiveComplete(archives.universal))
+        return true;
+      return release_target_js_1.REQUIRED_RELEASE_PLATFORMS.every((platform) => isArchiveComplete(archives[platform]));
     }
     function isCatchUpTarget(release) {
       if (release.status !== ReleaseStatus2.UPDATING_CLIENTS && release.status !== ReleaseStatus2.DONE) {
@@ -17814,7 +17842,7 @@ init_authenticated_client();
 init_client_resolver();
 init_arguments();
 init_environment();
-var VERSION_RE = /^vcpdeck-(\d+\.\d+\.\d+)-(linux-x64-musl|win-x64|linux-x64)(?:-delta-(\d+\.\d+\.\d+))?\.zip$/;
+var VERSION_RE = /^vcpdeck-(\d+\.\d+\.\d+)-(linux-x64-musl|win-x64|linux-x64|universal)(?:-delta-(\d+\.\d+\.\d+))?\.zip$/;
 var VERSION_INPUT_RE = /^\d+\.\d+\.\d+$/;
 var DEFAULT_WAIT_TIMEOUT_SECONDS3 = 1800;
 var DEFAULT_POLL_INTERVAL_MS = 5e3;
@@ -17988,7 +18016,7 @@ async function uploadRelease(zipPaths, environment, log, context) {
       expectedFromVersions: isFirstFull ? expectedFromVersions : void 0
     });
   }
-  log("[vcpdeck] \u4E0A\u4F20\u5B8C\u6210\uFF08\u53CC\u5E73\u53F0\u6784\u4EF6\u9F50\u5907\u540E\u670D\u52A1\u7AEF\u81EA\u52A8\u5F00\u59CB\u66F4\u65B0\uFF09");
+  log("[vcpdeck] \u4E0A\u4F20\u5B8C\u6210\uFF08\u6784\u4EF6\u9F50\u5907\u540E\u670D\u52A1\u7AEF\u81EA\u52A8\u5F00\u59CB\u66F4\u65B0\uFF09");
   return client;
 }
 async function waitForRelease(client, version, timeoutSeconds, log, context) {
@@ -18147,6 +18175,20 @@ function validateArchives(zipPaths) {
   if (new Set(identities).size !== identities.length) {
     throw new Error("\u6784\u4EF6\u6587\u4EF6\u540D\u4E0D\u5F97\u91CD\u590D");
   }
+  const universal = archives.filter((archive) => archive.platform === "universal");
+  if (universal.length > 0) {
+    if (universal.length !== archives.length) {
+      throw new Error("universal \u6784\u4EF6\u4E0D\u80FD\u4E0E\u5206\u5E73\u53F0\u6784\u4EF6\u6DF7\u4F20");
+    }
+    if (universal.filter((archive) => archive.artifactKind === "full").length !== 1) {
+      throw new Error("universal \u5FC5\u987B\u4E14\u53EA\u80FD\u6709\u4E00\u4E2A full \u6784\u4EF6");
+    }
+    const deltas = universal.filter((archive) => archive.artifactKind === "delta");
+    if (deltas.length > 3) {
+      throw new Error("\u6BCF\u4E2A\u5E73\u53F0\u7684 delta \u6784\u4EF6\u4E0D\u5F97\u8D85\u8FC7 3 \u4E2A");
+    }
+    return;
+  }
   const musl = archives.filter((archive) => archive.platform === "linux-x64-musl");
   if (musl.length > 1) {
     throw new Error("linux-x64-musl \u6700\u591A\u53EA\u80FD\u63D0\u4F9B\u4E00\u4E2A\u6784\u4EF6");
@@ -18180,7 +18222,7 @@ function platformOfFile(path) {
   const name = path.split(/[\\/]/).pop() ?? "";
   const match = VERSION_RE.exec(name);
   if (!match) {
-    throw new Error(`\u6587\u4EF6\u540D\u5E94\u5F62\u5982 vcpdeck-<x.y.z>-win-x64.zip / vcpdeck-<x.y.z>-linux-x64.zip\uFF08\u53EF\u9644 -delta-<fromVersion>\uFF09: ${name}`);
+    throw new Error(`\u6587\u4EF6\u540D\u5E94\u5F62\u5982 vcpdeck-<x.y.z>-universal.zip / vcpdeck-<x.y.z>-win-x64.zip / vcpdeck-<x.y.z>-linux-x64.zip\uFF08\u53EF\u9644 -delta-<fromVersion>\uFF09: ${name}`);
   }
   const artifactKind = match[3] ? "delta" : "full";
   return {
