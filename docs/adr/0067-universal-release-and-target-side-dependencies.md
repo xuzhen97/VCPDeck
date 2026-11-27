@@ -25,7 +25,7 @@
    - `scripts/build/pack-release.ts` 移除生产从未使用但随包分发的 `frps` 与冗余 `.gz` 副本来减小全量体积（Client 仍保留 `frpc` 与单份解压 ELF 注入），并在 `VARIANT_EXCLUDES` 中排除 `linux-x64` 不需要的 `linux-x64-musl` 二进制及所有 `.d.ts`/`.d.ts.map`/`.js.map`；
    - 将 `EXTERNAL_DEPS`（`@prisma/client`、`prisma`、`@libsql/client`、`@lydell/node-pty` 等）版本解析与工作区 `.pnpm` store 精确版本对齐。
 2. **传输与滚动并发加速**：
-   - CLI `uploadDirectArchive` 启用 4 路有界分片并发直传，并在上传完成前校验源文件 `size`/`mtimeMs` 防中途修改；`uploadRelease` 先串行上传 `musl`，再 3 路并发上传 `deltas`，最后串行上传 `fulls`；
+   - CLI `uploadDirectArchive` 单文件分片因阿里云盘 OSS `PartNotSequential` 约束默认按序串行直传，并在上传完成前校验源文件 `size`/`mtimeMs` 防中途修改（保留 `partConcurrency` 测试/扩展参数）；`uploadRelease` 先串行上传 `musl`，再跨文件 3 路并发上传 `deltas`，最后串行上传 `fulls`；
    - Server `ReleaseOrchestrator` 在 `runClientLoop` 中启用默认并发度 `5`（可通过 `VCPDECK_RELEASE_CLIENT_CONCURRENCY` 在 `1..10` 调整）更新在线 Client；同时修复 `ReleaseService.markClientState` 的每版本 Promise 串行队列，消除并发读改写竞态；
    - `reconcileArchives` 与 Launcher `Updater` 改为按 `size` 升序（同大小按 `fromVersion` 降序）选择最小 delta 包。
 3. **契约扩展与 Launcher 休眠能力**：
@@ -45,7 +45,7 @@
 
 ### 正面
 
-- 阶段 1 即在不改变发版拓扑与不触发旧 Launcher 不兼容的前提下显著缩小全量 zip 体积、优先命中最小 delta，并将分片直传、多增量包上传与集群滚动更新并行化；
+- 阶段 1 即在不改变发版拓扑与不触发旧 Launcher 不兼容的前提下显著缩小全量 zip 体积、优先命中最小 delta，并将多增量包上传与集群滚动更新并行化；
 - Server `markClientState` 的原子串行化彻底消除了并发更新丢状态隐患；
 - 阶段 2 切换 `universal` 单包后，单次发版只构建/上传/存储 1 份完整包（及更小 delta），跨版本相同依赖实现零网络秒级复用。
 

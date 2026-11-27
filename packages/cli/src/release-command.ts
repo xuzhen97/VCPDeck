@@ -28,7 +28,9 @@ const DEFAULT_WAIT_TIMEOUT_SECONDS = 1_800;
 const DEFAULT_POLL_INTERVAL_MS = 5_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 
-const DEFAULT_PART_UPLOAD_CONCURRENCY = 4;
+// 阿里云盘 OSS 对同一文件启用顺序分片约束（PartNotSequential），单文件默认按序串行直传；
+// 跨文件增量包仍通过 PRE_FULL_UPLOAD_CONCURRENCY 保持 3 路并发。
+const DEFAULT_PART_UPLOAD_CONCURRENCY = 1;
 const PRE_FULL_UPLOAD_CONCURRENCY = 3;
 
 export interface ReleaseCommandContext {
@@ -41,7 +43,7 @@ export interface ReleaseCommandContext {
 	directFetch?: typeof globalThis.fetch;
 	/** 分片重试退避；测试可缩短。 */
 	directRetryDelayMs?: number;
-	/** 直传分片并发数；默认 4，测试可覆盖。 */
+	/** 直传分片并发数；默认 1（阿里云盘 OSS PartNotSequential 要求单文件按序上传），测试可覆盖。 */
 	partConcurrency?: number;
 }
 

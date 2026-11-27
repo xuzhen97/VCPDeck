@@ -17819,7 +17819,7 @@ var VERSION_INPUT_RE = /^\d+\.\d+\.\d+$/;
 var DEFAULT_WAIT_TIMEOUT_SECONDS3 = 1800;
 var DEFAULT_POLL_INTERVAL_MS = 5e3;
 var DEFAULT_REQUEST_TIMEOUT_MS = 15e3;
-var DEFAULT_PART_UPLOAD_CONCURRENCY = 4;
+var DEFAULT_PART_UPLOAD_CONCURRENCY = 1;
 var PRE_FULL_UPLOAD_CONCURRENCY = 3;
 async function runReleaseCommand(subcommand, argv, context = {}) {
   if (subcommand === "upload") {

@@ -13,7 +13,7 @@
 ### Changed
 
 - **打包瘦身与版本对齐**：`scripts/build/bundle-apps.ts` 对 Server/Client/Launcher 启用 `minify: true, keepNames: true`；`scripts/build/pack-release.ts` 移除生产从未使用但随包分发的 `frps` 与 `linux-x64` zip 内冗余 `.gz` 副本（Client 仍保留 `frpc`），在 `VARIANT_EXCLUDES` 中排除跨平台 `linux-x64-musl` 绑定与 `.d.ts`/`.d.ts.map`/`.js.map`，并将外部依赖精确锁定到工作区 `.pnpm` store 实际版本。
-- **增量优先级与多路并发上传/推包**：`reconcileArchives` 与 Launcher `Updater` 改为按 `size` 升序（其次 `fromVersion` 降序）挑选最小增量包；CLI `uploadDirectArchive` 启用 4 路分片并发直传并在完成后核验源文件大小与 mtime；`uploadRelease` 按 `musl` → 3 路并发 `deltas` → 串行 `fulls` 执行；Server `ReleaseOrchestrator` 默认以 `5` 并发更新在线 Client（支持 `VCPDECK_RELEASE_CLIENT_CONCURRENCY` 1–10 配置）。
+- **增量优先级与并发上传/推包**：`reconcileArchives` 与 Launcher `Updater` 改为按 `size` 升序（其次 `fromVersion` 降序）挑选最小增量包；CLI `uploadDirectArchive` 单文件分片因阿里云盘 OSS `PartNotSequential` 约束默认按序串行直传并在完成后核验源文件大小与 mtime；`uploadRelease` 按 `musl` → 跨文件 3 路并发 `deltas` → 串行 `fulls` 执行；Server `ReleaseOrchestrator` 默认以 `5` 并发更新在线 Client（支持 `VCPDECK_RELEASE_CLIENT_CONCURRENCY` 1–10 配置）。
 
 ### Fixed
 

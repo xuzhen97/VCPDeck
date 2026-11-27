@@ -171,11 +171,20 @@ describe("release command", () => {
 				artifactKind: "full",
 				expectedFromVersions: ["1.2.2"],
 			});
-			expect(f.sessions[0]).toMatchObject({
-				platform: "win-x64",
-				artifactKind: "delta",
-				fromVersion: "1.2.2",
-			});
+			expect(f.sessions.slice(0, 2)).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({
+						platform: "win-x64",
+						artifactKind: "delta",
+						fromVersion: "1.2.2",
+					}),
+					expect.objectContaining({
+						platform: "linux-x64",
+						artifactKind: "delta",
+						fromVersion: "1.2.2",
+					}),
+				]),
+			);
 			// 上传顺序：增量先行，双平台 full 最后（服务端在双平台齐备后才启动更新）。
 			expect(f.sessions.slice(2)).toEqual([
 				expect.objectContaining({
@@ -763,6 +772,60 @@ describe("release command", () => {
 		});
 
 		expect(logs.join("\n")).toContain("发版 1.2.3 验收完成");
+	});
+
+	it("未显式指定 partConcurrency 时，单文件多分片按 partNumber 严格顺序串行直传", async () => {
+		let inFlight = 0;
+		let maxInFlight = 0;
+		const seenParts: number[] = [];
+		const { port } = await listen((request, response) => {
+			request.resume();
+			request.on("end", () => {
+				const url = request.url ?? "";
+				response.setHeader("content-type", "application/json");
+				if (url === "/api/releases/uploads") {
+					response.end(
+						JSON.stringify({
+							mode: "direct",
+							sessionId: "session-seq",
+							partSize: 4,
+							parts: [1, 2, 3].map((partNumber) => ({
+								partNumber,
+								url: `https://provider.example/seq/part-${partNumber}`,
+							})),
+							expiresAt: "2026-08-22T00:00:00.000Z",
+						}),
+					);
+					return;
+				}
+				response.end(JSON.stringify({ release: release("uploaded") }));
+			});
+		});
+		const state = await fixture(port);
+		const win = join(state.root, "vcpdeck-1.2.3-win-x64.zip");
+		const linux = join(state.root, "vcpdeck-1.2.3-linux-x64.zip");
+		await writeFile(win, "123456789012");
+		await writeFile(linux, "123456789012");
+		const directFetch = async (input: RequestInfo | URL) => {
+			const match = /part-(\d+)$/.exec(String(input));
+			const partNumber = match ? Number(match[1]) : 0;
+			inFlight++;
+			maxInFlight = Math.max(maxInFlight, inFlight);
+			seenParts.push(partNumber);
+			await new Promise((r) => setTimeout(r, partNumber === 1 ? 15 : 2));
+			inFlight--;
+			return new Response(null, { status: 200 });
+		};
+
+		await runReleaseCommand("upload", [win, linux], {
+			paths: state.paths,
+			processEnv: state.processEnv,
+			directFetch: directFetch as typeof fetch,
+			log: () => undefined,
+		});
+
+		expect(maxInFlight).toBe(1);
+		expect(seenParts).toEqual([1, 2, 3, 1, 2, 3]);
 	});
 
 	it("Alibaba 分片有界并发上传，且所有 delta 先于首个 full 完成", async () => {
