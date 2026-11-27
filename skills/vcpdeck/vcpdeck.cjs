@@ -17870,7 +17870,7 @@ function releaseUsage() {
     "  vcpdeck release status <version> [--env=<name>]",
     "  vcpdeck release wait <version> [--env=<name>] [--timeout=<seconds>]",
     "  vcpdeck release retry <client> [--version=<version>] [--env=<name>] [--json]",
-    "  vcpdeck release upload <win-x64.zip> <linux-x64.zip> [--env=<name>] [--wait] [--timeout=<seconds>]",
+    "  vcpdeck release upload <universal.zip | win-x64.zip linux-x64.zip> [--env=<name>] [--wait] [--timeout=<seconds>]",
     "  \u517C\u5BB9\u76F4\u8FDE: \u6DFB\u52A0 --server=<url> [--username=<name> --password=<value>]"
   ].join("\n");
 }
@@ -17923,7 +17923,7 @@ async function runUploadCommand(argv, context) {
     value: ["env", "environment", "server", "username", "password", "timeout"],
     boolean: ["wait"]
   });
-  if (positionals.length < 2)
+  if (positionals.length < 1)
     throw new Error(releaseUsage());
   validateArchives(positionals);
   if (!options.wait && options.timeout !== void 0) {

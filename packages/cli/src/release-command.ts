@@ -81,7 +81,7 @@ function releaseUsage(): string {
 		"  vcpdeck release status <version> [--env=<name>]",
 		"  vcpdeck release wait <version> [--env=<name>] [--timeout=<seconds>]",
 		"  vcpdeck release retry <client> [--version=<version>] [--env=<name>] [--json]",
-		"  vcpdeck release upload <win-x64.zip> <linux-x64.zip> [--env=<name>] [--wait] [--timeout=<seconds>]",
+		"  vcpdeck release upload <universal.zip | win-x64.zip linux-x64.zip> [--env=<name>] [--wait] [--timeout=<seconds>]",
 		"  兼容直连: 添加 --server=<url> [--username=<name> --password=<value>]",
 	].join("\n");
 }
@@ -153,7 +153,7 @@ async function runUploadCommand(
 		value: ["env", "environment", "server", "username", "password", "timeout"],
 		boolean: ["wait"],
 	});
-	if (positionals.length < 2) throw new Error(releaseUsage());
+	if (positionals.length < 1) throw new Error(releaseUsage());
 	validateArchives(positionals);
 	if (!options.wait && options.timeout !== undefined) {
 		throw new Error("--timeout 仅与 --wait 一起使用");

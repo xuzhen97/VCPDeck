@@ -261,6 +261,10 @@ describe("release command", () => {
 				expectedFromVersions: ["1.2.1", "1.2.2"],
 			});
 
+			const singleUniversal = await uploadSessionsFixture([full("universal")]);
+			await expect(runUploadFixture(singleUniversal)).resolves.toBeUndefined();
+			expect(singleUniversal.sessions).toHaveLength(1);
+
 			const mixed = await uploadSessionsFixture([
 				full("universal"),
 				full("win-x64"),
