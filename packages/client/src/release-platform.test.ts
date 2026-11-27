@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { detectLibc, detectReleasePlatform } from "./release-platform.js";
+import { describe, expect, it, vi } from "vitest";
+import { detectLibc, detectReleasePlatform, readLibcFacts } from "./release-platform.js";
 
 describe("detectReleasePlatform（ADR-0065）", () => {
 	it("Linux x64 musl → linux-x64-musl", () => {
@@ -51,5 +51,17 @@ describe("detectLibc（只看可信系统事实）", () => {
 
 	it("无任何证据 → unknown（不把缺字段等价 musl）", () => {
 		expect(detectLibc({})).toBe("unknown");
+	});
+});
+
+describe("readLibcFacts（非 Linux 跳过 process.report）", () => {
+	it("win32 下不调用 process.report.getReport 也不扫 Linux 加载器", () => {
+		const getReportSpy = vi.spyOn(process.report, "getReport");
+		try {
+			expect(readLibcFacts("win32")).toEqual({});
+			expect(getReportSpy).not.toHaveBeenCalled();
+		} finally {
+			getReportSpy.mockRestore();
+		}
 	});
 });

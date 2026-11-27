@@ -2,6 +2,12 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
+## [0.26.2] - 2026-11-27
+
+### Fixed
+
+- **Client 跳过非 Linux 的 `process.report.getReport()` 并缓存 Linux libc 判定**：修复 Windows 客户端每次重连在已有外网 Socket 句柄上同步调用 `process.report.getReport()`、触发 libuv 反向 DNS 查询同步冻死事件循环约 9.5–19 秒、进而踩中 Server 10 秒 `upgradeTimeout` 与 `engine.io-client` `upgrading=true` 死锁（表现为 45 秒 `ping timeout` + 26 秒重连死循环）的问题。
+
 ## [0.26.1] - 2026-11-27
 
 ### Fixed

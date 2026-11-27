@@ -345,6 +345,9 @@ export function attachConnectionRecovery(
 }
 
 export function connect(): Socket {
+	// libc 仅 Linux 需要且进程运行期不会改变；必须在建立 Socket 前判定并缓存，
+	// 避免重连时在已存在外网 TCP 句柄上调用 process.report.getReport() 同步阻塞事件循环。
+	const clientLibc = process.platform === "linux" ? detectLibc() : ("unknown" as const);
 	const socket: Socket = io(SERVER_URL, {
 		auth: { psk: PSK },
 		reconnection: true,
@@ -487,7 +490,7 @@ export function connect(): Socket {
 				let releasePlatform = detectReleasePlatform({
 					platform: process.platform,
 					arch: process.arch,
-					libc: detectLibc(),
+					libc: clientLibc,
 				});
 				// procd 安装声明只配 musl 构件；真实环境对不上时拒绝上报，避免平台跟模式错配。
 				if (

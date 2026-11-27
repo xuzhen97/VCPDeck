@@ -28,8 +28,13 @@ function anyExists(paths: readonly string[]): boolean {
 	});
 }
 
-/** 采集本机 libc 事实：先取 process.report，再检查动态加载器文件。 */
-export function readLibcFacts(): LibcFacts {
+/**
+ * 采集本机 libc 事实：仅 Linux 生效；先取 process.report，再检查动态加载器文件。
+ * 非 Linux 直接返回空对象，避免每次连接调用 process.report.getReport() 在 libuv
+ * 存在外网句柄时同步执行反向 DNS 查询阻塞事件循环。
+ */
+export function readLibcFacts(platform: string = process.platform): LibcFacts {
+	if (platform !== "linux") return {};
 	let glibcVersionRuntime: unknown;
 	if (typeof process.report?.getReport === "function") {
 		try {
