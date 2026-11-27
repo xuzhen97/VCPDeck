@@ -39,6 +39,7 @@ import {
 	ReleaseStatus,
 	hasAllReleaseArchives,
 	isReleaseArchiveAvailable,
+	isReleasePlatform,
 	type ActorContext,
 	type ReleaseDeltaCandidate,
 	type ReleasePlatform,
@@ -66,7 +67,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 function isPlatform(v: string | undefined): v is ReleasePlatform {
-	return v === "win-x64" || v === "linux-x64" || v === "linux-x64-musl";
+	return isReleasePlatform(v);
 }
 
 /** 纯数字三段版本解析（x.y.z），不依赖 semver；非法或缺省返回 null。 */
@@ -199,7 +200,7 @@ export class ReleaseController {
 	) {
 		if (!isPlatform(platform)) {
 			throw new BadRequestException(
-				"platform 应为 win-x64、linux-x64 或 linux-x64-musl",
+				"platform 应为 win-x64、linux-x64、linux-x64-musl 或 universal",
 			);
 		}
 		// 空串按缺省处理；其余必须是 x.y.z，避免把查询参数拼进本地文件路径。
@@ -317,7 +318,7 @@ export class ReleaseController {
 		}
 		if (!isPlatform(platform)) {
 			throw new BadRequestException(
-				"platform 应为 win-x64、linux-x64 或 linux-x64-musl",
+				"platform 应为 win-x64、linux-x64、linux-x64-musl 或 universal",
 			);
 		}
 		const info = await this.service.findByVersionWithStorage(version);
@@ -397,7 +398,7 @@ export class ReleaseController {
 		}
 		if (!isPlatform(platform)) {
 			throw new BadRequestException(
-				"platform 应为 win-x64、linux-x64 或 linux-x64-musl",
+				"platform 应为 win-x64、linux-x64、linux-x64-musl 或 universal",
 			);
 		}
 		if (!sha256 || !SHA256_RE.test(sha256)) {

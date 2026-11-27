@@ -15,7 +15,8 @@ import {
 	clientReleasePlatform,
 	platformFromOs,
 	isReleaseArchiveAvailable,
-	selectClientReleaseArchive,
+	selectClientReleaseTarget,
+	selectServerReleaseTarget,
 	type LauncherFeature,
 	type ReleaseClientEntry,
 	type ReleaseInfo,
@@ -97,6 +98,8 @@ export interface LauncherClient {
 	waitForPrepared(options?: { timeoutMs?: number }): Promise<void>;
 	/** 第三阶段：launcher 停掉本进程并切换版本（正常情况不会返回） */
 	applyUpdate(): Promise<void>;
+	/** 查询本机 Launcher 特性（可选，旧测试桩缺省按无特性处理） */
+	capabilities?(): Promise<{ features: string[] }>;
 }
 
 /** 优雅停机协调（B4 实现）：停派发并等待 job 收敛 */
@@ -187,17 +190,31 @@ export class ReleaseOrchestrator {
 				`已有进行中的 release ${active.version}`,
 			);
 		}
-		const serverPlatform = platformFromOs(process.platform);
-		const serverArchive = serverPlatform
-			? release.archives[serverPlatform]
-			: undefined;
-		if (!serverPlatform || !isReleaseArchiveAvailable(serverArchive)) {
+		let serverFeatures: string[] = [];
+		if (this.launcher.capabilities) {
+			try {
+				serverFeatures = (await this.launcher.capabilities()).features;
+			} catch {
+				serverFeatures = [];
+			}
+		}
+		const serverTarget = selectServerReleaseTarget(
+			release,
+			process.platform,
+			serverFeatures,
+		);
+		if (!serverTarget) {
+			const hasUniversal = isReleaseArchiveAvailable(release.archives.universal);
 			await this.releases.markFailed(
 				version,
-				`缺少 ${serverPlatform ?? "未知平台"} 构件，无法更新服务端`,
+				hasUniversal && !serverFeatures.includes("universal-layout")
+					? "本机 Launcher 需升级（缺少 universal-layout 能力），无法消费 universal 更新包"
+					: `缺少 ${platformFromOs(process.platform) ?? "未知平台"} 构件，无法更新服务端`,
 			);
 			return;
 		}
+		const serverPlatform = serverTarget.platform;
+		const serverArchive = serverTarget.archive;
 		await this.releases.transitionStatus(version, ReleaseStatus.UPDATING_SERVER);
 		// 记录失败发生在哪一步：只留 `fetch failed` 时无从判断断在准备、等待
 		// 还是切换（2026-11-13 生产：Release 只显示 `服务端更新失败: fetch failed`）。
@@ -532,28 +549,35 @@ export class ReleaseOrchestrator {
 			clientVersion: string;
 			os: string;
 			releasePlatform?: ReleasePlatform;
+			launcherFeatures?: LauncherFeature[];
 		},
 	): Promise<void> {
 		if (!release) return;
-		// 旧 Client 未上报平台时按 os 推导；显式 musl 绝不回落到 glibc 包。
-		const platform = clientReleasePlatform(client.os, client.releasePlatform);
-		const clientArchive = selectClientReleaseArchive(
+		// 旧 Client 未上报平台时按 os 推导；具备 universal-layout 且有 universal 构件时优先下发 universal。
+		const target = selectClientReleaseTarget(
 			release,
 			client.os,
 			client.releasePlatform,
+			client.launcherFeatures,
 		);
-		if (!platform || !clientArchive) {
+		if (!target) {
+			const hasUniversal = isReleaseArchiveAvailable(release.archives.universal);
+			const missingUniversalCapability =
+				hasUniversal && !client.launcherFeatures?.includes("universal-layout");
 			await this.releases.markClientState(
 				version,
 				client.clientId,
 				ReleaseClientState.FAILED,
-				client.releasePlatform === "linux-x64-musl"
-					? "缺少 linux-x64-musl 构件，拒绝下发跨 libc 更新包"
-					: `平台不受支持或构件缺失: ${client.os || "unknown"}`,
+				missingUniversalCapability
+					? "Launcher 需升级（缺少 universal-layout 能力），无法消费 universal 更新包"
+					: client.releasePlatform === "linux-x64-musl"
+						? "缺少 linux-x64-musl 构件，拒绝下发跨 libc 更新包"
+						: `平台不受支持或构件缺失: ${client.os || "unknown"}`,
 				{ kind: "permanent" },
 			);
 			return;
 		}
+		const { platform, archive: clientArchive } = target;
 		await this.releases.markClientState(
 			version,
 			client.clientId,

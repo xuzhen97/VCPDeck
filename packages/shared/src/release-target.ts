@@ -7,6 +7,7 @@
 import type { ReleasePlatform } from "./update.js";
 import {
 	isReleaseArchiveAvailable,
+	platformFromOs,
 	type ReleaseArchiveAvailableInfo,
 	type ReleaseInfo,
 } from "./update.js";
@@ -232,19 +233,70 @@ export function parseMuslReleaseTarget(value: unknown): MuslReleaseTarget {
 	};
 }
 
+/** 选中的发布构件目标（含实际下载平台参数，可能是 universal 或具体运行时平台）。 */
+export interface ReleaseTargetSelection {
+	platform: ReleasePlatform;
+	archive: ReleaseArchiveAvailableInfo;
+}
+
+/**
+ * 按机器实际运行平台与 Launcher 能力挑选 Client 更新目标（含下载 platform 与构件）。
+ *
+ * - 当目标具备 `universal-layout` 能力且 Release 存在可用 `universal` 构件时，优先下发 `universal`；
+ * - 否则回退到按 OS/reported 推导的运行时平台构件；
+ * - 显式报告 musl 却无 `universal`（且未启用）或无 `linux-x64-musl` 时返回 undefined（fail closed）。
+ */
+export function selectClientReleaseTarget(
+	release: ReleaseInfo,
+	os: string,
+	reported?: ReleasePlatform,
+	launcherFeatures?: readonly string[],
+): ReleaseTargetSelection | undefined {
+	const platform = clientReleasePlatform(os, reported);
+	if (!platform) return undefined;
+	if (launcherFeatures?.includes("universal-layout")) {
+		const universal = release.archives?.universal;
+		if (isReleaseArchiveAvailable(universal)) {
+			return { platform: "universal", archive: universal };
+		}
+	}
+	const archive = release.archives?.[platform];
+	return isReleaseArchiveAvailable(archive) ? { platform, archive } : undefined;
+}
+
 /**
  * 按机器实际运行平台挑选 Client 可用构件。
  *
- * Server 自身仍走 platformFromOs；只有 Client 需要区分 glibc/musl。
- * 显式报告 musl 却缺 musl 构件时返回 undefined（fail closed），
+ * Server 自身可走 `selectServerReleaseTarget`；只有 Client 需要区分 glibc/musl。
+ * 显式报告 musl 却缺可用构件时返回 undefined（fail closed），
  * 绝不回落到 glibc 包——跨 libc 的包在设备上必然起不来。
  */
 export function selectClientReleaseArchive(
 	release: ReleaseInfo,
 	os: string,
 	reported?: ReleasePlatform,
+	launcherFeatures?: readonly string[],
 ): ReleaseArchiveAvailableInfo | undefined {
-	const platform = clientReleasePlatform(os, reported);
-	const archive = platform ? release.archives?.[platform] : undefined;
-	return isReleaseArchiveAvailable(archive) ? archive : undefined;
+	return selectClientReleaseTarget(release, os, reported, launcherFeatures)?.archive;
+}
+
+/**
+ * 按服务端 OS 与 Launcher 能力挑选 Server 自更新目标。
+ * 具备 `universal-layout` 且存在可用 `universal` 构件时优先下发 `universal`，否则回退到本机平台构件。
+ */
+export function selectServerReleaseTarget(
+	release: ReleaseInfo,
+	os: NodeJS.Platform | string,
+	launcherFeatures?: readonly string[],
+): ReleaseTargetSelection | undefined {
+	if (launcherFeatures?.includes("universal-layout")) {
+		const universal = release.archives?.universal;
+		if (isReleaseArchiveAvailable(universal)) {
+			return { platform: "universal", archive: universal };
+		}
+	}
+	const platform = platformFromOs(os);
+	if (!platform) return undefined;
+	const archive = release.archives?.[platform];
+	return isReleaseArchiveAvailable(archive) ? { platform, archive } : undefined;
 }

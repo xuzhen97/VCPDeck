@@ -38,7 +38,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { ZipArchive } from "archiver";
-import type { ReleaseFileEntry } from "@vcpdeck/shared";
+import type { ReleaseArtifactDeps, ReleaseFileEntry } from "@vcpdeck/shared";
 import {
 	bundleClient,
 	bundleLauncher,
@@ -57,10 +57,14 @@ import {
 const ROOT = resolve(__dirname, "../..");
 const PLATFORMS = "win-x64,linux-x64";
 
+export type ReleaseLayout = "universal" | "platform";
+
 interface Args {
 	version: string;
 	output: string;
 	nodeConstraint: string;
+	/** 打包布局：universal（默认）产出单一通用包；platform 保留旧双平台布局作应急回退。 */
+	layout: ReleaseLayout;
 	/** 显式开启可选的 linux-x64-musl Client 构件（ADR-0065）。 */
 	includeMuslClient: boolean;
 	/** 显式禁用 musl Client 构件，即使本机存在 musl PTY 缓存。 */
@@ -85,6 +89,11 @@ function parseArgs(argv: string[]): Args {
 	if (!/^>=\d+$/.test(nodeConstraint)) {
 		throw new Error(`--node-constraint 格式应为 >=数字: ${nodeConstraint}`);
 	}
+	const layoutArg = argv.find((a) => a.startsWith("--layout="))?.split("=")[1];
+	const layout: ReleaseLayout = (layoutArg ?? "universal") as ReleaseLayout;
+	if (layout !== "universal" && layout !== "platform") {
+		throw new Error(`--layout 必须为 universal 或 platform: ${layoutArg}`);
+	}
 	const muslPtyDirArg = argv.find((a) => a.startsWith("--musl-pty-dir="));
 	const muslPtyDir = muslPtyDirArg
 		? muslPtyDirArg.slice("--musl-pty-dir=".length)
@@ -96,6 +105,7 @@ function parseArgs(argv: string[]): Args {
 		version,
 		output,
 		nodeConstraint,
+		layout,
 		includeMuslClient: argv.includes("--include-musl-client"),
 		noMuslClient: argv.includes("--no-musl-client"),
 		muslPtyDir,
@@ -407,6 +417,304 @@ async function stagePackage(
 
 }
 
+/** 递归规范化 JSON（键排序），用于比较跨版本 artifacts 元数据是否一致。 */
+export function canonicalJson(value: unknown): string {
+	if (Array.isArray(value)) {
+		return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
+	}
+	if (value && typeof value === "object") {
+		const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
+			a < b ? -1 : a > b ? 1 : 0,
+		);
+		return `{${entries
+			.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`)
+			.join(",")}}`;
+	}
+	return JSON.stringify(value);
+}
+
+/** 计算 package.json + package-lock.json 规范化哈希（与 launcher deps-cache.ts 保持一致）。 */
+export function computePackageLockDepsHash(
+	packageJsonBytes: Buffer,
+	lockfileBytes: Buffer,
+): string {
+	return createHash("sha256")
+		.update(packageJsonBytes)
+		.update(Buffer.from([0]))
+		.update(lockfileBytes)
+		.digest("hex");
+}
+
+/** 校验 package-lock.json 必须为给定包记录非空 integrity（防止锁文件缺失平台原生绑定）。 */
+export function assertLockIntegrities(
+	lockfileText: string,
+	requiredPackages: readonly string[],
+): void {
+	const parsed = JSON.parse(lockfileText) as {
+		packages?: Record<string, { integrity?: unknown }>;
+	};
+	const packages = parsed.packages ?? {};
+	for (const pkg of requiredPackages) {
+		const entry = packages[`node_modules/${pkg}`];
+		if (!entry || typeof entry.integrity !== "string" || entry.integrity.trim() === "") {
+			throw new Error(`package-lock.json 缺少 ${pkg} 的 integrity 校验记录`);
+		}
+	}
+}
+
+function runNpmLockOnly(cwd: string): void {
+	const argv = ["install", "--package-lock-only", "--omit=dev", "--ignore-scripts"];
+	if (process.platform === "win32") {
+		execFileSync("cmd.exe", ["/c", "npm", ...argv], { cwd, stdio: "inherit" });
+	} else {
+		execFileSync("npm", argv, { cwd, stdio: "inherit" });
+	}
+}
+
+function runPnpmProdInstall(cwd: string): void {
+	const argv = ["install", "--prod", "--ignore-scripts", "--prefer-offline"];
+	if (process.platform === "win32") {
+		execFileSync("cmd.exe", ["/c", "pnpm", ...argv], { cwd, stdio: "inherit" });
+	} else {
+		execFileSync("pnpm", argv, { cwd, stdio: "inherit" });
+	}
+}
+
+function copyFilteredDir(src: string, dest: string, excludes: readonly string[]): void {
+	mkdirSync(dest, { recursive: true });
+	for (const entry of readdirSync(src, { withFileTypes: true })) {
+		const srcPath = join(src, entry.name);
+		const destPath = join(dest, entry.name);
+		if (excludes.some((rule) => entry.name.endsWith(rule))) continue;
+		if (entry.isDirectory()) {
+			copyFilteredDir(srcPath, destPath, excludes);
+		} else if (entry.isFile()) {
+			cpSync(srcPath, destPath);
+		}
+	}
+}
+
+/** 组装 universal 布局的 server 目录（不含 node_modules，仅含签名的 package.json + package-lock.json）。 */
+async function stageUniversalServer(stagingDir: string): Promise<ReleaseArtifactDeps> {
+	const pkgDir = join(ROOT, "packages", "server");
+	const target = join(stagingDir, "server");
+	mkdirSync(join(target, "dist"), { recursive: true });
+
+	console.log("[pack-release] server esbuild 打包");
+	await bundleServer(join(target, "dist", "main.js"));
+
+	cpSync(join(pkgDir, "generated"), join(target, "generated"), { recursive: true });
+	cpSync(join(pkgDir, "prisma", "schema.prisma"), join(target, "schema.prisma"));
+	cpSync(join(pkgDir, "prisma.config.cjs"), join(target, "prisma.config.cjs"));
+	const frontendDist = join(ROOT, "packages", "frontend", "dist");
+	if (!existsSync(join(frontendDist, "index.html"))) {
+		throw new Error(
+			"packages/frontend/dist 缺少 index.html，请先构建 frontend（pnpm --filter @vcpdeck/frontend build）",
+		);
+	}
+	cpSync(frontendDist, join(target, "public"), { recursive: true });
+
+	const installerDir = join(target, "installer");
+	mkdirSync(installerDir, { recursive: true });
+	for (const name of [
+		"install-client-bootstrap.sh",
+		"install-client-bootstrap.ps1",
+		"install-client.cjs",
+		"install-client-linux.cjs",
+		"install.cjs",
+		"client-procd-layout.cjs",
+		"client-procd-lifecycle.cjs",
+		"procd-archive.cjs",
+		"vcpdeck-client.procd",
+		"install-client-procd.cjs",
+		"uninstall-client-procd.cjs",
+		"upgrade-launcher-procd.cjs",
+		"install-client-procd-bootstrap.sh",
+		"musl-inputs.lock.json",
+		"uninstall-client-bootstrap.sh",
+		"uninstall-client-bootstrap.ps1",
+		"uninstall-client.cjs",
+		"uninstall-client-linux.cjs",
+	]) {
+		copyInstallerAsset(installerAssetSource(name), join(installerDir, name));
+	}
+
+	const allDeps = resolveExternalDeps("server");
+	const dependencies: Record<string, string> = {
+		"@prisma/client-runtime-utils": allDeps["@prisma/client-runtime-utils"],
+		"@prisma/adapter-libsql": allDeps["@prisma/adapter-libsql"],
+		"@libsql/client": allDeps["@libsql/client"],
+		prisma: allDeps.prisma,
+	};
+	const optionalDependencies: Record<string, string> = {
+		"@libsql/win32-x64-msvc": allDeps["@libsql/win32-x64-msvc"],
+		"@libsql/linux-x64-gnu": allDeps["@libsql/linux-x64-gnu"],
+	};
+	const pkgJsonPath = join(target, "package.json");
+	writeFileSync(
+		pkgJsonPath,
+		JSON.stringify(
+			{
+				name: "@vcpdeck/server-release",
+				version: "0.0.0",
+				private: true,
+				dependencies,
+				optionalDependencies,
+			},
+			null,
+			2,
+		),
+	);
+	console.log("[pack-release] server 生成通用 package-lock.json");
+	runNpmLockOnly(target);
+	const lockPath = join(target, "package-lock.json");
+	const pkgBytes = readFileSync(pkgJsonPath);
+	const lockBytes = readFileSync(lockPath);
+	assertLockIntegrities(lockBytes.toString("utf8"), [
+		"@libsql/win32-x64-msvc",
+		"@libsql/linux-x64-gnu",
+	]);
+	return {
+		mode: "npm",
+		packageJson: "package.json",
+		lockfile: "package-lock.json",
+		hash: computePackageLockDepsHash(pkgBytes, lockBytes),
+		verifyEntries: [
+			"prisma/build/index.js",
+			"@libsql/client/package.json",
+		],
+	};
+}
+
+/** 组装 universal 布局的 client 目录（frpc 双平台 + 三平台 vendored native/node_modules）。 */
+async function stageUniversalClient(
+	stagingDir: string,
+	muslPtyDir: string,
+): Promise<ReleaseArtifactDeps> {
+	const pkgDir = join(ROOT, "packages", "client");
+	const target = join(stagingDir, "client");
+	mkdirSync(join(target, "dist"), { recursive: true });
+
+	for (const p of ["win-x64", "linux-x64"]) {
+		cpSync(join(pkgDir, "dist", "frp", p), join(target, "dist", "frp", p), {
+			recursive: true,
+		});
+	}
+	if (!existsSync(join(target, "dist", "frp", "win-x64", "frpc.exe"))) {
+		throw new Error("client 缺少 frp 二进制: win-x64/frpc.exe");
+	}
+	if (!existsSync(join(target, "dist", "frp", "linux-x64", "frpc.gz"))) {
+		throw new Error("client 缺少 frp 二进制: linux-x64/frpc.gz");
+	}
+	for (const bare of ["frpc", "frps", "frpc.bin", "frps.bin"]) {
+		const p = join(target, "dist", "frp", "linux-x64", bare);
+		if (existsSync(p)) rmSync(p, { force: true });
+	}
+
+	console.log("[pack-release] client esbuild 打包");
+	await bundleClient([
+		{
+			entry: "packages/client/src/index.ts",
+			outfile: join(target, "dist", "index.js"),
+		},
+	]);
+
+	const installerDir = join(target, "installer");
+	mkdirSync(installerDir, { recursive: true });
+	cpSync(
+		join(ROOT, "scripts", "upgrade-launcher.cjs"),
+		join(installerDir, "upgrade-launcher.cjs"),
+	);
+	cpSync(
+		join(ROOT, "scripts", "upgrade-launcher-systemd.cjs"),
+		join(installerDir, "upgrade-launcher-systemd.cjs"),
+	);
+
+	const clientDeps = resolveExternalDeps("client");
+	const expectedNodePtyVersion = clientDeps["@lydell/node-pty"]?.replace(/^[^\d]+/, "");
+	const muslLock = loadMuslInputLock(join(ROOT, MUSL_INPUT_LOCK_PATH));
+	const cachedPty = loadVerifiedMuslPtyCache(
+		muslPtyDir,
+		muslLock,
+		expectedNodePtyVersion,
+	);
+
+	const depsTmp = join(stagingDir, ".client-deps-tmp");
+	rmSync(depsTmp, { recursive: true, force: true });
+	mkdirSync(depsTmp, { recursive: true });
+	writeFileSync(
+		join(depsTmp, "package.json"),
+		JSON.stringify(
+			{
+				name: "@vcpdeck/client-native-staging",
+				version: "0.0.0",
+				private: true,
+				dependencies: clientDeps,
+			},
+			null,
+			2,
+		),
+	);
+	writeFileSync(
+		join(depsTmp, "pnpm-workspace.yaml"),
+		[
+			"supportedArchitectures:",
+			"  os: [win32, linux]",
+			"  cpu: [x64]",
+			"nodeLinker: hoisted",
+			"",
+		].join("\n"),
+	);
+	console.log("[pack-release] client 准备三平台 vendored 原生依赖");
+	runPnpmProdInstall(depsTmp);
+
+	const stripExcludes = [".pdb", ".d.ts", ".d.ts.map", ".js.map"];
+	const copyNativePlatform = (
+		platformName: "win-x64" | "linux-x64" | "linux-x64-musl",
+		nativePkg: string,
+	) => {
+		const nmRoot = join(target, "native", platformName, "node_modules");
+		copyFilteredDir(
+			join(depsTmp, "node_modules", "@lydell", "node-pty"),
+			join(nmRoot, "@lydell", "node-pty"),
+			stripExcludes,
+		);
+		copyFilteredDir(
+			join(depsTmp, "node_modules", "@lydell", nativePkg),
+			join(nmRoot, "@lydell", nativePkg),
+			stripExcludes,
+		);
+	};
+	copyNativePlatform("win-x64", "node-pty-win32-x64");
+	copyNativePlatform("linux-x64", "node-pty-linux-x64");
+	copyNativePlatform("linux-x64-musl", "node-pty-linux-x64");
+
+	const muslPrebuildDir = join(
+		target,
+		"native",
+		"linux-x64-musl",
+		"node_modules",
+		"@lydell",
+		"node-pty-linux-x64",
+		"prebuilds",
+		"linux-x64",
+	);
+	mkdirSync(muslPrebuildDir, { recursive: true });
+	writeFileSync(join(muslPrebuildDir, "pty.node"), cachedPty.ptyBytes);
+	writeFileSync(join(muslPrebuildDir, "build-meta.json"), cachedPty.metaBytes);
+	writeFileSync(
+		join(target, "native", "linux-x64-musl", "release-target.json"),
+		`${JSON.stringify(muslLock, null, 2)}\n`,
+	);
+
+	rmSync(depsTmp, { recursive: true, force: true });
+
+	return {
+		mode: "vendored",
+		dir: "native/{platform}/node_modules",
+	};
+}
+
 /**
  * 用 archiver 生成 zip（构建机平台无关），按平台产出两份：
  *  - win-x64 / linux-x64：仅含对应平台构件，供手动分发与自动更新上传
@@ -596,6 +904,77 @@ export async function createArchive(
 			// mode 0o755：zip 内记录 Unix 可执行位，Linux unzip 解压后 frpc/frps 可直接运行
 			archive.append(content, { name: entry, mode: 0o755 });
 		}
+		archive.append(manifestJson, { name: "manifest.json" });
+		archive.append(signature, { name: "manifest.json.sig" });
+		void archive.finalize();
+	});
+}
+
+/** 生成单一通用包 vcpdeck-<version>-universal.zip 及同版本 sidecar 清单。 */
+export async function createUniversalArchive(
+	stagingDir: string,
+	version: string,
+	output: string,
+): Promise<string> {
+	const baseManifest = JSON.parse(
+		readFileSync(join(stagingDir, "manifest.json"), "utf8"),
+	) as Record<string, unknown>;
+	const privateKeyPem = readReleasePrivateKeyPem();
+
+	const packedFiles = collectFiles(stagingDir, [".pdb", ".d.ts", ".d.ts.map", ".js.map"]).filter(
+		(f) =>
+			f.name !== "manifest.json" &&
+			f.name !== "client/dist/frp/linux-x64/frpc.gz",
+	);
+	const gz = join(stagingDir, "client", "dist", "frp", "linux-x64", "frpc.gz");
+	if (!existsSync(gz)) throw new Error(`缺少 gz 包装: ${gz}`);
+	const frpcContent = gunzipSync(readFileSync(gz));
+	const frpcEntry: ReleaseFileEntry = {
+		path: "client/dist/frp/linux-x64/frpc",
+		sha256: createHash("sha256").update(frpcContent).digest("hex"),
+		size: frpcContent.length,
+		mode: 0o755,
+	};
+
+	const baseFiles = Array.isArray(baseManifest.files)
+		? (baseManifest.files as ReleaseFileEntry[])
+		: [];
+	const baseByPath = new Map(baseFiles.map((f) => [f.path, f]));
+	const files: ReleaseFileEntry[] = [
+		...packedFiles.map((f) => {
+			const declared = baseByPath.get(f.name);
+			if (!declared) {
+				throw new Error(`manifest.json 缺少包内文件条目: ${f.name}`);
+			}
+			return declared;
+		}),
+		frpcEntry,
+	].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+
+	const manifest: Record<string, unknown> = {
+		...baseManifest,
+		files,
+	};
+	const manifestJson = JSON.stringify(manifest, null, 2);
+	const signature = signManifest(manifest, privateKeyPem);
+
+	const archivePath = join(ROOT, output, `vcpdeck-${version}-universal.zip`);
+	mkdirSync(join(ROOT, output), { recursive: true });
+	if (existsSync(archivePath)) rmSync(archivePath, { force: true });
+	writeFileSync(
+		join(ROOT, output, `vcpdeck-${version}-universal.manifest.json`),
+		manifestJson,
+	);
+
+	return new Promise((resolvePromise, reject) => {
+		const out = createWriteStream(archivePath);
+		const archive = new ZipArchive({ zlib: { level: 6 } });
+		out.on("close", () => resolvePromise(archivePath));
+		out.on("error", reject);
+		archive.on("error", reject);
+		archive.pipe(out);
+		for (const f of packedFiles) archive.file(f.abs, { name: f.name });
+		archive.append(frpcContent, { name: frpcEntry.path, mode: 0o755 });
 		archive.append(manifestJson, { name: "manifest.json" });
 		archive.append(signature, { name: "manifest.json.sig" });
 		void archive.finalize();
@@ -926,10 +1305,12 @@ export function assertMuslPtyProvenance(
 
 /** 同版本 sidecar 清单文件名：`vcpdeck-<version>-<variant>.manifest.json`。 */
 const SIDECAR_PATTERN =
-	/^vcpdeck-(\d+\.\d+\.\d+)-(win-x64|linux-x64)\.manifest\.json$/;
+	/^vcpdeck-(\d+\.\d+\.\d+)-(win-x64|linux-x64|universal)\.manifest\.json$/;
 
 /** 每个平台最多用于求差集的历史基线数，与 CLI 上传侧「每组最多 3 个 delta」一致。 */
 const DELTA_BASELINE_LIMIT = 3;
+
+export type DeltaVariant = ArchiveVariant | "universal";
 
 /**
  * 挑出可用作差集基线的 sidecar：同 variant、版本低于当前版本，按版本降序最多取 3 个。
@@ -938,7 +1319,7 @@ const DELTA_BASELINE_LIMIT = 3;
 export function selectDeltaBaselines(
 	fileNames: string[],
 	version: string,
-	variant: ArchiveVariant,
+	variant: DeltaVariant,
 ): string[] {
 	const candidates: Array<{ name: string; version: string }> = [];
 	for (const name of fileNames) {
@@ -953,22 +1334,29 @@ export function selectDeltaBaselines(
 		.map((entry) => entry.name);
 }
 
-/** 读取 sidecar 清单中的文件列表；没有 files 字段时返回空数组（求差集必然全量变更，不会误产 delta）。 */
-function readSidecarFiles(path: string): ReleaseFileEntry[] {
-	const parsed = JSON.parse(readFileSync(path, "utf8")) as { files?: unknown };
-	return Array.isArray(parsed.files) ? (parsed.files as ReleaseFileEntry[]) : [];
+/** 读取 sidecar 清单中的文件列表与可选 artifacts 元数据。 */
+function readSidecar(path: string): { files: ReleaseFileEntry[]; artifacts?: unknown } {
+	const parsed = JSON.parse(readFileSync(path, "utf8")) as {
+		files?: unknown;
+		artifacts?: unknown;
+	};
+	return {
+		files: Array.isArray(parsed.files) ? (parsed.files as ReleaseFileEntry[]) : [],
+		artifacts: parsed.artifacts,
+	};
 }
 
 /**
- * 为单个平台产出增量包：读取输出目录里的历史 sidecar 清单，求差集后逐基线生成 delta。
- * 与基线完全一致、或变更量不小于全量包时跳过，不产无意义的 delta。
+ * 为单个发布变体产出增量包：读取输出目录里的历史 sidecar 清单，求差集后逐基线生成 delta。
+ * 与基线完全一致、变更量不小于全量包、或 universal 下 artifacts 元数据变化时跳过，不产无意义或损坏的 delta。
  */
 export async function buildDeltas(opts: {
 	stagingDir: string;
 	version: string;
 	output: string;
-	variant: ArchiveVariant;
+	variant: DeltaVariant;
 	targetFiles: ReleaseFileEntry[];
+	targetArtifacts?: unknown;
 	fullSize: number;
 	privateKeyPem: string;
 }): Promise<string[]> {
@@ -984,10 +1372,18 @@ export async function buildDeltas(opts: {
 	)) {
 		const fromVersion = SIDECAR_PATTERN.exec(baselineName)?.[1];
 		if (!fromVersion) continue;
-		const changedFiles = diffFileList(
-			opts.targetFiles,
-			readSidecarFiles(join(outputDir, baselineName)),
-		);
+		const baseline = readSidecar(join(outputDir, baselineName));
+		if (
+			opts.variant === "universal" &&
+			opts.targetArtifacts !== undefined &&
+			canonicalJson(baseline.artifacts) !== canonicalJson(opts.targetArtifacts)
+		) {
+			console.log(
+				`[pack-release] 跳过 delta ${fromVersion} → ${opts.version} (universal)：artifacts 元数据变化`,
+			);
+			continue;
+		}
+		const changedFiles = diffFileList(opts.targetFiles, baseline.files);
 		if (changedFiles.length === 0) {
 			console.log(
 				`[pack-release] 跳过 delta ${fromVersion} → ${opts.version} (${opts.variant})：与基线完全一致`,
@@ -1040,7 +1436,7 @@ export async function createDeltaArchive(opts: {
 	stagingDir: string;
 	version: string;
 	output: string;
-	variant: ArchiveVariant;
+	variant: DeltaVariant;
 	fromVersion: string;
 	changedFiles: ReleaseFileEntry[];
 	manifest: Record<string, unknown>;
@@ -1056,11 +1452,15 @@ export async function createDeltaArchive(opts: {
 
 	const deltaJson = JSON.stringify(opts.manifest);
 	const signature = signManifest(opts.manifest, opts.privateKeyPem);
+	const frpcGz = join(opts.stagingDir, "client", "dist", "frp", "linux-x64", "frpc.gz");
 	// 在 Promise 之外预读，缺少变更文件直接以同步异常冒泡（async ⇒ rejected Promise）。
 	const payloads = opts.changedFiles.map((f) => ({
 		name: f.path,
 		mode: f.mode,
-		content: readFileSync(join(opts.stagingDir, f.path)),
+		content:
+			f.path === "client/dist/frp/linux-x64/frpc" && !existsSync(join(opts.stagingDir, f.path))
+				? gunzipSync(readFileSync(frpcGz))
+				: readFileSync(join(opts.stagingDir, f.path)),
 	}));
 
 	return new Promise((resolvePromise, reject) => {
@@ -1134,132 +1534,223 @@ async function main(): Promise<void> {
 		mkdirSync(join(stagingDir, "launcher", "dist"), { recursive: true });
 		console.log("[pack-release] Launcher esbuild 打包（内置派生可信公钥）");
 		// 公钥从签名私钥派生并注入单文件，包内只含公钥；私钥缺失在前面已明确报错。
+		const privateKeyPem = readReleasePrivateKeyPem();
 		await bundleLauncher(
 			join(stagingDir, "launcher", "dist", "main.js"),
-			derivePublicKeyPem(readReleasePrivateKeyPem()),
-		);
-		await stagePackage("server", stagingDir);
-		await stagePackage("client", stagingDir);
-		// 目标版本完整文件清单：在写 manifest.json 之前收集，避免清单自引用。
-		// 保持旧六键不变，仅追加 protocolVersion 与 files，sha256 仍留空由服务端写入。
-		const releaseFiles = buildFileList(
-			collectFiles(stagingDir, []).filter((f) => f.name !== "manifest.json"),
-		);
-		writeFileSync(
-			join(stagingDir, "manifest.json"),
-			JSON.stringify(
-				{
-					version: args.version,
-					nodeVersion: args.nodeConstraint,
-					launcherMinVersion: "0.0.0",
-					sha256: "",
-					launcher: { dir: "launcher", entry: "dist/main.js" },
-					artifacts: {
-						server: {
-							dir: "server",
-							entry: "dist/main.js",
-							// 不依赖 PATH/.bin（shell 执行时环境无 node_modules/.bin）
-							preStart: "node node_modules/prisma/build/index.js db push",
-						},
-						client: { dir: "client", entry: "dist/index.js" },
-					},
-					protocolVersion: 2,
-					files: releaseFiles,
-				},
-				null,
-				2,
-			),
-		);
-		// 安装/卸载脚本与 zip 平级提供（工具不寄生在 zip 内，避免解压拿脚本又依赖 zip 的重复解压）
-		cpSync(
-			join(ROOT, "scripts", "install.cjs"),
-			join(ROOT, args.output, "install.cjs"),
-		);
-		cpSync(
-			join(ROOT, "scripts", "uninstall.cjs"),
-			join(ROOT, args.output, "uninstall.cjs"),
+			derivePublicKeyPem(privateKeyPem),
 		);
 
-		// 3. 压缩（win-x64 / linux-x64 两份）+ linux frp 内存注入 + sha256
-		const variants: ArchiveVariant[] = ["win-x64", "linux-x64"];
 		const results: Array<{
 			name: string;
 			sha256: string;
-			platform: ArchiveVariant | "linux-x64-musl";
+			platform: ArchiveVariant | "linux-x64-musl" | "universal";
 		}> = [];
-		for (const variant of variants) {
-			const archivePath = await createArchive(
-				stagingDir,
-				args.version,
-				args.output,
-				variant,
-			);
-			const sha256 = createHash("sha256")
-				.update(readFileSync(archivePath))
-				.digest("hex");
-			results.push({ name: archivePath, sha256, platform: variant });
-		}
+		const outputDir = join(ROOT, args.output);
+		const deltaPaths: string[] = [];
 
-		// 3.0 可选 musl Client-only 全量包：不参与 delta，不要求 Server 侧 musl。
-		//     本机存在已校验的 musl PTY 缓存（~/.vcpdeck/musl-pty 或 --musl-pty-dir / VCPDECK_MUSL_PTY_DIR）时自动打包。
-		const muslConfig = resolveMuslPtyConfig({
-			includeFlag: args.includeMuslClient,
-			noMuslFlag: args.noMuslClient,
-			muslPtyDirFlag: args.muslPtyDir,
-			envDir: process.env.VCPDECK_MUSL_PTY_DIR,
-		});
-		if (muslConfig.includeMuslClient) {
-			const expectedNodePtyVersion = resolveExternalDeps("client")[
-				"@lydell/node-pty"
-			]?.replace(/^[^\d]+/, "");
-			if (muslConfig.muslPtyDir) {
-				console.log(
-					`[pack-release] 复用本地 musl PTY 缓存（${muslConfig.source}）: ${muslConfig.muslPtyDir}`,
+		if (args.layout === "universal") {
+			const muslConfig = resolveMuslPtyConfig({
+				includeFlag: true,
+				noMuslFlag: args.noMuslClient,
+				muslPtyDirFlag: args.muslPtyDir,
+				envDir: process.env.VCPDECK_MUSL_PTY_DIR,
+			});
+			if (!muslConfig.includeMuslClient || !muslConfig.muslPtyDir) {
+				throw new Error(
+					"universal 布局必须包含已校验的 musl PTY 缓存（~/.vcpdeck/musl-pty 或 --musl-pty-dir / VCPDECK_MUSL_PTY_DIR）",
 				);
 			}
-			const muslPath = await createMuslClientArchive(
-				stagingDir,
-				args.version,
-				args.output,
-				{
-					muslPtyDir: muslConfig.muslPtyDir,
-					expectedNodePtyVersion,
-				},
+			console.log(
+				`[pack-release] 复用本地 musl PTY 缓存（${muslConfig.source}）: ${muslConfig.muslPtyDir}`,
 			);
-			const sha256 = createHash("sha256")
-				.update(readFileSync(muslPath))
-				.digest("hex");
-			results.push({
-				name: muslPath,
-				sha256,
-				platform: "linux-x64-musl",
+			const serverDeps = await stageUniversalServer(stagingDir);
+			const clientDeps = await stageUniversalClient(stagingDir, muslConfig.muslPtyDir);
+			const releaseFiles = buildFileList(
+				collectFiles(stagingDir, []).filter(
+					(f) =>
+						f.name !== "manifest.json" &&
+						f.name !== "client/dist/frp/linux-x64/frpc.gz",
+				),
+			);
+			const frpcBytes = gunzipSync(
+				readFileSync(join(stagingDir, "client", "dist", "frp", "linux-x64", "frpc.gz")),
+			);
+			releaseFiles.push({
+				path: "client/dist/frp/linux-x64/frpc",
+				sha256: createHash("sha256").update(frpcBytes).digest("hex"),
+				size: frpcBytes.length,
+				mode: 0o755,
 			});
-		}
+			releaseFiles.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 
-		// 3.1 增量包：以输出目录里最近 3 个历史 sidecar 清单为基线求差集。
-		//     旧发布包 manifest 没有 files，不能当基线，所以首个新格式版本自然不产 delta。
-		const outputDir = join(ROOT, args.output);
-		const privateKeyPem = readReleasePrivateKeyPem();
-		const deltaPaths: string[] = [];
-		for (const { name: fullPath, platform } of results) {
-			// musl 不产 delta：跨 libc 的增量组装没有可信基线。
-			if (platform === "linux-x64-musl") continue;
+			const artifacts = {
+				server: {
+					dir: "server",
+					entry: "dist/main.js",
+					preStart: "node node_modules/prisma/build/index.js db push",
+					deps: serverDeps,
+				},
+				client: {
+					dir: "client",
+					entry: "dist/index.js",
+					deps: clientDeps,
+				},
+			};
+			writeFileSync(
+				join(stagingDir, "manifest.json"),
+				JSON.stringify(
+					{
+						version: args.version,
+						layout: "universal",
+						nodeVersion: args.nodeConstraint,
+						launcherMinVersion: "0.25.0",
+						sha256: "",
+						launcher: { dir: "launcher", entry: "dist/main.js" },
+						artifacts,
+						protocolVersion: 2,
+						files: releaseFiles,
+					},
+					null,
+					2,
+				),
+			);
+			cpSync(join(ROOT, "scripts", "install.cjs"), join(ROOT, args.output, "install.cjs"));
+			cpSync(join(ROOT, "scripts", "uninstall.cjs"), join(ROOT, args.output, "uninstall.cjs"));
+
+			const archivePath = await createUniversalArchive(stagingDir, args.version, args.output);
+			const sha256 = createHash("sha256").update(readFileSync(archivePath)).digest("hex");
+			results.push({ name: archivePath, sha256, platform: "universal" });
+			const sidecar = readSidecar(
+				join(outputDir, `vcpdeck-${args.version}-universal.manifest.json`),
+			);
 			deltaPaths.push(
 				...(await buildDeltas({
 					stagingDir,
 					version: args.version,
 					output: args.output,
-					variant: platform,
-					targetFiles: readSidecarFiles(
-						join(
-							outputDir,
-							`vcpdeck-${args.version}-${platform}.manifest.json`,
-						),
-					),
-					fullSize: statSync(fullPath).size,
+					variant: "universal",
+					targetFiles: sidecar.files,
+					targetArtifacts: sidecar.artifacts,
+					fullSize: statSync(archivePath).size,
 					privateKeyPem,
 				})),
 			);
+		} else {
+			await stagePackage("server", stagingDir);
+			await stagePackage("client", stagingDir);
+			// 目标版本完整文件清单：在写 manifest.json 之前收集，避免清单自引用。
+			// 保持旧六键不变，仅追加 protocolVersion 与 files，sha256 仍留空由服务端写入。
+			const releaseFiles = buildFileList(
+				collectFiles(stagingDir, []).filter((f) => f.name !== "manifest.json"),
+			);
+			writeFileSync(
+				join(stagingDir, "manifest.json"),
+				JSON.stringify(
+					{
+						version: args.version,
+						nodeVersion: args.nodeConstraint,
+						launcherMinVersion: "0.0.0",
+						sha256: "",
+						launcher: { dir: "launcher", entry: "dist/main.js" },
+						artifacts: {
+							server: {
+								dir: "server",
+								entry: "dist/main.js",
+								// 不依赖 PATH/.bin（shell 执行时环境无 node_modules/.bin）
+								preStart: "node node_modules/prisma/build/index.js db push",
+							},
+							client: { dir: "client", entry: "dist/index.js" },
+						},
+						protocolVersion: 2,
+						files: releaseFiles,
+					},
+					null,
+					2,
+				),
+			);
+			// 安装/卸载脚本与 zip 平级提供（工具不寄生在 zip 内，避免解压拿脚本又依赖 zip 的重复解压）
+			cpSync(
+				join(ROOT, "scripts", "install.cjs"),
+				join(ROOT, args.output, "install.cjs"),
+			);
+			cpSync(
+				join(ROOT, "scripts", "uninstall.cjs"),
+				join(ROOT, args.output, "uninstall.cjs"),
+			);
+
+			// 3. 压缩（win-x64 / linux-x64 两份）+ linux frp 内存注入 + sha256
+			const variants: ArchiveVariant[] = ["win-x64", "linux-x64"];
+			for (const variant of variants) {
+				const archivePath = await createArchive(
+					stagingDir,
+					args.version,
+					args.output,
+					variant,
+				);
+				const sha256 = createHash("sha256")
+					.update(readFileSync(archivePath))
+					.digest("hex");
+				results.push({ name: archivePath, sha256, platform: variant });
+			}
+
+			// 3.0 可选 musl Client-only 全量包：不参与 delta，不要求 Server 侧 musl。
+			//     本机存在已校验的 musl PTY 缓存（~/.vcpdeck/musl-pty 或 --musl-pty-dir / VCPDECK_MUSL_PTY_DIR）时自动打包。
+			const muslConfig = resolveMuslPtyConfig({
+				includeFlag: args.includeMuslClient,
+				noMuslFlag: args.noMuslClient,
+				muslPtyDirFlag: args.muslPtyDir,
+				envDir: process.env.VCPDECK_MUSL_PTY_DIR,
+			});
+			if (muslConfig.includeMuslClient) {
+				const expectedNodePtyVersion = resolveExternalDeps("client")[
+					"@lydell/node-pty"
+				]?.replace(/^[^\d]+/, "");
+				if (muslConfig.muslPtyDir) {
+					console.log(
+						`[pack-release] 复用本地 musl PTY 缓存（${muslConfig.source}）: ${muslConfig.muslPtyDir}`,
+					);
+				}
+				const muslPath = await createMuslClientArchive(
+					stagingDir,
+					args.version,
+					args.output,
+					{
+						muslPtyDir: muslConfig.muslPtyDir,
+						expectedNodePtyVersion,
+					},
+				);
+				const sha256 = createHash("sha256")
+					.update(readFileSync(muslPath))
+					.digest("hex");
+				results.push({
+					name: muslPath,
+					sha256,
+					platform: "linux-x64-musl",
+				});
+			}
+
+			// 3.1 增量包：以输出目录里最近 3 个历史 sidecar 清单为基线求差集。
+			//     旧发布包 manifest 没有 files，不能当基线，所以首个新格式版本自然不产 delta。
+			for (const { name: fullPath, platform } of results) {
+				// musl 不产 delta：跨 libc 的增量组装没有可信基线。
+				if (platform === "linux-x64-musl" || platform === "universal") continue;
+				deltaPaths.push(
+					...(await buildDeltas({
+						stagingDir,
+						version: args.version,
+						output: args.output,
+						variant: platform,
+						targetFiles: readSidecar(
+							join(
+								outputDir,
+								`vcpdeck-${args.version}-${platform}.manifest.json`,
+							),
+						).files,
+						fullSize: statSync(fullPath).size,
+						privateKeyPem,
+					})),
+				);
+			}
 		}
 
 		console.log("");

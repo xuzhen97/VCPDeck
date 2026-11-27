@@ -136,7 +136,7 @@ client/
 
 linux frp 裸 ELF 在打包时从 `.gz` 包装内存解压注入 zip（开发机杀毒会删除磁盘上的裸 ELF）；默认双平台全量包不再重复塞入 `frpc.gz`/`frps.gz` 与生产未使用的 `frps`。自 ADR-0067 阶段 1 起，CLI `uploadDirectArchive` 单文件分片因阿里云盘 OSS `PartNotSequential` 约束默认按序串行直传，并在结束后复核源文件大小与 mtime，整体按 `musl` → 跨文件 3 路并发 `deltas` → 串行 `fulls` 顺序上传；Server 推送在线 Client 默认并发度 `5`（`VCPDECK_RELEASE_CLIENT_CONCURRENCY` 1–10），并以每版本串行队列保护 `Release.clientStates` 写入。
 
-此外，Shared、Launcher 与 Client 已休眠预置 `layout: "universal"`（同包内用 `releaseFileApplies` 按角色与运行时平台裁剪落盘）与 `artifacts.*.deps`（`vendored` / `npm` 共享缓存 `<app-dir>/deps/`）能力：Daemon 经 `VCPDECK_LAUNCHER_FEATURES` 将 `["universal-layout", "deps-cache"]` 注入 Client 随注册上报 Server，control server 新增 `GET /capabilities`；在全集群 Launcher 就绪并切入阶段 2 前，默认发版仍产出既有分平台 zip。
+自 ADR-0067 阶段 2 起，`scripts/build/pack-release.ts` 默认采用 `--layout=universal`（保留 `--layout=platform` 作为应急回退），将全部运行平台收敛为单一通用包 `vcpdeck-<version>-universal.zip`（含 `layout: "universal"`、`launcherMinVersion: "0.25.0"`、Server `package.json` + `package-lock.json` 与三平台 `client/native/<platform>/node_modules` `@lydell/node-pty`）及其 `universal` sidecar/delta（`artifacts` 变化时跳过 delta）。Shared / Server / CLI / Frontend 与安装器均支持 `universal` 构件：`ReleaseOrchestrator` 在 Server `drain()` 前通过 `GET /capabilities` 校验 `universal-layout` 能力，并为具备 `universal-layout` 的 Server/Client 优先下发 `platform=universal`（缺失能力对仅 `universal` 版本 fail-closed）；`install.cjs` 与 `install-client-procd.cjs` 遇到 `layout: "universal"` 时直接委托 `launcher/dist/main.js materialize` 完成过滤组装与目标机依赖准备。
 
 ## 5. Release 状态机
 

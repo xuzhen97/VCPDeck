@@ -22,7 +22,7 @@ import {
 } from "./environment.js";
 
 const VERSION_RE =
-	/^vcpdeck-(\d+\.\d+\.\d+)-(linux-x64-musl|win-x64|linux-x64)(?:-delta-(\d+\.\d+\.\d+))?\.zip$/;
+	/^vcpdeck-(\d+\.\d+\.\d+)-(linux-x64-musl|win-x64|linux-x64|universal)(?:-delta-(\d+\.\d+\.\d+))?\.zip$/;
 const VERSION_INPUT_RE = /^\d+\.\d+\.\d+$/;
 const DEFAULT_WAIT_TIMEOUT_SECONDS = 1_800;
 const DEFAULT_POLL_INTERVAL_MS = 5_000;
@@ -303,7 +303,7 @@ async function uploadRelease(
 			expectedFromVersions: isFirstFull ? expectedFromVersions : undefined,
 		});
 	}
-	log("[vcpdeck] 上传完成（双平台构件齐备后服务端自动开始更新）");
+	log("[vcpdeck] 上传完成（构件齐备后服务端自动开始更新）");
 	return client;
 }
 
@@ -501,6 +501,26 @@ function validateArchives(zipPaths: string[]): void {
 	if (new Set(identities).size !== identities.length) {
 		throw new Error("构件文件名不得重复");
 	}
+	const universal = archives.filter(
+		(archive) => archive.platform === "universal",
+	);
+	if (universal.length > 0) {
+		if (universal.length !== archives.length) {
+			throw new Error("universal 构件不能与分平台构件混传");
+		}
+		if (
+			universal.filter((archive) => archive.artifactKind === "full").length !== 1
+		) {
+			throw new Error("universal 必须且只能有一个 full 构件");
+		}
+		const deltas = universal.filter(
+			(archive) => archive.artifactKind === "delta",
+		);
+		if (deltas.length > 3) {
+			throw new Error("每个平台的 delta 构件不得超过 3 个");
+		}
+		return;
+	}
 	const musl = archives.filter(
 		(archive) => archive.platform === "linux-x64-musl",
 	);
@@ -537,7 +557,7 @@ function validateArchives(zipPaths: string[]): void {
 	}
 }
 
-/** 上传顺序：musl 全量 0、增量 1、双平台 full 2。 */
+/** 上传顺序：musl 全量 0、增量 1、全量（universal 或双平台 full）2。 */
 function uploadOrderRank(archive: {
 	platform: ReleasePlatform;
 	artifactKind: ReleaseArtifactKind;
@@ -557,7 +577,7 @@ function platformOfFile(path: string): {
 	const match = VERSION_RE.exec(name);
 	if (!match) {
 		throw new Error(
-			`文件名应形如 vcpdeck-<x.y.z>-win-x64.zip / vcpdeck-<x.y.z>-linux-x64.zip（可附 -delta-<fromVersion>）: ${name}`,
+			`文件名应形如 vcpdeck-<x.y.z>-universal.zip / vcpdeck-<x.y.z>-win-x64.zip / vcpdeck-<x.y.z>-linux-x64.zip（可附 -delta-<fromVersion>）: ${name}`,
 		);
 	}
 	const artifactKind: ReleaseArtifactKind = match[3] ? "delta" : "full";

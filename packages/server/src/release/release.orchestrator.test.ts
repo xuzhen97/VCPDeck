@@ -1289,4 +1289,106 @@ describe("ReleaseOrchestrator", () => {
 			);
 		});
 	});
+
+	describe("universal 能力协商与下发", () => {
+		it("仅 universal 构件时，Server Launcher 缺 universal-layout 会在 drain 前直接失败", async () => {
+			deps.releases.findByVersion.mockResolvedValue({
+				...releaseInfo(),
+				archives: {
+					universal: {
+						sha256: "u".repeat(64),
+						size: 100,
+						fileName: "vcpdeck-1.2.1-universal.zip",
+					},
+				},
+			});
+			(deps.launcher as { capabilities?: () => Promise<{ features: string[] }> }).capabilities =
+				vi.fn(async () => ({ features: [] }));
+
+			await orchestrator.startRelease("1.2.1");
+
+			expect(deps.drain.drain).not.toHaveBeenCalled();
+			expect(deps.launcher.prepareUpdate).not.toHaveBeenCalled();
+			expect(deps.releases.markFailed).toHaveBeenCalledWith(
+				"1.2.1",
+				expect.stringContaining("universal-layout"),
+			);
+		});
+
+		it("Server 具备 universal-layout 且存在 universal 构件时使用 platform=universal", async () => {
+			deps.releases.findByVersion.mockResolvedValue({
+				...releaseInfo(),
+				archives: {
+					universal: {
+						sha256: "u".repeat(64),
+						size: 100,
+						fileName: "vcpdeck-1.2.1-universal.zip",
+					},
+				},
+			});
+			(deps.launcher as { capabilities?: () => Promise<{ features: string[] }> }).capabilities =
+				vi.fn(async () => ({ features: ["universal-layout", "deps-cache"] }));
+
+			await orchestrator.startRelease("1.2.1");
+
+			expect(deps.launcher.prepareUpdate).toHaveBeenCalledWith({
+				version: "1.2.1",
+				url: "/api/releases/1.2.1/file?platform=universal",
+				sha256: "u".repeat(64),
+			});
+		});
+
+		it("Client 具备 universal-layout 时下发 universal；缺失时对仅 universal 版本标记永久失败", async () => {
+			const target = {
+				...releaseInfo({ status: ReleaseStatus.UPDATING_CLIENTS }),
+				archives: {
+					universal: {
+						sha256: "u".repeat(64),
+						size: 100,
+						fileName: "vcpdeck-1.2.1-universal.zip",
+					},
+				},
+			};
+			const conc = createOrchestrator(deps, { clientConcurrency: 2 });
+			deps.releases.getActiveRelease.mockResolvedValue(target);
+			deps.releases.getLatestActiveTarget.mockResolvedValue(target);
+			deps.releases.findByVersion.mockResolvedValue(target);
+			deps.channel.listOnlineClients.mockResolvedValue([
+				{
+					clientId: "c1",
+					clientVersion: "1.1.0",
+					os: "win32 10.0.26200",
+					launcherFeatures: ["universal-layout", "deps-cache"],
+				},
+				{
+					clientId: "c2",
+					clientVersion: "1.1.0",
+					os: "linux 6.8 x64",
+					launcherFeatures: [],
+				},
+			]);
+			deps.releases.markClientState.mockResolvedValue({});
+
+			const phase = conc.resumeAfterStartup();
+			await vi.waitFor(() => {
+				expect(deps.channel.sendUpdateRequest).toHaveBeenCalledTimes(1);
+			});
+			expect(deps.channel.sendUpdateRequest).toHaveBeenCalledWith(
+				"c1",
+				expect.objectContaining({
+					url: "/api/releases/1.2.1/file?platform=universal",
+					sha256: "u".repeat(64),
+				}),
+			);
+			expect(deps.releases.markClientState).toHaveBeenCalledWith(
+				"1.2.1",
+				"c2",
+				ReleaseClientState.FAILED,
+				expect.stringContaining("universal-layout"),
+				{ kind: "permanent" },
+			);
+			conc.onClientRegistered("c1", "1.2.1");
+			await phase;
+		});
+	});
 });

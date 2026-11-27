@@ -2,6 +2,15 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
+## [Unreleased]
+
+### Changed
+
+- **默认启用 Universal 单一通用发布包（[ADR-0067](docs/adr/0067-universal-release-and-target-side-dependencies.md) 阶段 2）**：
+  - `scripts/build/pack-release.ts` 默认 `--layout=universal`（保留 `--layout=platform` 应急回退），产出单一 `vcpdeck-<version>-universal.zip`、sidecar 清单及同基线 `universal` delta（`artifacts` 元数据变化时自动跳过 delta）；Server 仅随包分发 `package.json` + `package-lock.json` 并断言双平台 `@libsql` `integrity`，Client 内置三平台 `native/<platform>/node_modules` `@lydell/node-pty` 与 `musl` 描述文件。
+  - Shared/Server/CLI/Frontend 全面支持 `universal` 构件：`hasAllReleaseArchives` 接受 `universal` 或传统双平台齐备；`ReleaseOrchestrator` 在 Server `drain()` 前通过 `GET /capabilities` 校验 `universal-layout` 能力，并为具备 `universal-layout` 的 Server/Client 优先下发 `platform=universal`（缺失能力对仅 `universal` 版本 fail-closed）；`ClientInstallerService` 支持从 `universal` 构件提供三平台一键安装；CLI `vcpdeck release upload` 支持 `1 universal full + ≤3 universal delta` 并禁止与分平台包混传。
+  - `scripts/install.cjs` 与 `scripts/install-client-procd.cjs` 遇到 `layout: "universal"` 时直接委托 `launcher/dist/main.js materialize` 完成过滤组装与目标机依赖准备。
+
 ## [0.25.0] - 2026-11-27
 
 ### Added

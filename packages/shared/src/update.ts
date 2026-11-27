@@ -695,25 +695,32 @@ export function isReleaseArchiveAvailable(
 	);
 }
 
-/**
- * release 是否已包含全部支持平台的可用构件。
- * 这是「是否可以开始编排」的判据，**不含状态条件**：上传刚完成时状态仍是 uploaded。
- */
-export function hasAllReleaseArchives(release: ReleaseInfo): boolean {
-	const archives = release.archives ?? {};
-	// 双平台齐备规则不变；musl 是可选附加构件，不参与「齐备」判定（ADR-0065）。
-	return REQUIRED_RELEASE_PLATFORMS.every((platform) => {
-		const archive = archives[platform];
-		if (!isReleaseArchiveAvailable(archive)) return false;
-		const deltas = archive.deltas ?? [];
-		const present = new Set(deltas.map((delta) => delta.fromVersion));
-		const expected = archive.expectedFromVersions ?? [];
-		return expected.every((fromVersion) => present.has(fromVersion));
-	});
+function isArchiveComplete(archive: ReleaseArchiveInfo | undefined): boolean {
+	if (!isReleaseArchiveAvailable(archive)) return false;
+	const deltas = archive.deltas ?? [];
+	const present = new Set(deltas.map((delta) => delta.fromVersion));
+	const expected = archive.expectedFromVersions ?? [];
+	return expected.every((fromVersion) => present.has(fromVersion));
 }
 
 /**
- * release 是否可作为补更目标：双平台构件均可用，且已进入客户端更新阶段或已完成。
+ * release 是否已包含全部支持平台的可用构件。
+ * 这是「是否可以开始编排」的判据，**不含状态条件**：上传刚完成时状态仍是 uploaded。
+ * 满足以下任一即视为齐备：
+ * - universal 通用构件可用且声明的 delta 基线均已到齐；
+ * - 传统双平台（win-x64 与 linux-x64）构件均可用且声明的 delta 基线均已到齐。
+ */
+export function hasAllReleaseArchives(release: ReleaseInfo): boolean {
+	const archives = release.archives ?? {};
+	if (isArchiveComplete(archives.universal)) return true;
+	// 双平台齐备规则不变；musl 是可选附加构件，不参与「齐备」判定（ADR-0065）。
+	return REQUIRED_RELEASE_PLATFORMS.every((platform) =>
+		isArchiveComplete(archives[platform]),
+	);
+}
+
+/**
+ * release 是否可作为补更目标：构件已齐备（universal 或双平台），且已进入客户端更新阶段或已完成。
  * 这是 Server 与 CLI 共用的唯一判定，避免两端各自复制规则产生偏差。
  */
 export function isCatchUpTarget(release: ReleaseInfo): boolean {

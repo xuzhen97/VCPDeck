@@ -9,6 +9,8 @@ import {
 	REQUIRED_RELEASE_PLATFORMS,
 	RUNTIME_PLATFORMS,
 	selectClientReleaseArchive,
+	selectClientReleaseTarget,
+	selectServerReleaseTarget,
 } from "./release-target.js";
 import type { ReleaseInfo } from "./update.js";
 
@@ -221,5 +223,50 @@ describe("selectClientReleaseArchive（Task 6）", () => {
 		expect(
 			selectClientReleaseArchive(release, "linux 6.6.144", "linux-x64-musl"),
 		).toBeUndefined();
+	});
+
+	it("universal-layout 能力就绪且存在 universal 构件时优先选 universal，否则回退平台包", () => {
+		const release = releaseOf({
+			"win-x64": fileOf("vcpdeck-0.26.0-win-x64.zip"),
+			"linux-x64": fileOf("vcpdeck-0.26.0-linux-x64.zip"),
+			universal: fileOf("vcpdeck-0.26.0-universal.zip"),
+		});
+		expect(
+			selectClientReleaseTarget(release, "win32 10.0.26200", "win-x64", [
+				"universal-layout",
+			]),
+		).toEqual({
+			platform: "universal",
+			archive: release.archives.universal,
+		});
+		expect(
+			selectClientReleaseTarget(release, "linux 6.6.144", "linux-x64-musl", [
+				"universal-layout",
+			]),
+		).toEqual({
+			platform: "universal",
+			archive: release.archives.universal,
+		});
+		// 未上报 universal-layout 时不发 universal
+		expect(
+			selectClientReleaseTarget(release, "win32 10.0.26200", "win-x64", []),
+		).toEqual({
+			platform: "win-x64",
+			archive: release.archives["win-x64"],
+		});
+		// 仅 universal 构件时，无 universal-layout 的 Client 拿不到构件（fail closed）
+		const universalOnly = releaseOf({
+			universal: fileOf("vcpdeck-0.26.0-universal.zip"),
+		});
+		expect(
+			selectClientReleaseTarget(universalOnly, "linux 6.8.0", "linux-x64", []),
+		).toBeUndefined();
+		expect(
+			selectServerReleaseTarget(universalOnly, "linux", ["universal-layout"]),
+		).toEqual({
+			platform: "universal",
+			archive: universalOnly.archives.universal,
+		});
+		expect(selectServerReleaseTarget(universalOnly, "linux", [])).toBeUndefined();
 	});
 });

@@ -195,6 +195,41 @@ describe("Release 补更目标判定", () => {
 		expect(
 			hasAllReleaseArchives(release({ archives: { "win-x64": { ...archive } } })),
 		).toBe(false);
+		expect(
+			hasAllReleaseArchives(
+				release({
+					archives: {
+						universal: {
+							...archive,
+							fileName: "vcpdeck-0.26.0-universal.zip",
+							expectedFromVersions: ["0.25.0"],
+							deltas: [],
+						},
+					},
+				}),
+			),
+		).toBe(false);
+		expect(
+			hasAllReleaseArchives(
+				release({
+					archives: {
+						universal: {
+							...archive,
+							fileName: "vcpdeck-0.26.0-universal.zip",
+							expectedFromVersions: ["0.25.0"],
+							deltas: [
+								{
+									fromVersion: "0.25.0",
+									sha256: "b".repeat(64),
+									size: 512,
+									fileName: "vcpdeck-0.26.0-universal-delta-0.25.0.zip",
+								},
+							],
+						},
+					},
+				}),
+			),
+		).toBe(true);
 	});
 
 	it("选出最近一条补更目标，无候选时为 null", () => {

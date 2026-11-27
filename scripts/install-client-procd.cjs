@@ -182,7 +182,10 @@ function readStagingManifest(stagingDir) {
 		throw new Error("PROCD_ARCHIVE_INVALID");
 	}
 	// musl 包必须是 Client-only：出现 Server 构件说明拿错了包。
-	if (manifest?.artifacts?.server) throw new Error("PROCD_ARCHIVE_INVALID");
+	// 旧布局 musl 包不得携带 server；universal 布局按角色过滤组装，允许清单声明 server。
+	if (manifest?.layout !== "universal" && manifest?.artifacts?.server) {
+		throw new Error("PROCD_ARCHIVE_INVALID");
+	}
 	return manifest;
 }
 
@@ -327,6 +330,22 @@ function createSystemAdapter() {
 			const packageJson = path.join(stagingDir, "launcher", "package.json");
 			if (fs.existsSync(packageJson)) {
 				fs.copyFileSync(packageJson, path.join(APP_DIR, "package.json"));
+			}
+			const manifest = readStagingManifest(stagingDir);
+			if (manifest.layout === "universal") {
+				execFileSync(
+					process.execPath,
+					[
+						path.join(APP_DIR, "dist", "main.js"),
+						"materialize",
+						`--app-dir=${APP_DIR}`,
+						"--artifact=client",
+						`--staging=${stagingDir}`,
+						`--version=${version}`,
+					],
+					{ stdio: "inherit" },
+				);
+				return;
 			}
 			// 版本目录：manifest.json + client 构件 + launcher 构件（回退来源）。
 			const target = path.join(APPS_DIR, version);
@@ -599,9 +618,19 @@ async function runInstall(adapter, options) {
 	// 保留 Server 下发的原始大小写：Server 按字符串精确比较 PSK，改写会导致握手失败。
 	const psk = options.psk;
 	if (!validateClientId(options.clientId)) throw new Error("PROCD_CLIENT_ID_INVALID");
-	// 运行时锁文件随发布包走：client/release-target.json 由签名清单的 files 覆盖。
+	// 运行时锁文件随发布包走：universal 位于 client/native/linux-x64-musl/，旧布局位于 client/。
+	const nativeLockPath = path.join(
+		options.stagingDir,
+		"client",
+		"native",
+		"linux-x64-musl",
+		"release-target.json",
+	);
 	const lockPath =
-		options.lockPath ?? path.join(options.stagingDir, "client", "release-target.json");
+		options.lockPath ??
+		(fs.existsSync(nativeLockPath)
+			? nativeLockPath
+			: path.join(options.stagingDir, "client", "release-target.json"));
 	if (!options.archivePath) {
 		throw new Error("PROCD_RUNTIME_REQUIRED");
 	}

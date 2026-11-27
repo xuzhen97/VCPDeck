@@ -10,6 +10,9 @@ import {
 	type ActorContext,
 	type ClientInstallationComplianceReason,
 	type ClientInfo,
+	type ReleaseArchiveAvailableInfo,
+	type ReleaseInfo,
+	type ReleasePlatform,
 	type RuntimePlatform,
 } from "@vcpdeck/shared";
 import { ClientService } from "../client/client.service.js";
@@ -159,6 +162,7 @@ export class ClientInstallerService {
 			this.clients.listAll(),
 		]);
 		const releaseReady = release?.status === ReleaseStatus.DONE;
+		const hasUniversal = isReleaseArchiveAvailable(release?.archives.universal);
 		return {
 			enabled: config.enabled,
 			updatedAt: config.updatedAt?.toISOString() ?? null,
@@ -169,15 +173,15 @@ export class ClientInstallerService {
 			platforms: {
 				"win-x64": this.platformStatus(
 					releaseReady,
-					isReleaseArchiveAvailable(release?.archives["win-x64"]),
+					hasUniversal || isReleaseArchiveAvailable(release?.archives["win-x64"]),
 				),
 				"linux-x64": this.platformStatus(
 					releaseReady,
-					isReleaseArchiveAvailable(release?.archives["linux-x64"]),
+					hasUniversal || isReleaseArchiveAvailable(release?.archives["linux-x64"]),
 				),
 				"linux-x64-musl": this.platformStatus(
 					releaseReady && this.muslInstallerReady(),
-					isReleaseArchiveAvailable(release?.archives["linux-x64-musl"]),
+					hasUniversal || isReleaseArchiveAvailable(release?.archives["linux-x64-musl"]),
 				),
 			},
 			migration: buildMigrationSummary(allClients),
@@ -200,16 +204,8 @@ export class ClientInstallerService {
 	}
 
 	async preflight(platform: ClientInstallerPlatform): Promise<ClientInstallerPreflight> {
-		const releasePlatform = platform;
-		const release = await this.requireReadyRelease(releasePlatform);
-		const archive = release.archives[releasePlatform];
-		if (!archive || !isReleaseArchiveAvailable(archive)) {
-			throw new ClientInstallerError(
-				ClientInstallerErrorCode.ARCHIVE_MISSING,
-				`当前 Release 缺少可用的 ${releasePlatform} 构件`,
-				409,
-			);
-		}
+		const release = await this.requireReadyRelease(platform);
+		const { archive } = this.selectInstallerArchive(release, platform);
 		const installerName = installerAssetName(platform);
 		const installer = this.readAsset(
 			installerName as (typeof INSTALLER_ASSETS)[number],
@@ -242,21 +238,13 @@ export class ClientInstallerService {
 	}
 
 	async bootstrap(platform: ClientInstallerPlatform): Promise<ClientInstallerBootstrap> {
-		const releasePlatform = platform;
-		const release = await this.requireReadyRelease(releasePlatform);
-		const archive = release.archives[releasePlatform];
-		if (!archive || !isReleaseArchiveAvailable(archive)) {
-			throw new ClientInstallerError(
-				ClientInstallerErrorCode.ARCHIVE_MISSING,
-				`当前 Release 缺少可用的 ${releasePlatform} 构件`,
-				409,
-			);
-		}
+		const release = await this.requireReadyRelease(platform);
+		const { archivePlatform, archive } = this.selectInstallerArchive(release, platform);
 		return {
 			serverVersion: VERSION,
 			releaseVersion: release.version,
 			platform,
-			archiveUrl: `/api/releases/${encodeURIComponent(release.version)}/file?platform=${platform}`,
+			archiveUrl: `/api/releases/${encodeURIComponent(release.version)}/file?platform=${archivePlatform}`,
 			archiveSha256: archive.sha256,
 			archiveSize: archive.size,
 			psk: clientPsk(),
@@ -310,6 +298,25 @@ export class ClientInstallerService {
 		);
 	}
 
+	private selectInstallerArchive(
+		release: ReleaseInfo,
+		platform: ClientInstallerPlatform,
+	): { archivePlatform: ReleasePlatform; archive: ReleaseArchiveAvailableInfo } {
+		const direct = release.archives[platform];
+		if (isReleaseArchiveAvailable(direct)) {
+			return { archivePlatform: platform, archive: direct };
+		}
+		const universal = release.archives.universal;
+		if (isReleaseArchiveAvailable(universal)) {
+			return { archivePlatform: "universal", archive: universal };
+		}
+		throw new ClientInstallerError(
+			ClientInstallerErrorCode.ARCHIVE_MISSING,
+			`当前 Release 缺少可用的 ${platform} 构件`,
+			409,
+		);
+	}
+
 	private async requireReadyRelease(platform: ClientInstallerPlatform) {
 		await this.requireEnabled();
 		const release = await this.releases.findByVersion(VERSION);
@@ -320,13 +327,7 @@ export class ClientInstallerService {
 				409,
 			);
 		}
-		if (!isReleaseArchiveAvailable(release.archives[platform])) {
-			throw new ClientInstallerError(
-				ClientInstallerErrorCode.ARCHIVE_MISSING,
-				`当前 Release 缺少可用的 ${platform} 构件`,
-				409,
-			);
-		}
+		this.selectInstallerArchive(release, platform);
 		return release;
 	}
 

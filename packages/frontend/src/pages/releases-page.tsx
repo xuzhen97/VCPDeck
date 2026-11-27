@@ -30,6 +30,9 @@ function releaseSizeSummary(release: ReleaseInfo): string {
 					.map(([platform, a]) => `${platform} ${formatSize(a?.size ?? 0)}`)
 					.join(" · ");
 	const notes: string[] = [];
+	if (entries.some(([platform]) => platform === "universal")) {
+		notes.push("通用单包");
+	}
 	if (entries.some(([platform]) => platform === "linux-x64-musl")) {
 		// musl 是本版本的可选 Client-only 构件，不代表双平台齐备状态。
 		notes.push("含可选 musl（仅 Client）");
@@ -602,6 +605,9 @@ function ReleaseDetails({ release }: { release: ReleaseInfo }) {
 								)}
 								<p className="break-all font-mono text-xs text-muted-foreground">
 									{formatSize(archive?.size ?? 0)} · {archive?.fileName}
+									{archive && "deltas" in archive && archive.deltas?.length
+										? ` · ${archive.deltas.length} 个增量`
+										: ""}
 								</p>
 								<p className="break-all font-mono text-xs text-muted-foreground">
 									sha256 {archive?.sha256}

@@ -245,6 +245,29 @@ describe("release command", () => {
 			});
 		});
 
+		it("validateArchives 接受 1 universal full + ≤3 universal delta，并拒绝与分平台混传", async () => {
+			const f = await uploadSessionsFixture([
+				full("universal"),
+				delta("universal", "1.2.1"),
+				delta("universal", "1.2.2"),
+			]);
+			await expect(runUploadFixture(f)).resolves.toBeUndefined();
+			expect(f.sessions).toHaveLength(3);
+			expect(
+				f.sessions.find((s) => "expectedFromVersions" in s),
+			).toMatchObject({
+				platform: "universal",
+				artifactKind: "full",
+				expectedFromVersions: ["1.2.1", "1.2.2"],
+			});
+
+			const mixed = await uploadSessionsFixture([
+				full("universal"),
+				full("win-x64"),
+			]);
+			await expect(runUploadFixture(mixed)).rejects.toThrow("混传");
+		});
+
 		it("旧 Server 只接受四字段上传会话体时按兼容请求体重试直传会话", async () => {
 			const sessions: Array<Record<string, unknown>> = [];
 			const controlUrls: string[] = [];

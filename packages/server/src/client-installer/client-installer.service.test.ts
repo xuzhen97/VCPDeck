@@ -343,4 +343,33 @@ it("config 完整展示第三平台：缺 musl 构件时保留该项并给出原
 		expect(() => service.assertPsk("wrong")).toThrowError(ClientInstallerError);
 		expect(() => service.assertPsk("test-shared-psk")).not.toThrow();
 	});
+
+	it("仅存在 universal 构件时三平台均可用且 bootstrap 返回 platform=universal", async () => {
+		const { prisma, releases, clients } = mocks(true);
+		const universalRelease = {
+			...release(),
+			archives: {
+				universal: {
+					sha256: "u".repeat(64),
+					size: 120,
+					fileName: "vcpdeck-1.2.1-universal.zip",
+				},
+			},
+		};
+		releases.findByVersion.mockResolvedValue(universalRelease);
+		const service = new ClientInstallerService(
+			prisma as never,
+			releases as never,
+			clients as never,
+		);
+		const config = await service.getConfig();
+		expect(config.platforms["win-x64"].available).toBe(true);
+		expect(config.platforms["linux-x64"].available).toBe(true);
+		const bootstrap = await service.bootstrap("win-x64");
+		expect(bootstrap.platform).toBe("win-x64");
+		expect(bootstrap.archiveUrl).toBe(
+			`/api/releases/${encodeURIComponent(VERSION)}/file?platform=universal`,
+		);
+		expect(bootstrap.archiveSha256).toBe("u".repeat(64));
+	});
 });

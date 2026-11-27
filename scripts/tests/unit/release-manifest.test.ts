@@ -1244,3 +1244,109 @@ describe("createMuslClientArchive（Task 4）", () => {
 		}
 	});
 });
+
+describe("universal 打包与增量筛选（Stage 2）", () => {
+	it("assertLockIntegrities 校验双平台 @libsql integrity；computePackageLockDepsHash 与 launcher 一致", async () => {
+		const { assertLockIntegrities, computePackageLockDepsHash } = await packRelease;
+		const validLock = JSON.stringify({
+			packages: {
+				"node_modules/@libsql/win32-x64-msvc": { integrity: "sha512-win" },
+				"node_modules/@libsql/linux-x64-gnu": { integrity: "sha512-linux" },
+			},
+		});
+		assert.doesNotThrow(() =>
+			assertLockIntegrities(validLock, [
+				"@libsql/win32-x64-msvc",
+				"@libsql/linux-x64-gnu",
+			]),
+		);
+		assert.throws(
+			() =>
+				assertLockIntegrities(
+					JSON.stringify({
+						packages: { "node_modules/@libsql/win32-x64-msvc": { integrity: "sha512-win" } },
+					}),
+					["@libsql/win32-x64-msvc", "@libsql/linux-x64-gnu"],
+				),
+			/integrity/,
+		);
+		const hash = computePackageLockDepsHash(Buffer.from("{}"), Buffer.from("{}"));
+		assert.equal(
+			hash,
+			createHash("sha256")
+				.update(Buffer.from("{}"))
+				.update(Buffer.from([0]))
+				.update(Buffer.from("{}"))
+				.digest("hex"),
+		);
+	});
+
+	it("universal sidecar 仅作 universal 基线；artifacts 变化时跳过 delta", async () => {
+		const { buildDeltas, selectDeltaBaselines } = await packRelease;
+		assert.deepEqual(
+			selectDeltaBaselines(
+				[
+					"vcpdeck-0.25.0-win-x64.manifest.json",
+					"vcpdeck-0.26.0-universal.manifest.json",
+					"vcpdeck-0.26.1-universal.manifest.json",
+				],
+				"0.26.2",
+				"universal",
+			),
+			[
+				"vcpdeck-0.26.1-universal.manifest.json",
+				"vcpdeck-0.26.0-universal.manifest.json",
+			],
+		);
+
+		const dirs = makeDirs();
+		try {
+			const { privateKey } = generateKeyPairSync("ed25519");
+			const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+			writeStageFile(dirs.staging, "client/dist/index.js", "new-client-code");
+			const targetFiles = [
+				{
+					path: "client/dist/index.js",
+					sha256: createHash("sha256").update("new-client-code").digest("hex"),
+					size: 15,
+					mode: 0o644,
+				},
+			];
+			const { mkdirSync, writeFileSync } = await import("node:fs");
+			const outAbs = join(process.cwd(), dirs.outputRel);
+			mkdirSync(outAbs, { recursive: true });
+			writeFileSync(
+				join(outAbs, "vcpdeck-0.26.0-universal.manifest.json"),
+				JSON.stringify({
+					version: "0.26.0",
+					artifacts: {
+						server: { dir: "server", entry: "dist/main.js", deps: { mode: "npm", hash: "a".repeat(64) } },
+					},
+					files: [
+						{
+							path: "client/dist/index.js",
+							sha256: createHash("sha256").update("old-client-code").digest("hex"),
+							size: 15,
+							mode: 0o644,
+						},
+					],
+				}),
+			);
+			const skipped = await buildDeltas({
+				stagingDir: dirs.staging,
+				version: "0.26.1",
+				output: dirs.outputRel,
+				variant: "universal",
+				targetFiles,
+				targetArtifacts: {
+					server: { dir: "server", entry: "dist/main.js", deps: { mode: "npm", hash: "b".repeat(64) } },
+				},
+				fullSize: 1024,
+				privateKeyPem: pem,
+			});
+			assert.deepEqual(skipped, []);
+		} finally {
+			dirs.cleanup();
+		}
+	});
+});
