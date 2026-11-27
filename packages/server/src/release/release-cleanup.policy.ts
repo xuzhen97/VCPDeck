@@ -72,8 +72,11 @@ function providerState(
 	archive: AvailableArchive,
 	backendKind: string,
 ): "ready" | "provider_unavailable" {
-	const provider = archive.storage?.provider ?? "local";
-	return provider === backendKind ? "ready" : "provider_unavailable";
+	// 无 storage 元数据的早期构件只存放在服务端本地 releases 目录，不依赖当前外部存储后端。
+	if (!archive.storage) return "ready";
+	return archive.storage.provider === backendKind
+		? "ready"
+		: "provider_unavailable";
 }
 
 /** 计算 Release archive 的可清理平台候选，不执行任何外部副作用。 */

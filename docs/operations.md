@@ -428,7 +428,7 @@ Release archive 状态为：
 - `deleting`：已被清理任务 claim，停止新的下载/目标选择；Server 重启后会继续处理；
 - `cleaned`：正文已删除或确认不存在，只能查看审计字段，不能下载、编排或安装。
 
-清理先以 CAS 将 archive 置为 `deleting`，再删除 Local 文件或当前 Provider 对象，最后写入 `cleaned`。删除失败恢复为 `available`，结果中的 `retryable` 和安全 issue code 用于后续重试。遗留 `deleting` 会在下一次启动/定时/手动 run 中恢复；不要直接修改数据库 JSON。Provider 后端不匹配、授权失效或不可达时标记 `provider_unavailable`，不会猜测 key、切换后端删除或伪造 `cleaned`；恢复原 Provider 配置后重新 run。
+清理先以 CAS 将 archive 置为 `deleting`，再删除 Local 文件或当前 Provider 对象，最后写入 `cleaned`。删除失败恢复为 `available`，结果中的 `retryable` 和安全 issue code 用于后续重试。遗留 `deleting` 会在下一次启动/定时/手动 run 中恢复；不要直接修改数据库 JSON。无 `storage` 元数据的早期 Local 构件直接按本地磁盘清理，不因当前切换为外部 Provider 而被阻塞；外部 Provider 后端不匹配、授权失效或不可达时标记 `provider_unavailable`，不会猜测 key、切换后端删除或伪造 `cleaned`；恢复原 Provider 配置后重新 run。
 
 上传会话清理严格先删 Provider 临时对象，再删数据库会话。Provider 删除失败时保留会话和可重试现场；已完成会话只有对应 archive 已 `cleaned` 后才删除元数据。清理结果、日志和工单不得包含 Provider key、签名 URL、Token 或外部原始响应。
 

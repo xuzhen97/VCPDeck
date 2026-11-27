@@ -202,16 +202,48 @@ describe("AlibabaStorageProvider 直传会话", () => {
 		});
 	});
 
-	it("授权或临时 OpenAPI 错误不分类为永久缺失", async () => {
+	it("OpenAPI 返回 HTTP 400 NotFound.File 时 download 映射为永久缺失且 delete 幂等通过", async () => {
 		const provider = new AlibabaStorageProvider({
 			...baseConfig,
 			driveId: "drive-1",
 		} as never);
-		vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("down", { status: 503 })));
+		const body = JSON.stringify({
+			code: "NotFound.File",
+			message: "The resource file cannot be found. Please check.",
+		});
+		vi.stubGlobal(
+			"fetch",
+			vi.fn().mockImplementation(async () => new Response(body, { status: 400 })),
+		);
+
+		await expect(provider.download("file-missing-400")).rejects.toMatchObject({
+			name: "StorageObjectNotFoundError",
+		});
+		await expect(provider.delete("file-missing-400")).resolves.toBeUndefined();
+	});
+
+	it("授权、参数或临时 OpenAPI 错误不分类为永久缺失，delete 仍向上抛错", async () => {
+		const provider = new AlibabaStorageProvider({
+			...baseConfig,
+			driveId: "drive-1",
+		} as never);
+		vi.stubGlobal(
+			"fetch",
+			vi
+				.fn()
+				.mockResolvedValueOnce(new Response("down", { status: 503 }))
+				.mockResolvedValueOnce(
+					new Response(
+						JSON.stringify({ code: "InvalidParameter.FileId", message: "bad" }),
+						{ status: 400 },
+					),
+				),
+		);
 
 		await expect(provider.download("file-temporary-failure")).rejects.not.toMatchObject({
 			name: "StorageObjectNotFoundError",
 		});
+		await expect(provider.delete("bad-id")).rejects.toThrow(/400/);
 	});
 
 	it("getExternalDownloadUrl 返回外部 URL", async () => {

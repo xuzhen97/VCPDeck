@@ -96,4 +96,37 @@ describe("ReleaseCleanupCard", () => {
 		expect(api.cleanupPreview).toHaveBeenCalledTimes(2);
 		expect(await screen.findByText(/本轮清理完成/)).toBeVisible();
 	});
+
+	it("存在失败项时以错误样式展示问题版本与错误码", async () => {
+		const user = userEvent.setup();
+		const { api } = renderCard();
+		api.cleanupRun.mockResolvedValueOnce({
+			startedAt: "2026-08-29T00:00:00.000Z",
+			finishedAt: "2026-08-29T00:00:01.000Z",
+			cleanedItems: 0,
+			cleanedBytes: 0,
+			alreadyMissing: 0,
+			failed: 1,
+			skipped: 0,
+			providerUnavailable: 0,
+			retryable: true,
+			issues: [
+				{
+					version: "0.18.2",
+					platform: "win-x64",
+					code: "RELEASE_CLEANUP_DELETE_FAILED",
+				},
+			],
+		});
+
+		await screen.findByText("0.1.0");
+		await user.click(screen.getByRole("button", { name: "立即按策略清理" }));
+		await user.click(screen.getByRole("button", { name: "确认执行清理" }));
+
+		const summary = await screen.findByText(/本轮清理完成/);
+		expect(summary.closest("div")).toHaveClass("text-red-400");
+		expect(
+			screen.getByText("0.18.2 / win-x64：RELEASE_CLEANUP_DELETE_FAILED"),
+		).toBeVisible();
+	});
 });

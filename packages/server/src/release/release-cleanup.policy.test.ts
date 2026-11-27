@@ -159,4 +159,27 @@ describe("computeReleaseCleanupPlan", () => {
 		expect(plan.candidates[0]?.providerState).toBe("provider_unavailable");
 		expect(plan.candidates[0]?.archive.size).toBe(100);
 	});
+
+	it("无 storage 元数据的早期本地构件在当前后端为 alibaba 时仍标记为 ready", () => {
+		const plan = computeReleaseCleanupPlan({
+			releases: [
+				release("0.7.2", ReleaseStatus.DONE, recentDate),
+				release("0.7.1", ReleaseStatus.DONE, recentDate),
+				release("0.7.0", ReleaseStatus.DONE, recentDate),
+				release("0.6.17", ReleaseStatus.DONE, oldDate, {
+					"win-x64": archive("win-x64"),
+					"linux-x64": archive("linux-x64"),
+				}),
+			],
+			now,
+			currentServerVersion: "9.9.9",
+			latestTargetVersion: null,
+			activeReleaseVersion: null,
+			backendKind: "alibaba",
+		});
+		expect(plan.candidates).toHaveLength(2);
+		expect(plan.candidates.every((item) => item.providerState === "ready")).toBe(
+			true,
+		);
+	});
 });

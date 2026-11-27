@@ -155,9 +155,36 @@ export function ReleaseCleanupCard({
 					)}
 					{runError && <p role="alert" className="text-sm text-red-400">{runError}</p>}
 					{result && (
-						<p className="text-sm text-emerald-400">
-							本轮清理完成：清理 {result.cleanedItems} 项，回收 {formatSize(result.cleanedBytes)}；已不存在 {result.alreadyMissing} 项；失败 {result.failed} 项，跳过 {result.skipped} 项；Provider 不可用 {result.providerUnavailable} 项。
-						</p>
+						<div
+							className={
+								result.failed > 0
+									? "space-y-1 text-sm text-red-400"
+									: result.providerUnavailable > 0
+										? "space-y-1 text-sm text-amber-400"
+										: "space-y-1 text-sm text-emerald-400"
+							}
+						>
+							<p>
+								本轮清理完成：清理 {result.cleanedItems} 项，回收{" "}
+								{formatSize(result.cleanedBytes)}；已不存在{" "}
+								{result.alreadyMissing} 项；失败 {result.failed} 项，跳过{" "}
+								{result.skipped} 项；Provider 不可用{" "}
+								{result.providerUnavailable} 项。
+							</p>
+							{result.issues.length > 0 && (
+								<ul className="list-inside list-disc text-xs opacity-90">
+									{result.issues.map((issue, idx) => (
+										<li
+											key={`${issue.version ?? "session"}-${issue.platform ?? "all"}-${issue.code}-${idx}`}
+										>
+											{[issue.version, issue.platform].filter(Boolean).join(" / ") ||
+												"上传会话"}
+											：{issue.code}
+										</li>
+									))}
+								</ul>
+							)}
+						</div>
 					)}
 				</CardContent>
 			</Card>

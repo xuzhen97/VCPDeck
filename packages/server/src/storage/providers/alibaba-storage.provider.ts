@@ -58,6 +58,28 @@ function rewriteAlibabaDownloadUrl(url: string): string {
 		: url;
 }
 
+/**
+ * 判断阿里云盘 OpenAPI 错误是否明确表示目标文件/对象已不存在。
+ * 阿里云盘在 getDownloadUrl/delete 等接口上常返回 HTTP 400 + code=NotFound.File，
+ * 不能只按 HTTP 404 或带空格的 "not found" 判断。
+ */
+function isAlibabaObjectNotFound(error: unknown): boolean {
+	if (error instanceof AlibabaOpenApiError) {
+		if (error.status === 404) return true;
+		if (
+			error.status === 400 &&
+			/"code"\s*:\s*"(?:NotFound\.[A-Za-z0-9_]+|FileNotFound)"/i.test(
+				error.message,
+			)
+		) {
+			return true;
+		}
+		return false;
+	}
+	const msg = error instanceof Error ? error.message : String(error);
+	return /\b404\b|not found/i.test(msg);
+}
+
 /** 刷新后需要持久化的 token 字段 */
 export interface TokenPersistence {
 	accessToken: string;
@@ -464,7 +486,7 @@ export class AlibabaStorageProvider implements StorageProvider {
 				fileId: key,
 			});
 		} catch (error) {
-			if (error instanceof AlibabaOpenApiError && error.status === 404) {
+			if (isAlibabaObjectNotFound(error)) {
 				throw new StorageObjectNotFoundError();
 			}
 			throw error;
@@ -511,9 +533,7 @@ export class AlibabaStorageProvider implements StorageProvider {
 		try {
 			await client.deleteFile({ driveId: rt.driveId, fileId: key });
 		} catch (err) {
-			// 404 视为已删除
-			const msg = err instanceof Error ? err.message : String(err);
-			if (!/404|not found/i.test(msg)) throw err;
+			if (!isAlibabaObjectNotFound(err)) throw err;
 		}
 	}
 

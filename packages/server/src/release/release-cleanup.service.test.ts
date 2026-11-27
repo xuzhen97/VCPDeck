@@ -287,6 +287,30 @@ describe("ReleaseCleanupService", () => {
 		expect(result.providerUnavailable).toBe(1);
 	});
 
+	it("无 storage 元数据的本地构件与遗留 deleting 在 alibaba 后端下仍可清理并统计 alreadyMissing", async () => {
+		const item = release({
+			version: "0.6.17",
+			archives: {
+				"win-x64": archive("win-x64", "deleting"),
+				"linux-x64": archive("linux-x64", "available"),
+			},
+		});
+		const { service, storage, removeLocal, releaseService, rows } = fixture(
+			[item],
+			{ backend: "alibaba" },
+		);
+		rows.splice(0);
+
+		const result = await service.run();
+
+		expect(storage.delete).not.toHaveBeenCalled();
+		expect(removeLocal).toHaveBeenCalledTimes(2);
+		expect(releaseService.finishArchiveCleanup).toHaveBeenCalledTimes(2);
+		expect(result.cleanedItems).toBe(2);
+		expect(result.alreadyMissing).toBe(2);
+		expect(result.providerUnavailable).toBe(0);
+	});
+
 	it("并发 run 返回 RELEASE_CLEANUP_BUSY", async () => {
 		const { service, removeLocal } = fixture();
 		let releaseDelete: () => void = () => undefined;

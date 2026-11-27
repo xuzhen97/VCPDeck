@@ -50,6 +50,21 @@ export interface ReleaseCleanupServiceOptions {
 	removeLocal?: (path: string) => Promise<void>;
 }
 
+/** 提取不含对象 key、URL 或外部响应正文的脱敏错误摘要，供服务端日志排查使用。 */
+function safeCleanupErrorSummary(error: unknown): string {
+	if (!(error instanceof Error)) return "unknown error";
+	const errObj = error as { status?: unknown; code?: unknown };
+	const parts = [error.name];
+	if (typeof errObj.status === "number") parts.push(`status=${errObj.status}`);
+	if (typeof errObj.code === "string" && /^[A-Za-z0-9._-]+$/.test(errObj.code)) {
+		parts.push(`code=${errObj.code}`);
+	} else {
+		const codeMatch = /"code"\s*:\s*"([A-Za-z0-9._-]+)"/.exec(error.message);
+		if (codeMatch?.[1]) parts.push(`code=${codeMatch[1]}`);
+	}
+	return parts.join(" ");
+}
+
 /** Server Release archive 与直传会话清理协调器。 */
 @Injectable()
 export class ReleaseCleanupService implements OnModuleInit, OnModuleDestroy {
@@ -156,12 +171,19 @@ export class ReleaseCleanupService implements OnModuleInit, OnModuleDestroy {
 		trigger: "startup" | "release_done" | "scheduled",
 	): Promise<void> {
 		try {
-			await this.run();
+			const result = await this.run();
+			if (result.failed > 0 || result.providerUnavailable > 0) {
+				this.logger.warn(
+					`Release cleanup completed with issues (trigger=${trigger}, cleaned=${result.cleanedItems}, failed=${result.failed}, providerUnavailable=${result.providerUnavailable})`,
+				);
+			}
 		} catch (error) {
 			if (error instanceof ReleaseError && error.code === "RELEASE_CLEANUP_BUSY") {
 				return;
 			}
-			this.logger.warn(`Release cleanup failed (trigger=${trigger})`);
+			this.logger.warn(
+				`Release cleanup failed (trigger=${trigger}, ${safeCleanupErrorSummary(error)})`,
+			);
 		}
 	}
 
@@ -267,7 +289,10 @@ export class ReleaseCleanupService implements OnModuleInit, OnModuleDestroy {
 			}
 			result.cleanedItems++;
 			result.cleanedBytes += candidate.archive.size + deltaBytes;
-		} catch {
+		} catch (error) {
+			this.logger.warn(
+				`Release archive cleanup failed (${candidate.version}/${candidate.platform}, ${safeCleanupErrorSummary(error)})`,
+			);
 			await this.releases.restoreArchiveAfterCleanup(
 				candidate.version,
 				candidate.platform,
@@ -294,8 +319,7 @@ export class ReleaseCleanupService implements OnModuleInit, OnModuleDestroy {
 				result.skipped++;
 				continue;
 			}
-			const provider = archive.storage?.provider ?? "local";
-			if (provider !== backendKind) {
+			if (archive.storage && archive.storage.provider !== backendKind) {
 				result.providerUnavailable++;
 				result.issues.push({
 					version: entry.version,
@@ -313,7 +337,9 @@ export class ReleaseCleanupService implements OnModuleInit, OnModuleDestroy {
 				if (archive.storage) {
 					await this.storage.delete(archive.storage.key);
 				} else {
-					await this.removeLocal(releaseZipPath(entry.version, entry.platform));
+					const localPath = releaseZipPath(entry.version, entry.platform);
+					if (!existsSync(localPath)) result.alreadyMissing++;
+					await this.removeLocal(localPath);
 				}
 				if (
 					await this.releases.finishArchiveCleanup(
@@ -325,7 +351,10 @@ export class ReleaseCleanupService implements OnModuleInit, OnModuleDestroy {
 					result.cleanedItems++;
 					result.cleanedBytes += archive.size + deltaBytes;
 				}
-			} catch {
+			} catch (error) {
+				this.logger.warn(
+					`Release archive recoverDeleting failed (${entry.version}/${entry.platform}, ${safeCleanupErrorSummary(error)})`,
+				);
 				await this.releases.restoreArchiveAfterCleanup(
 					entry.version,
 					entry.platform,
@@ -369,7 +398,10 @@ export class ReleaseCleanupService implements OnModuleInit, OnModuleDestroy {
 				await this.uploadSessions.delete({ where: { id: session.id } });
 				result.cleanedItems++;
 				result.cleanedBytes += session.size;
-			} catch {
+			} catch (error) {
+				this.logger.warn(
+					`Release upload session cleanup failed (${session.version}, ${safeCleanupErrorSummary(error)})`,
+				);
 				result.failed++;
 				result.retryable = true;
 				result.issues.push({
@@ -387,7 +419,10 @@ export class ReleaseCleanupService implements OnModuleInit, OnModuleDestroy {
 			try {
 				await this.uploadSessions.delete({ where: { id: session.id } });
 				result.cleanedItems++;
-			} catch {
+			} catch (error) {
+				this.logger.warn(
+					`Completed release upload session cleanup failed (${session.version}, ${safeCleanupErrorSummary(error)})`,
+				);
 				result.failed++;
 				result.retryable = true;
 				result.issues.push({

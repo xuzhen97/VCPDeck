@@ -2,6 +2,15 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
+## [0.26.3] - 2026-11-27
+
+### Fixed
+
+- **修复历史 Release 存储清理卡死与无 `storage` 本地构件误判 `Provider 不可用`**：
+  - `AlibabaStorageProvider` 新增 `isAlibabaObjectNotFound`，将阿里云盘 OpenAPI 返回的 HTTP `400` + `NotFound.File` / `NotFound.FileId`（无空格驼峰错误码）识别为对象不存在：`delete()` 幂等视作已删除，避免 `0.18.x` 等网盘对象已失效的历史 Release 反复清理失败并回滚为 `available`；`download()` 同步映射为 `StorageObjectNotFoundError`。
+  - `computeReleaseCleanupPlan` 与 `ReleaseCleanupService.recoverDeleting` 不再把无 `archive.storage` 元数据的早期 Local 构件与当前激活 `StorageProvider`（如 `alibaba`）强绑定，统一走服务端本地目录清理并在文件缺失时计入 `alreadyMissing`。
+  - `ReleaseCleanupService` 清理失败与自动清理异常项补充脱敏日志摘要（仅记录错误名、HTTP 状态和 error code）；前端 `ReleaseCleanupCard` 在存在失败项或 `Provider 不可用` 时切换告警样式并展开问题明细。
+
 ## [0.26.2] - 2026-11-27
 
 ### Fixed
