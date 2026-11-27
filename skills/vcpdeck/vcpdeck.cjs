@@ -40,7 +40,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.24.1";
+    exports2.VERSION = "0.25.0";
   }
 });
 
@@ -279,10 +279,13 @@ var require_release_target = __commonJS({
   "../shared/dist/release-target.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
-    exports2.RELEASE_PLATFORMS = exports2.REQUIRED_RELEASE_PLATFORMS = void 0;
+    exports2.RELEASE_PLATFORMS = exports2.RUNTIME_PLATFORMS = exports2.REQUIRED_RELEASE_PLATFORMS = void 0;
+    exports2.isRuntimePlatform = isRuntimePlatform;
+    exports2.parseRuntimePlatform = parseRuntimePlatform;
     exports2.isReleasePlatform = isReleasePlatform;
     exports2.parseReleasePlatform = parseReleasePlatform;
     exports2.clientReleasePlatform = clientReleasePlatform;
+    exports2.releaseFileApplies = releaseFileApplies;
     exports2.parseMuslReleaseTarget = parseMuslReleaseTarget;
     exports2.selectClientReleaseArchive = selectClientReleaseArchive;
     var update_js_1 = require_update();
@@ -290,22 +293,37 @@ var require_release_target = __commonJS({
       "win-x64",
       "linux-x64"
     ];
-    exports2.RELEASE_PLATFORMS = [
+    exports2.RUNTIME_PLATFORMS = [
       "win-x64",
       "linux-x64",
       "linux-x64-musl"
+    ];
+    function isRuntimePlatform(value2) {
+      return typeof value2 === "string" && exports2.RUNTIME_PLATFORMS.includes(value2);
+    }
+    function parseRuntimePlatform(value2) {
+      if (!isRuntimePlatform(value2)) {
+        throw new Error("platform \u5FC5\u987B\u4E3A win-x64\u3001linux-x64 \u6216 linux-x64-musl");
+      }
+      return value2;
+    }
+    exports2.RELEASE_PLATFORMS = [
+      "win-x64",
+      "linux-x64",
+      "linux-x64-musl",
+      "universal"
     ];
     function isReleasePlatform(value2) {
       return typeof value2 === "string" && exports2.RELEASE_PLATFORMS.includes(value2);
     }
     function parseReleasePlatform(value2) {
       if (!isReleasePlatform(value2)) {
-        throw new Error("platform \u5FC5\u987B\u4E3A win-x64\u3001linux-x64 \u6216 linux-x64-musl");
+        throw new Error("platform \u5FC5\u987B\u4E3A win-x64\u3001linux-x64\u3001linux-x64-musl \u6216 universal");
       }
       return value2;
     }
     function clientReleasePlatform(os, reported) {
-      if (reported !== void 0 && !isReleasePlatform(reported))
+      if (reported !== void 0 && !isRuntimePlatform(reported))
         return void 0;
       if (os.startsWith("win32")) {
         return reported === void 0 || reported === "win-x64" ? "win-x64" : void 0;
@@ -316,6 +334,27 @@ var require_release_target = __commonJS({
         return reported === "win-x64" ? void 0 : reported;
       }
       return void 0;
+    }
+    function releaseFileApplies(relPath, role, platform) {
+      if (relPath === "manifest.json" || relPath === "delta.json" || relPath.endsWith(".sig")) {
+        return false;
+      }
+      if (relPath.startsWith("launcher/"))
+        return true;
+      const rolePrefix = `${role}/`;
+      if (!relPath.startsWith(rolePrefix))
+        return false;
+      const frpPrefix = `${rolePrefix}dist/frp/`;
+      if (relPath.startsWith(frpPrefix)) {
+        const target = relPath.slice(frpPrefix.length).split("/")[0];
+        return target === platform || platform === "linux-x64-musl" && target === "linux-x64";
+      }
+      const nativePrefix = `${rolePrefix}native/`;
+      if (relPath.startsWith(nativePrefix)) {
+        const target = relPath.slice(nativePrefix.length).split("/")[0];
+        return target === platform;
+      }
+      return true;
     }
     var MUSL_RUNTIME_HOSTS = ["nodejs.org", "unofficial-builds.nodejs.org"];
     function isPlainRecord(value2) {
@@ -387,7 +426,7 @@ var require_update = __commonJS({
   "../shared/dist/update.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
-    exports2.ReleaseRetryErrorCode = exports2.ReleaseUploadErrorCode = exports2.ReleaseClientState = exports2.ReleaseStatus = exports2.ReleaseArtifactErrorCode = exports2.MIN_UPDATE_PLAN_LAUNCHER_VERSION = exports2.CONTROL_PROTOCOL_VERSION = void 0;
+    exports2.ReleaseRetryErrorCode = exports2.ReleaseUploadErrorCode = exports2.ReleaseClientState = exports2.ReleaseStatus = exports2.LAUNCHER_FEATURES = exports2.ReleaseArtifactErrorCode = exports2.MIN_UPDATE_PLAN_LAUNCHER_VERSION = exports2.CONTROL_PROTOCOL_VERSION = void 0;
     exports2.parseReleaseUploadCreateInput = parseReleaseUploadCreateInput;
     exports2.parseReleaseUploadPartRefresh = parseReleaseUploadPartRefresh;
     exports2.parseReleaseUploadComplete = parseReleaseUploadComplete;
@@ -395,6 +434,8 @@ var require_update = __commonJS({
     exports2.canonicalReleaseManifestJson = canonicalReleaseManifestJson;
     exports2.parseReleaseFileEntry = parseReleaseFileEntry;
     exports2.parseReleaseDeltaManifest = parseReleaseDeltaManifest;
+    exports2.parseReleaseArtifactDeps = parseReleaseArtifactDeps;
+    exports2.parseLauncherFeatures = parseLauncherFeatures;
     exports2.isReleaseArchiveAvailable = isReleaseArchiveAvailable;
     exports2.hasAllReleaseArchives = hasAllReleaseArchives;
     exports2.isCatchUpTarget = isCatchUpTarget;
@@ -410,8 +451,10 @@ var require_update = __commonJS({
       FILE_HASH_MISMATCH: "FILE_HASH_MISMATCH",
       DELTA_BASELINE_UNAVAILABLE: "DELTA_BASELINE_UNAVAILABLE",
       ASSEMBLE_FAILED: "ASSEMBLE_FAILED",
-      RELEASE_ARTIFACTS_INCOMPLETE: "RELEASE_ARTIFACTS_INCOMPLETE"
+      RELEASE_ARTIFACTS_INCOMPLETE: "RELEASE_ARTIFACTS_INCOMPLETE",
+      DEPS_INSTALL_FAILED: "DEPS_INSTALL_FAILED"
     };
+    exports2.LAUNCHER_FEATURES = ["universal-layout", "deps-cache"];
     var ReleaseStatus2;
     (function(ReleaseStatus3) {
       ReleaseStatus3["UPLOADED"] = "uploaded";
@@ -532,7 +575,8 @@ var require_update = __commonJS({
       "launcherMinVersion",
       "launcher",
       "sha256",
-      "artifacts"
+      "artifacts",
+      "layout"
     ];
     function isSafeReleaseFilePath(path) {
       if (typeof path !== "string" || path.length === 0)
@@ -607,6 +651,75 @@ var require_update = __commonJS({
         fromVersion: value2.fromVersion,
         files: value2.files.map(parseReleaseFileEntry)
       };
+    }
+    function parseReleaseArtifactDeps(value2) {
+      if (!isRecord3(value2) || typeof value2.mode !== "string") {
+        throw new Error("deps \u5FC5\u987B\u4E3A\u542B mode \u7684\u5BF9\u8C61");
+      }
+      if (value2.mode === "bundled") {
+        if (!hasOnlyKeys(value2, ["mode"])) {
+          throw new Error("bundled \u6A21\u5F0F\u4E0D\u5F97\u542B\u989D\u5916\u5B57\u6BB5");
+        }
+        return { mode: "bundled" };
+      }
+      if (value2.mode === "vendored") {
+        if (!hasOnlyKeys(value2, ["mode", "dir"])) {
+          throw new Error("vendored \u6A21\u5F0F\u5FC5\u987B\u4E14\u53EA\u80FD\u5305\u542B mode/dir");
+        }
+        if (typeof value2.dir !== "string" || value2.dir.length === 0 || value2.dir.length > 256 || !isSafeReleaseFilePath(value2.dir)) {
+          throw new Error("deps.dir \u5E94\u4E3A\u5B89\u5168\u76F8\u5BF9 POSIX \u8DEF\u5F84");
+        }
+        return { mode: "vendored", dir: value2.dir };
+      }
+      if (value2.mode === "npm") {
+        if (!hasOnlyKeys(value2, [
+          "mode",
+          "packageJson",
+          "lockfile",
+          "hash",
+          "verifyEntries"
+        ])) {
+          throw new Error("npm \u6A21\u5F0F\u5FC5\u987B\u4E14\u53EA\u80FD\u5305\u542B mode/packageJson/lockfile/hash/verifyEntries");
+        }
+        if (typeof value2.packageJson !== "string" || !isSafeReleaseFilePath(value2.packageJson)) {
+          throw new Error("deps.packageJson \u5E94\u4E3A\u5B89\u5168\u76F8\u5BF9\u8DEF\u5F84");
+        }
+        if (typeof value2.lockfile !== "string" || !isSafeReleaseFilePath(value2.lockfile)) {
+          throw new Error("deps.lockfile \u5E94\u4E3A\u5B89\u5168\u76F8\u5BF9\u8DEF\u5F84");
+        }
+        if (typeof value2.hash !== "string" || !/^[a-f0-9]{64}$/.test(value2.hash)) {
+          throw new Error("deps.hash \u5E94\u4E3A 64 \u4F4D\u5C0F\u5199\u5341\u516D\u8FDB\u5236");
+        }
+        if (!Array.isArray(value2.verifyEntries) || value2.verifyEntries.length === 0 || value2.verifyEntries.length > 32 || value2.verifyEntries.some((entry) => typeof entry !== "string" || !isSafeReleaseFilePath(entry))) {
+          throw new Error("deps.verifyEntries \u5E94\u4E3A 1-32 \u6761\u5B89\u5168\u76F8\u5BF9\u8DEF\u5F84");
+        }
+        return {
+          mode: "npm",
+          packageJson: value2.packageJson,
+          lockfile: value2.lockfile,
+          hash: value2.hash,
+          verifyEntries: [...value2.verifyEntries]
+        };
+      }
+      throw new Error("deps.mode \u5FC5\u987B\u4E3A bundled\u3001vendored \u6216 npm");
+    }
+    function parseLauncherFeatures(value2) {
+      if (!Array.isArray(value2) || value2.length > 16) {
+        throw new Error("launcherFeatures \u5FC5\u987B\u4E3A\u957F\u5EA6 0-16 \u7684\u6570\u7EC4");
+      }
+      const out = [];
+      const seen = /* @__PURE__ */ new Set();
+      for (const item of value2) {
+        if (typeof item !== "string" || !exports2.LAUNCHER_FEATURES.includes(item)) {
+          throw new Error(`launcherFeatures \u542B\u672A\u77E5\u7279\u6027: ${String(item)}`);
+        }
+        const feature = item;
+        if (!seen.has(feature)) {
+          seen.add(feature);
+          out.push(feature);
+        }
+      }
+      return out;
     }
     function isReleaseArchiveAvailable(archive) {
       return Boolean(archive && (archive.availability === void 0 || archive.availability === "available"));
@@ -2237,6 +2350,7 @@ var require_machine_register = __commonJS({
     exports2.parseMachineRegister = parseMachineRegister;
     var frp_runtime_js_1 = require_frp_runtime();
     var release_target_js_1 = require_release_target();
+    var update_js_1 = require_update();
     var git_ssh_js_1 = require_git_ssh();
     var tailnet_js_1 = require_tailnet();
     var MAX_CLIENT_ID = 128;
@@ -2466,6 +2580,9 @@ var require_machine_register = __commonJS({
       }
       if (value2.releasePlatform !== void 0) {
         result.releasePlatform = (0, release_target_js_1.parseReleasePlatform)(value2.releasePlatform);
+      }
+      if (value2.launcherFeatures !== void 0) {
+        result.launcherFeatures = (0, update_js_1.parseLauncherFeatures)(value2.launcherFeatures);
       }
       if (value2.installation !== void 0) {
         result.installation = parseMachineInstallation(value2.installation);
@@ -17702,6 +17819,8 @@ var VERSION_INPUT_RE = /^\d+\.\d+\.\d+$/;
 var DEFAULT_WAIT_TIMEOUT_SECONDS3 = 1800;
 var DEFAULT_POLL_INTERVAL_MS = 5e3;
 var DEFAULT_REQUEST_TIMEOUT_MS = 15e3;
+var DEFAULT_PART_UPLOAD_CONCURRENCY = 4;
+var PRE_FULL_UPLOAD_CONCURRENCY = 3;
 async function runReleaseCommand(subcommand, argv, context = {}) {
   if (subcommand === "upload") {
     await runUploadCommand(argv, context);
@@ -17844,8 +17963,24 @@ async function uploadRelease(zipPaths, environment, log, context) {
   ].sort();
   let firstFullPending = true;
   const ordered = zipPaths.map((zipPath, index) => ({ zipPath, index, archive: archives[index] })).sort((a, b) => uploadOrderRank(a.archive) - uploadOrderRank(b.archive) || a.index - b.index);
-  for (const { zipPath, archive } of ordered) {
-    const isFirstFull = archive.artifactKind === "full" && archive.platform !== "linux-x64-musl" && firstFullPending;
+  const muslItems = ordered.filter(({ archive }) => uploadOrderRank(archive) === 0);
+  const deltaItems = ordered.filter(({ archive }) => uploadOrderRank(archive) === 1);
+  const fullItems = ordered.filter(({ archive }) => uploadOrderRank(archive) === 2);
+  for (const { zipPath, archive } of muslItems) {
+    await uploadOne(client, zipPath, log, context, archive);
+  }
+  if (deltaItems.length > 0) {
+    let deltaIndex = 0;
+    const workers = Array.from({ length: Math.min(PRE_FULL_UPLOAD_CONCURRENCY, deltaItems.length) }, async () => {
+      while (deltaIndex < deltaItems.length) {
+        const { zipPath, archive } = deltaItems[deltaIndex++];
+        await uploadOne(client, zipPath, log, context, archive);
+      }
+    });
+    await Promise.all(workers);
+  }
+  for (const { zipPath, archive } of fullItems) {
+    const isFirstFull = firstFullPending;
     if (isFirstFull)
       firstFullPending = false;
     await uploadOne(client, zipPath, log, context, {
@@ -18131,30 +18266,39 @@ async function legacyUpload(client, zipPath, version, platform, sha256) {
   });
   return release;
 }
-async function uploadDirectArchive(client, zipPath, platform, size, expectedSha256, session, log, context) {
+async function uploadDirectArchive(client, zipPath, platform, size, _expectedSha256, session, log, context) {
   const expectedParts = Math.ceil(size / session.partSize);
   const parts2 = [...session.parts].sort((a, b) => a.partNumber - b.partNumber);
   if (session.partSize < 1 || parts2.length !== expectedParts || parts2.some((part, index) => part.partNumber !== index + 1 || !isSafeDirectUploadUrl(part.url))) {
     throw new Error("Server \u8FD4\u56DE\u7684 Release \u76F4\u4F20\u5206\u7247\u4E0D\u5B8C\u6574\u6216 URL \u4E0D\u5B89\u5168");
   }
+  const initialStat = await (0, import_promises4.stat)(zipPath);
   const handle = await (0, import_promises4.open)(zipPath, "r");
-  const uploadedHash = (0, import_node_crypto2.createHash)("sha256");
+  const concurrency = Math.max(1, Math.min(parts2.length, context.partConcurrency ?? DEFAULT_PART_UPLOAD_CONCURRENCY));
+  let nextIndex = 0;
+  let completedBytes = 0;
   try {
-    for (const part of parts2) {
-      const start = (part.partNumber - 1) * session.partSize;
-      const length = Math.min(session.partSize, size - start);
-      const bytes = Buffer.allocUnsafe(length);
-      const { bytesRead } = await handle.read(bytes, 0, length, start);
-      if (bytesRead !== length)
-        throw new Error(`\u8BFB\u53D6\u5206\u7247 ${part.partNumber} \u4E0D\u5B8C\u6574`);
-      uploadedHash.update(bytes);
-      await putDirectPart(client, session.sessionId, part.partNumber, part.url, bytes, context);
-      log(`[vcpdeck] ${platform} \u76F4\u4F20\u8FDB\u5EA6 ${Math.min(100, (start + length) / size * 100).toFixed(1)}%`);
-    }
+    const workers = Array.from({ length: concurrency }, async () => {
+      while (nextIndex < parts2.length) {
+        const part = parts2[nextIndex++];
+        const start = (part.partNumber - 1) * session.partSize;
+        const length = Math.min(session.partSize, size - start);
+        const bytes = Buffer.allocUnsafe(length);
+        const { bytesRead } = await handle.read(bytes, 0, length, start);
+        if (bytesRead !== length) {
+          throw new Error(`\u8BFB\u53D6\u5206\u7247 ${part.partNumber} \u4E0D\u5B8C\u6574`);
+        }
+        await putDirectPart(client, session.sessionId, part.partNumber, part.url, bytes, context);
+        completedBytes += length;
+        log(`[vcpdeck] ${platform} \u76F4\u4F20\u8FDB\u5EA6 ${Math.min(100, completedBytes / size * 100).toFixed(1)}%`);
+      }
+    });
+    await Promise.all(workers);
   } finally {
     await handle.close();
   }
-  if (uploadedHash.digest("hex") !== expectedSha256) {
+  const finalStat = await (0, import_promises4.stat)(zipPath);
+  if (finalStat.size !== initialStat.size || finalStat.mtimeMs !== initialStat.mtimeMs) {
     throw new Error("\u6784\u4EF6\u5728\u8BA1\u7B97 SHA-256 \u540E\u53D1\u751F\u53D8\u5316\uFF0C\u62D2\u7EDD\u5B8C\u6210\u4E0A\u4F20");
   }
 }
