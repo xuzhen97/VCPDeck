@@ -13,6 +13,7 @@ import { FeatureModule } from "./feature/feature.module.js";
 import { AgentRegistryModule } from "./agent-registry/agent-registry.module.js";
 import { TaskModule } from "./task/task.module.js";
 import { A2aModule } from "./a2a/a2a.module.js";
+import { McpModule } from "./mcp/mcp.module.js";
 
 @Module({
 	imports: [
@@ -30,6 +31,7 @@ import { A2aModule } from "./a2a/a2a.module.js";
 		AgentRegistryModule,
 		TaskModule,
 		A2aModule,
+		McpModule,
 	],
 })
 export class AppModule {}

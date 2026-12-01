@@ -8,6 +8,7 @@ import { PrismaService } from "./prisma/prisma.service.js";
 import { FrpsInstancesService } from "./frp/frp-instances.service.js";
 import { FrpReconciliationService } from "./frp/frp-reconciliation.service.js";
 import { ReleaseOrchestrator } from "./release/release.orchestrator.js";
+import { McpAdminService } from "./mcp/mcp-admin.service.js";
 import { randomUUID } from "node:crypto";
 import * as bcrypt from "bcryptjs";
 import { FrontendOriginIoAdapter } from "./static/frontend-origin.adapter.js";
@@ -102,6 +103,13 @@ async function bootstrap() {
 		});
 		console.log("[bootstrap] default storage backend: local");
 	}
+
+	await app
+		.get(McpAdminService)
+		.ensureBuiltinDefaults()
+		.catch((e: unknown) => {
+			console.error("[mcp] 初始化默认内建 MCP 目录失败", e);
+		});
 
 	const port = resolvePort();
 	await app.listen(port);

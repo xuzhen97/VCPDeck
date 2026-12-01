@@ -1225,3 +1225,6 @@ export * from "./a2a.js";
 export * from "./acp.js";
 export * from "./task-client.js";
 
+// ── MCP Server 与懒加载 Gateway 契约（ADR-0068） ──
+export * from "./mcp.js";
+

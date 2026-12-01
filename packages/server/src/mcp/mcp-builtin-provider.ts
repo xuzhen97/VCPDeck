@@ -1,0 +1,593 @@
+/**
+ * VCPDeck 内建 MCP Provider（`builtin://vcpdeck`，ADR-0068）。
+ *
+ * 直接注入 Server 领域 Services，将机器、功能目录、Job 执行、远程文件、FRP 与 A2A Task
+ * 收敛为高内聚的 MCP Tools（不走 HTTP 环回，不越过既有能力与校验边界）。
+ */
+import { Inject, Injectable } from "@nestjs/common";
+import {
+	JobStatus,
+	JobType,
+	MCP_ERROR_CODES,
+	parseFileJobPayload,
+	type ActorContext,
+	type McpCallToolResult,
+	type McpToolRiskLevel,
+} from "@vcpdeck/shared";
+import { ClientService } from "../client/client.service.js";
+import { ClientGateway } from "../events/client.gateway.js";
+import { FeatureService } from "../feature/feature.service.js";
+import { FrpService } from "../frp/frp.service.js";
+import { JobLogService } from "../job/job-log.service.js";
+import { JobService } from "../job/job.service.js";
+import { TaskService } from "../task/task.service.js";
+import { mcpServiceError } from "./mcp-crypto.js";
+import type { UpstreamToolItem } from "./mcp-upstream-client.js";
+
+const DEFAULT_WAIT_MS = 15_000;
+const MAX_WAIT_MS = 60_000;
+const TERMINAL_JOB_STATUSES = new Set<string>([
+	JobStatus.DONE,
+	JobStatus.ERROR,
+	JobStatus.CANCELLED,
+	JobStatus.DISCONNECTED,
+]);
+
+export interface BuiltinToolSpec extends UpstreamToolItem {
+	riskLevel: McpToolRiskLevel;
+	handler: (
+		args: Record<string, unknown>,
+		actor: ActorContext,
+		signal?: AbortSignal,
+	) => Promise<unknown>;
+}
+
+function asOptionalString(value: unknown): string | undefined {
+	return typeof value === "string" && value.trim().length > 0
+		? value.trim()
+		: undefined;
+}
+
+function asRequiredString(value: unknown, field: string): string {
+	if (typeof value !== "string" || value.trim().length === 0) {
+		throw mcpServiceError(
+			MCP_ERROR_CODES.INVALID_TOOL_ARGS,
+			`缺少或无效的字符串参数: ${field}`,
+			400,
+		);
+	}
+	return value.trim();
+}
+
+function asOptionalInt(
+	value: unknown,
+	fallback: number,
+	min: number,
+	max: number,
+): number {
+	if (value === undefined) return fallback;
+	if (typeof value !== "number" || !Number.isInteger(value)) {
+		return fallback;
+	}
+	return Math.min(max, Math.max(min, value));
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+	return new Promise((resolve) => {
+		if (signal?.aborted) {
+			resolve();
+			return;
+		}
+		const timer = setTimeout(resolve, ms);
+		signal?.addEventListener(
+			"abort",
+			() => {
+				clearTimeout(timer);
+				resolve();
+			},
+			{ once: true },
+		);
+	});
+}
+
+@Injectable()
+export class McpBuiltinProvider {
+	private readonly specs: BuiltinToolSpec[];
+	private readonly byName = new Map<string, BuiltinToolSpec>();
+
+	constructor(
+		@Inject(ClientService) private readonly clients: ClientService,
+		@Inject(FeatureService) private readonly features: FeatureService,
+		@Inject(JobService) private readonly jobs: JobService,
+		@Inject(JobLogService) private readonly jobLogs: JobLogService,
+		@Inject(ClientGateway) private readonly gateway: ClientGateway,
+		@Inject(FrpService) private readonly frp: FrpService,
+		@Inject(TaskService) private readonly tasks: TaskService,
+	) {
+		this.specs = this.buildSpecs();
+		for (const spec of this.specs) {
+			this.byName.set(spec.rawName, spec);
+		}
+	}
+
+	/** 返回内建工具目录供同步写入缓存。 */
+	listTools(): BuiltinToolSpec[] {
+		return this.specs;
+	}
+
+	/** 执行内建工具并封装为标准 MCP CallToolResult。 */
+	async callTool(
+		rawName: string,
+		args: Record<string, unknown>,
+		actor: ActorContext,
+		signal?: AbortSignal,
+	): Promise<McpCallToolResult> {
+		const spec = this.byName.get(rawName);
+		if (!spec) {
+			throw mcpServiceError(
+				MCP_ERROR_CODES.TOOL_NOT_FOUND,
+				`未找到内建工具: ${rawName}`,
+				404,
+			);
+		}
+		try {
+			const payload = await spec.handler(args, actor, signal);
+			const text =
+				typeof payload === "string" ? payload : JSON.stringify(payload, null, 2);
+			return { content: [{ type: "text", text }] };
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			return {
+				isError: true,
+				content: [{ type: "text", text: message }],
+			};
+		}
+	}
+
+	/** 支持通过 clientId 或机器别名 name 解析目标 Client。 */
+	private async resolveClientId(clientRef: string): Promise<string> {
+		const list = await this.clients.listAll();
+		const exactId = list.find((c) => c.clientId === clientRef);
+		if (exactId) return exactId.clientId;
+		const byName = list.find(
+			(c) => c.name.toLowerCase() === clientRef.toLowerCase(),
+		);
+		if (byName) return byName.clientId;
+		throw mcpServiceError(
+			MCP_ERROR_CODES.INVALID_TOOL_ARGS,
+			`未找到目标机器: ${clientRef}`,
+			404,
+		);
+	}
+
+	/** 创建、派发 Job 并短等收敛；超时仍在运行时优雅降级返回 running 状态与 jobId。 */
+	private async dispatchAndWaitJob(
+		params: {
+			clientId: string;
+			type: string;
+			payload: Record<string, unknown>;
+			timeout?: number;
+		},
+		actor: ActorContext,
+		waitMs: number,
+		signal?: AbortSignal,
+	): Promise<unknown> {
+		const { result, dispatch } = await this.jobs.create(params, actor);
+		if (dispatch) {
+			this.gateway.sendDispatch(dispatch);
+		}
+		if (waitMs <= 0) return result;
+
+		const deadline = Date.now() + waitMs;
+		let delay = 150;
+		while (Date.now() < deadline && !signal?.aborted) {
+			await sleep(delay, signal);
+			const info = await this.jobs.findById(result.jobId);
+			if (info && TERMINAL_JOB_STATUSES.has(info.status)) {
+				return info;
+			}
+			delay = Math.min(500, delay + 100);
+		}
+		return (await this.jobs.findById(result.jobId)) ?? result;
+	}
+
+	private buildSpecs(): BuiltinToolSpec[] {
+		return [
+			{
+				rawName: "list_machines",
+				riskLevel: "read",
+				description:
+					"列出 VCPDeck 管理的机器（含在线状态、OS、别名、能力摘要、公网注解与 Tailnet 地址）。",
+				inputSchema: {
+					type: "object",
+					properties: {
+						onlineOnly: {
+							type: "boolean",
+							description: "仅返回当前在线机器",
+						},
+						query: {
+							type: "string",
+							description: "按别名、hostname 或 OS 关键字过滤",
+						},
+					},
+				},
+				handler: async (args) => {
+					const onlineOnly = args.onlineOnly === true;
+					const q = asOptionalString(args.query)?.toLowerCase();
+					const list = onlineOnly
+						? await this.clients.listOnline()
+						: await this.clients.listAll();
+					const filtered = q
+						? list.filter(
+								(c) =>
+									c.name.toLowerCase().includes(q) ||
+									c.hostname.toLowerCase().includes(q) ||
+									c.os.toLowerCase().includes(q) ||
+									c.clientId.toLowerCase().includes(q),
+							)
+						: list;
+					return filtered.map((c) => ({
+						clientId: c.clientId,
+						name: c.name,
+						hostname: c.hostname,
+						os: c.os,
+						online: c.online,
+						clientVersion: c.clientVersion,
+						capabilities: c.capabilities,
+						tailnetIp: c.tailnet?.ipv4?.[0] ?? null,
+						annotations: c.annotations,
+						lastHeartbeatAt: c.lastHeartbeatAt,
+					}));
+				},
+			},
+			{
+				rawName: "get_machine",
+				riskLevel: "read",
+				description: "按 clientId 或机器别名获取单台机器的完整状态、磁盘与能力详情。",
+				inputSchema: {
+					type: "object",
+					required: ["client"],
+					properties: {
+						client: { type: "string", description: "clientId 或机器别名" },
+					},
+				},
+				handler: async (args) => {
+					const ref = asRequiredString(args.client, "client");
+					const clientId = await this.resolveClientId(ref);
+					const list = await this.clients.listAll();
+					return list.find((c) => c.clientId === clientId) ?? null;
+				},
+			},
+			{
+				rawName: "list_features",
+				riskLevel: "read",
+				description:
+					"查询机器上已沉淀的可复用功能条目（Feature Registry）及其调用契约与验证状态。",
+				inputSchema: {
+					type: "object",
+					properties: {
+						client: { type: "string", description: "可选：clientId 或机器别名" },
+						status: {
+							type: "string",
+							enum: ["draft", "active", "retired"],
+							description: "可选：按状态过滤",
+						},
+						page: { type: "integer", description: "页码（默认 1）" },
+						pageSize: { type: "integer", description: "每页条数（1–100，默认 20）" },
+					},
+				},
+				handler: async (args) => {
+					const clientRef = asOptionalString(args.client);
+					const clientId = clientRef
+						? await this.resolveClientId(clientRef)
+						: undefined;
+					const status = asOptionalString(args.status) as
+						| "draft"
+						| "active"
+						| "retired"
+						| undefined;
+					const page = asOptionalInt(args.page, 1, 1, 1000);
+					const pageSize = asOptionalInt(args.pageSize, 20, 1, 100);
+					return this.features.list({ clientId, status, page, pageSize });
+				},
+			},
+			{
+				rawName: "run_command",
+				riskLevel: "write",
+				description:
+					"在目标机器执行 shell 命令；默认最多同步等待 waitMs（默认 15s），超时仍在运行则返回 running 与 jobId。",
+				inputSchema: {
+					type: "object",
+					required: ["client", "command"],
+					properties: {
+						client: { type: "string", description: "clientId 或机器别名" },
+						command: { type: "string", description: "要执行的命令字符串" },
+						cwd: { type: "string", description: "可选：工作目录" },
+						timeoutMs: { type: "integer", description: "可选：命令超时毫秒数" },
+						waitMs: {
+							type: "integer",
+							description: "同步等待收敛毫秒数（0–60000，默认 15000）",
+						},
+					},
+				},
+				handler: async (args, actor, signal) => {
+					const clientId = await this.resolveClientId(
+						asRequiredString(args.client, "client"),
+					);
+					const command = asRequiredString(args.command, "command");
+					const cwd = asOptionalString(args.cwd);
+					const timeout =
+						args.timeoutMs !== undefined
+							? asOptionalInt(args.timeoutMs, 60_000, 1000, 3_600_000)
+							: undefined;
+					const waitMs = asOptionalInt(args.waitMs, DEFAULT_WAIT_MS, 0, MAX_WAIT_MS);
+					return this.dispatchAndWaitJob(
+						{
+							clientId,
+							type: JobType.EXEC,
+							payload: {
+								mode: "command",
+								command,
+								...(cwd ? { cwd } : {}),
+							},
+							...(timeout !== undefined ? { timeout } : {}),
+						},
+						actor,
+						waitMs,
+						signal,
+					);
+				},
+			},
+			{
+				rawName: "get_job",
+				riskLevel: "read",
+				description: "查询指定 Job 的最新状态、执行结果（stdout/stderr/file content）与安全错误。",
+				inputSchema: {
+					type: "object",
+					required: ["jobId"],
+					properties: {
+						jobId: { type: "string", description: "Job ID" },
+					},
+				},
+				handler: async (args) => {
+					const jobId = asRequiredString(args.jobId, "jobId");
+					const info = await this.jobs.findById(jobId);
+					if (!info) throw new Error(`未找到 Job: ${jobId}`);
+					return info;
+				},
+			},
+			{
+				rawName: "get_job_logs",
+				riskLevel: "read",
+				description: "读取指定 Job 的生命周期诊断事件链（不含命令与输出正文）。",
+				inputSchema: {
+					type: "object",
+					required: ["jobId"],
+					properties: {
+						jobId: { type: "string", description: "Job ID" },
+						since: { type: "integer", description: "增量游标 seq" },
+						limit: { type: "integer", description: "条数上限（1–200）" },
+					},
+				},
+				handler: async (args) => {
+					const jobId = asRequiredString(args.jobId, "jobId");
+					const since = asOptionalInt(args.since, 0, 0, 1_000_000);
+					const limit = asOptionalInt(args.limit, 100, 1, 200);
+					return this.jobLogs.list(jobId, { since, limit });
+				},
+			},
+			{
+				rawName: "cancel_job",
+				riskLevel: "write",
+				description: "请求取消尚未进入终态的 Job。",
+				inputSchema: {
+					type: "object",
+					required: ["jobId"],
+					properties: {
+						jobId: { type: "string", description: "Job ID" },
+					},
+				},
+				handler: async (args, actor) => {
+					const jobId = asRequiredString(args.jobId, "jobId");
+					const res = await this.jobs.cancel(jobId, actor);
+					if (res.needsDispatch && res.clientId) {
+						this.gateway.sendCancel(res.clientId, jobId);
+					}
+					return res;
+				},
+			},
+			{
+				rawName: "list_file_roots",
+				riskLevel: "read",
+				description: "获取目标机器允许浏览的根目录与快捷入口。",
+				inputSchema: {
+					type: "object",
+					required: ["client"],
+					properties: {
+						client: { type: "string", description: "clientId 或机器别名" },
+					},
+				},
+				handler: async (args, actor, signal) => {
+					const clientId = await this.resolveClientId(
+						asRequiredString(args.client, "client"),
+					);
+					const payload = parseFileJobPayload(JobType.FILE_ROOTS, {}, "request");
+					return this.dispatchAndWaitJob(
+						{ clientId, type: JobType.FILE_ROOTS, payload },
+						actor,
+						DEFAULT_WAIT_MS,
+						signal,
+					);
+				},
+			},
+			{
+				rawName: "list_files",
+				riskLevel: "read",
+				description: "列出目标机器指定目录下的文件与子目录。",
+				inputSchema: {
+					type: "object",
+					required: ["client", "rootDir", "path"],
+					properties: {
+						client: { type: "string", description: "clientId 或机器别名" },
+						rootDir: { type: "string", description: "根目录（可通过 list_file_roots 获取）" },
+						path: { type: "string", description: "相对或绝对目录路径" },
+					},
+				},
+				handler: async (args, actor, signal) => {
+					const clientId = await this.resolveClientId(
+						asRequiredString(args.client, "client"),
+					);
+					const payload = parseFileJobPayload(
+						JobType.FILE_LIST,
+						{
+							rootDir: asRequiredString(args.rootDir, "rootDir"),
+							path: asRequiredString(args.path, "path"),
+						},
+						"request",
+					);
+					return this.dispatchAndWaitJob(
+						{ clientId, type: JobType.FILE_LIST, payload },
+						actor,
+						DEFAULT_WAIT_MS,
+						signal,
+					);
+				},
+			},
+			{
+				rawName: "read_file",
+				riskLevel: "read",
+				description: "读取目标机器上的文本文件内容（受 VCPDeck 文本大小上限约束）。",
+				inputSchema: {
+					type: "object",
+					required: ["client", "rootDir", "path"],
+					properties: {
+						client: { type: "string", description: "clientId 或机器别名" },
+						rootDir: { type: "string", description: "根目录" },
+						path: { type: "string", description: "文件路径" },
+						maxBytes: { type: "integer", description: "可选：最大读取字节数" },
+					},
+				},
+				handler: async (args, actor, signal) => {
+					const clientId = await this.resolveClientId(
+						asRequiredString(args.client, "client"),
+					);
+					const payload = parseFileJobPayload(
+						JobType.FILE_READ_TEXT,
+						{
+							rootDir: asRequiredString(args.rootDir, "rootDir"),
+							path: asRequiredString(args.path, "path"),
+							...(args.maxBytes !== undefined ? { maxBytes: args.maxBytes } : {}),
+						},
+						"request",
+					);
+					return this.dispatchAndWaitJob(
+						{ clientId, type: JobType.FILE_READ_TEXT, payload },
+						actor,
+						DEFAULT_WAIT_MS,
+						signal,
+					);
+				},
+			},
+			{
+				rawName: "write_file",
+				riskLevel: "write",
+				description: "写入目标机器上的文本文件（支持乐观并发 mtime 检查或强制覆盖）。",
+				inputSchema: {
+					type: "object",
+					required: ["client", "rootDir", "path", "content"],
+					properties: {
+						client: { type: "string", description: "clientId 或机器别名" },
+						rootDir: { type: "string", description: "根目录" },
+						path: { type: "string", description: "文件路径" },
+						content: { type: "string", description: "文本正文" },
+						force: { type: "boolean", description: "是否强制覆盖" },
+						createOnly: { type: "boolean", description: "仅新建，存在则报错" },
+						expectedMtimeMs: { type: "number", description: "预期文件 mtimeMs" },
+					},
+				},
+				handler: async (args, actor, signal) => {
+					const clientId = await this.resolveClientId(
+						asRequiredString(args.client, "client"),
+					);
+					if (typeof args.content !== "string") {
+						throw mcpServiceError(
+							MCP_ERROR_CODES.INVALID_TOOL_ARGS,
+							"content 必须是字符串",
+							400,
+						);
+					}
+					const payload = parseFileJobPayload(
+						JobType.FILE_WRITE_TEXT,
+						{
+							rootDir: asRequiredString(args.rootDir, "rootDir"),
+							path: asRequiredString(args.path, "path"),
+							content: args.content,
+							...(args.force !== undefined ? { force: args.force } : {}),
+							...(args.createOnly !== undefined
+								? { createOnly: args.createOnly }
+								: {}),
+							...(args.expectedMtimeMs !== undefined
+								? { expectedMtimeMs: args.expectedMtimeMs }
+								: {}),
+						},
+						"request",
+					);
+					return this.dispatchAndWaitJob(
+						{ clientId, type: JobType.FILE_WRITE_TEXT, payload },
+						actor,
+						DEFAULT_WAIT_MS,
+						signal,
+					);
+				},
+			},
+			{
+				rawName: "list_frp_mappings",
+				riskLevel: "read",
+				description: "分页列出已配置的 FRP 端口映射及公网访问地址。",
+				inputSchema: {
+					type: "object",
+					properties: {
+						client: { type: "string", description: "可选：clientId 或机器别名" },
+						page: { type: "integer", description: "页码（默认 1）" },
+						pageSize: { type: "integer", description: "每页条数（1–100，默认 20）" },
+					},
+				},
+				handler: async (args) => {
+					const clientRef = asOptionalString(args.client);
+					const clientId = clientRef
+						? await this.resolveClientId(clientRef)
+						: undefined;
+					const page = asOptionalInt(args.page, 1, 1, 1000);
+					const pageSize = asOptionalInt(args.pageSize, 20, 1, 100);
+					return this.frp.listMappings(clientId, page, pageSize);
+				},
+			},
+			{
+				rawName: "list_tasks",
+				riskLevel: "read",
+				description: "分页列出 A2A Task 状态与摘要。",
+				inputSchema: {
+					type: "object",
+					properties: {
+						contextId: { type: "string", description: "可选：上下文 ID" },
+						agentId: { type: "string", description: "可选：Agent ID" },
+						page: { type: "integer", description: "页码（默认 1）" },
+						pageSize: { type: "integer", description: "每页条数（1–100，默认 20）" },
+					},
+				},
+				handler: async (args) => {
+					const page = asOptionalInt(args.page, 1, 1, 1000);
+					const pageSize = asOptionalInt(args.pageSize, 20, 1, 100);
+					return this.tasks.listTasks(
+						{
+							contextId: asOptionalString(args.contextId),
+							agentId: asOptionalString(args.agentId),
+						},
+						page,
+						pageSize,
+					);
+				},
+			},
+		];
+	}
+}

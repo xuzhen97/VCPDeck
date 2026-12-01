@@ -9,6 +9,7 @@ import {
 	Lock,
 	MonitorCog,
 	Network,
+	Plug,
 	Rocket,
 	Settings,
 	UserRound,
@@ -54,6 +55,7 @@ export const MODULES: NavModule[] = [
 	{ id: "agent-tasks", path: "/agent-tasks", label: "Agent 任务", icon: Bot },
 	{ id: "frp", path: "/frp", label: "映射", icon: Cable },
 	{ id: "features", path: "/features", label: "功能", icon: Blocks },
+	{ id: "mcp", path: "/mcp", label: "MCP 网关", icon: Plug },
 	{ id: "releases", path: "/releases", label: "发版", icon: Rocket },
 	{
 		id: "settings",

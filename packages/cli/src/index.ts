@@ -92,6 +92,12 @@ export async function run(
 			await runAgentsCommand(subcommand, rest, { log });
 			return 0;
 		}
+		if (command === "mcp") {
+			// 懒加载：按需加载 stdio 桥接与运维命令
+			const { runMcpCommand } = await import("./mcp-command.js");
+			await runMcpCommand(subcommand, rest, { log, error });
+			return 0;
+		}
 		if (command === "release") {
 			await runReleaseCommand(subcommand, rest, { log });
 			return 0;
@@ -188,6 +194,12 @@ export function helpText(): string {
 		"",
 		"Storage:",
 		"  vcpdeck storage status [--env=<name>] [--json]",
+		"",
+		"MCP 网关（ADR-0068）:",
+		"  vcpdeck mcp stdio [--profile=<slug>] [--env=<name>] [--server=<url> --token=<token>]",
+		"  vcpdeck mcp upstreams list [--env=<name>] [--json]",
+		"  vcpdeck mcp upstreams sync <idOrSlug> [--env=<name>] [--json]",
+		"  vcpdeck mcp profiles list [--env=<name>] [--json]",
 		"",
 		"Terminal:",
 		"  vcpdeck terminal new <client> [--shell=<id>] [--cols=<n>] [--rows=<n>] [--env=<name>] [--json]",

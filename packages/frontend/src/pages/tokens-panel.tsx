@@ -46,9 +46,12 @@ export function TokensPanel() {
 		<div className="space-y-5">
 			<Card>
 				<CardHeader>
-					<CardTitle>创建 CLI Token</CardTitle>
+					<CardTitle>创建访问 Token（CLI / MCP / API）</CardTitle>
 				</CardHeader>
-				<CardContent>
+				<CardContent className="space-y-2">
+					<p className="text-xs text-muted-foreground">
+						同一个访问 Token 可同时用于 CLI、REST API 与 MCP 网关（/api/mcp/:profile）接入；建议为每台接入机器创建独立 Token 以便单独撤销。
+					</p>
 					<form className="flex max-w-xl gap-2" onSubmit={create}>
 						<div className="flex-1">
 							<Label className="sr-only" htmlFor="token-label">

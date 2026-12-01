@@ -266,6 +266,20 @@ Client 能力名为 `tailnet.manage`，并声明 `capabilityDetails.tailnet = { 
 
 Tailnet 观测走独立的 `GET /api/tailnet/clients/:clientId`；原有 `GET /api/clients` 仍只返回在线机器数组，不为 Tailnet 改成对象或混入远端可达性探测。
 
+### 2.13 MCP Server 与懒加载网关协议
+
+VCPDeck Server 内置 `McpModule`（[ADR-0068](./adr/0068-mcp-server-and-lazy-gateway.md)），同时作为 MCP Server 与懒加载 MCP Gateway，复用既有全局 `AuthGuard`（Bearer Token / Cookie），V1 聚焦 `Tools` 原语（暂不转发 `Resources` / `Prompts`）：
+
+- **协议入口（Streamable HTTP）**：
+  - `POST /api/mcp/:profile`：接收 JSON-RPC 2.0 请求/通知（`initialize`、`ping`、`tools/list`、`tools/call`），响应携带 `Mcp-Session-Id` 与 `MCP-Protocol-Version`；通知请求返回 `202 Accepted`。
+  - `GET /api/mcp/:profile`：V1 纯请求-响应端点返回 `405 Method Not Allowed`。
+  - `DELETE /api/mcp/:profile`：销毁会话并返回 `204 No Content`。
+- **暴露模式（Profile 配置）**：
+  - `lazy-meta`（默认省 Token）：`tools/list` 固定暴露 4 个元工具（`mcp_list_catalog`、`mcp_search_tools`、`mcp_describe_tools`、`mcp_call_tool`）与可选 `pinnedTools`。
+  - `eager`：直接暴露 Profile 允许的全部工具（经 `compactedSchema` 瘦身，工具名规范为 `upstreamSlug__rawName` ≤64 字符）。
+- **管理面 REST API**：`/api/mcp-admin/upstreams`（CRUD、`/sync`、`/tools`）、`/api/mcp-admin/profiles`（CRUD、`/resolved-tools`）、`/api/mcp-admin/audit-logs`（分页均夹取 `pageSize` 1–100）。上游敏感 Header 仅以 AES-256-GCM 密文落库且永不回显；`McpAuditLog` 只记录元数据与耗时，不落入参或输出正文。
+- **CLI 桥接**：`vcpdeck mcp stdio [--profile=<slug>]` 将 `stdin` NDJSON 消息转发至 `/api/mcp/:profile` 并将响应按行写回 `stdout`，用于兼容仅支持 `stdio` 的第三方客户端。
+
 ## 3. `/client` Socket.IO 协议
 
 Client 使用 `auth.psk` 建立连接。注册成功后，Server 将 Client room 标识绑定到 `clientId`。

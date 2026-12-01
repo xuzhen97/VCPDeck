@@ -44,6 +44,7 @@ describe("resolveModule", () => {
 			"Agent 任务",
 			"映射",
 			"功能",
+			"MCP 网关",
 			"发版",
 			"设置",
 		]);

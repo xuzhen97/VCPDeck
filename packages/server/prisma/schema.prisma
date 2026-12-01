@@ -737,3 +737,96 @@ model TailnetClientOperation {
   jobId     String   @unique
   createdAt DateTime @default(now())
 }
+
+/// MCP 上游注册表（ADR-0068）。builtin://vcpdeck 为内建不可删除条目；
+/// 外部 HTTP/SSE 上游的敏感凭据（headers/token）以 AES-256-GCM 密文存于 secretCiphertext。
+model McpUpstream {
+  id                String              @id
+  slug              String              @unique
+  name              String
+  description       String              @default("")
+  transport         String              // builtin | streamable-http | sse
+  enabled           Boolean             @default(true)
+  configJson        String              @default("{}") // { url, timeoutMs, publicHeaders }
+  secretCiphertext  String?             // base64(iv || tag || ciphertext)，加密 JSON: { headers }
+  secretKeyVersion  Int?
+  secretHeaderNames String              @default("[]") // 仅存 header 键名供 UI 展示，不含值
+  healthStatus      String              @default("unknown") // unknown | healthy | error
+  lastSyncedAt      DateTime?
+  lastErrorCode     String?
+  lastErrorMessage  String?
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+  tools             McpToolCache[]
+  bindings          McpProfileBinding[]
+}
+
+/// 上游工具目录快照与瘦身 Schema 缓存，支撑冷启动目录检索与懒加载。
+model McpToolCache {
+  id                  String      @id
+  upstreamId          String
+  upstream            McpUpstream @relation(fields: [upstreamId], references: [id], onDelete: Cascade)
+  rawName             String
+  exposedName         String      @unique // <slug>__<normalizedRawName>（<=64 字符）
+  summary             String
+  description         String      @default("")
+  inputSchemaJson     String      @default("{}")
+  compactedSchemaJson String      @default("{}")
+  riskLevel           String      @default("unknown") // read | write | unknown
+  schemaHash          String
+  updatedAt           DateTime    @updatedAt
+
+  @@unique([upstreamId, rawName])
+  @@index([upstreamId])
+}
+
+/// 对外暴露的虚拟 MCP 网关包（入口：/api/mcp/:slug）。
+model McpProfile {
+  id              String              @id
+  slug            String              @unique
+  name            String
+  description     String              @default("")
+  exposureMode    String              @default("lazy-meta") // lazy-meta | eager
+  pinnedToolsJson String              @default("[]")
+  maxOutputBytes  Int                 @default(16384)
+  enabled         Boolean             @default(true)
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+  bindings        McpProfileBinding[]
+}
+
+/// Profile 与上游的多对多绑定及 glob 级工具裁剪规则。
+model McpProfileBinding {
+  id             String      @id
+  profileId      String
+  profile        McpProfile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  upstreamId     String
+  upstream       McpUpstream @relation(fields: [upstreamId], references: [id], onDelete: Cascade)
+  allowToolsJson String      @default("[]") // 空数组表示默认允许全部
+  denyToolsJson  String      @default("[]") // 黑名单优先于白名单
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+
+  @@unique([profileId, upstreamId])
+  @@index([profileId])
+}
+
+/// MCP 工具调用最小审计（遵循 ADR-0054：只记元数据与耗时，不落敏感入参或输出正文）。
+model McpAuditLog {
+  id           Int      @id @default(autoincrement())
+  profileSlug  String
+  upstreamSlug String
+  toolName     String
+  identityId   String?
+  actorName    String?
+  status       String   // ok | error | denied
+  errorCode    String?
+  durationMs   Int
+  outputBytes  Int      @default(0)
+  truncated    Boolean  @default(false)
+  createdAt    DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([profileSlug, createdAt])
+  @@index([upstreamSlug, createdAt])
+}

@@ -185,7 +185,8 @@ Client 的长期要求是只接受 Shared 定义并经过运行时解析的消�
 
 | 通道 | 方向 | 用途 | 认证与状态 |
 | --- | --- | --- | --- |
-| REST `/api/*` | Browser/SDK/CLI → Server | 登录、资源 CRUD、Job、文件、FRP、终端元数据和发布 | Cookie 会话或 Bearer Token；少量健康/登录端点公开 |
+| REST `/api/*` | Browser/SDK/CLI → Server | 登录、资源 CRUD、Job、文件、FRP、终端元数据、发布与 MCP 管理 | Cookie 会话或 Bearer Token；少量健康/登录端点公开 |
+| MCP Streamable HTTP `/api/mcp/:profile` | 外部 MCP 客户端 / `vcpdeck mcp stdio` → Server | 对外暴露 VCPDeck 能力与外部上游工具聚合（支持 `lazy-meta` / `eager`） | 复用 Cookie 或 Bearer Token |
 | Socket.IO `/client` | Server ↔ Client | 注册、心跳、Job、文件、FRP、终端、更新 | PSK；连接与 Client 记录绑定 |
 | Socket.IO `/app` | Browser ↔ Server | 终端 attach、输入、输出、resize、控制权和重同步 | Cookie 会话或握手 Bearer Token |
 | SSE | — | 当前无事件生产者（Pi 投影已随 ADR-0049 退役） | — |
@@ -211,6 +212,7 @@ Client 的长期要求是只接受 Shared 定义并经过运行时解析的消�
 | 终端会话元数据与生命周期审计 | Server / SQLite | 持久化，但不记录终端正文、快照和重连 Token |
 | 活跃 PTY、终端输出缓存和快照 | Client 内存 | Client 是活跃终端资源的权威；断线后按保留策略清理 |
 | Release 及各 Client 更新状态 | Server / SQLite | 持久化并可在 Server 重启后恢复编排 |
+| MCP 上游配置、工具缓存、Profile 与调用审计 | Server / SQLite + 根密钥文件 | 凭据以 AES-256-GCM 密文落库，独立根密钥 `<appDir\|cwd>/data/mcp/root.key`；审计只记元数据 |
 | 当前版本、历史版本和回退点 | 各主机 Launcher 目录 | 由 Launcher 管理，不存入业务进程内存作为唯一事实来源 |
 
 ## 9. 关键执行链路
@@ -414,7 +416,7 @@ shared  ←  sdk  ←  frontend
 
 前端左侧导航采用 Drill-down 模式，层级**完全由 URL 派生**，一级全局导航与模块二级上下文导航在侧栏**原位互斥、永不并排**：
 
-- 一级导航（`概览 / Agent / 机器 / 任务 / 映射 / 发版 / 设置`）与各模块二级项来自 `packages/frontend/src/app/navigation.ts` 的模块注册表，该注册表是导航层级的唯一事实来源；`ConsoleShell` 按当前路径做**段边界前缀匹配**（`/agentxyz` 不属于 `agent`）。
+- 一级导航（`概览 / 机器 / 任务 / Agent 任务 / 映射 / 功能 / MCP 网关 / 发版 / 设置`）与各模块二级项来自 `packages/frontend/src/app/navigation.ts` 的模块注册表，该注册表是导航层级的唯一事实来源；`ConsoleShell` 按当前路径做**段边界前缀匹配**（`/agentxyz` 不属于 `agent`）。
 - 注册表声明了 `sub` 的模块（当前为 `Agent` 与 `设置`）在其路径下渲染二级导航，一级导航整体消失；未声明 `sub` 的模块（如 `/machines/:id/files`）仍显示一级导航并按模块高亮。
 - 一级状态下**不渲染**返回入口（条件渲染而非 `hidden`：`display:flex` 会覆盖 `hidden`）；二级状态下侧栏左下角渲染「返回全局导航」，窄屏横向导航以其为首项。Back 的目标是「最近一个不渲染二级导航的**目标**路径」，冷启动深链缺少该记录时回落 `/dashboard`。
 - 对话视图（`/agent/chat`）是满高、无外层内边距的三栏布局，由注册表以 `fullBleed` 标记，主内容区据此切换滚动与内边距行为。
