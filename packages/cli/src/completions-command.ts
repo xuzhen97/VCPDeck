@@ -36,6 +36,7 @@ const COMMAND_TREE: Record<string, string[]> = {
 	terminal: ["shells", "list", "close", "attach"],
 	frp: ["instances", "mappings", "mapping"],
 	storage: ["status"],
+	mcp: ["stdio", "upstreams", "profiles"],
 	release: ["status", "wait", "upload", "retry"],
 	completions: ["bash", "powershell"],
 };

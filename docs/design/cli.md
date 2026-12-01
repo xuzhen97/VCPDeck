@@ -19,6 +19,7 @@ CLI 是操作员与 Skill 使用的命令入口，复用 `@vcpdeck/sdk` 访问 S
 - `frp instances/mappings` FRP 状态查询与 `frp mapping create/delete` 完整映射写操作；
 - `storage status` 存储后端状态只读查询；
 - `terminal shells/list/close` Terminal 生命周期管理；
+- `mcp stdio/upstreams/profiles` MCP 网关 `stdio` 桥接与上游/网关包只读查询及目录同步；
 - `release upload/status/wait/retry` 双平台发布上传、权威状态查询、Server/Client 终态等待，以及人工强制重试单台客户端补更。
 
 CLI 不直接控制目标机器，不持有 Server 业务状态机，也不在 Skill 中复制 HTTP。SDK 不读取 HOME、当前目录或 CLI 配置，只接受解析后的 `baseUrl` 和认证。

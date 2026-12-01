@@ -59,6 +59,7 @@ describe("completions command", () => {
 			"terminal",
 			"frp",
 			"storage",
+			"mcp",
 			"release",
 		]) {
 			expect(text).toContain(cmd);

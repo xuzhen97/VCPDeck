@@ -1,6 +1,6 @@
 ---
 name: vcpdeck
-description: Operate VCPDeck (remote machines, Jobs, files, Terminal, FRP, Storage, Tailnet, Features, Tasks/Agents, Release) through its CLI. Use when the user asks to use VCPDeck from an agent host: list Client machines and online status, query/diagnose/cancel Jobs, run remote commands, browse/read/write/transfer files, share files via public download links, inspect FRP/Storage, manage Terminal sessions, manage Tailnet or A2A Tasks/Agents, or publish/update VCPDeck. Destructive operations require explicit user confirmation.
+description: Operate VCPDeck (remote machines, Jobs, files, Terminal, FRP, Storage, Tailnet, Features, Tasks/Agents, MCP gateway, Release) through its CLI. Use when the user asks to use VCPDeck from an agent host: list Client machines and online status, query/diagnose/cancel Jobs, run remote commands, browse/read/write/transfer files, share files via public download links, inspect FRP/Storage, manage Terminal sessions, manage Tailnet or A2A Tasks/Agents, bridge/sync MCP gateway profiles, or publish/update VCPDeck. Destructive operations require explicit user confirmation.
 compatibility: Requires Node.js 24+, the bundled vcpdeck.cjs CLI beside this file, and network access to the VCPDeck Server. Individual capabilities may have additional requirements; Release packaging also requires the VCPDeck repository and pnpm 10.26+.
 ---
 
@@ -33,6 +33,7 @@ node "<vcpdeck-cli>" <domain>        # 查看该命令域的完整子命令与�
 | `tailnet` | `keys import\|list\|delete`、`status` / `inspect` / `ensure` | `keys list`/`status`/`inspect` 只读；其余写操作 | 受管 Tailscale 密钥登记与节点入网状态检查/装配 |
 | `features` | `list` / `get` / `add` / `verify` / `update` | `list`/`get` 只读；`add`/`verify`/`update` 写操作或远程验证 | 可复用机器设施目录、调用契约与可用性验证 |
 | `tasks` & `agents` | `tasks send\|get\|list\|cancel\|answer\|events`、`agents list\|create` | 查询只读；`create`/`send`/`cancel`/`answer` 写操作 | A2A v1.0 Agent 登记、任务派发、交互答复与事件流查询 |
+| `mcp` | `stdio` / `upstreams list\|sync` / `profiles list` | `list` 只读；`sync` 写缓存；`stdio` 协议桥接 | 桥接仅支持 stdio 的 MCP 客户端至网关，查询/刷新上游工具快照 |
 | `release` | `status` / `wait` / `retry` / `upload` | `status`/`wait` 只读；`upload`/`retry` 写操作 | `universal` / 双平台发布包上传、灰度编排与单机补更重试 |
 | `completions` | `bash` / `powershell` | 本地输出 | 生成 Shell 补全脚本 |
 
@@ -74,6 +75,10 @@ node "<vcpdeck-cli>" <domain>        # 查看该命令域的完整子命令与�
 ### Features 与 Tasks / Agents
 - **Features**：在目标机实现新能力前先查 `features list --json`（跨机通用能力用 `--scope=generic`），命中直接复用。`active` 只能由成功的 `features verify` 产生，不可手写；复用前需看 `freshness`（14 天阈值：`fresh`/`stale`/`never`），`stale` 应先 `verify`；`machine` 作用域绑定特定机器，不可换机替代。
 - **Agents / Tasks（A2A v1.0）**：`agents create` 仅在 Server 登记受控 placement，目标机需预先安装对应 agent 命令；`tasks send` 派发任务，支持 `tasks events` 增量查流与 `tasks answer` 回复交互式请求。
+
+### MCP 网关（ADR-0068）
+- `mcp stdio [--profile=<slug>] [--env=<name> | --server=<url> --token=<token>]`：把标准输入/输出的 NDJSON MCP 消息桥接到 Server `/api/mcp/<profile>`；仅限配置为第三方 MCP 客户端入口，**不要由 Agent 在普通问答中直接当作命令行工具调用**（否则会阻塞等待 stdin）。
+- `mcp upstreams list` / `mcp profiles list`：只读查看网关上游与打包 Profile 状态；`mcp upstreams sync <idOrSlug>` 触发一次上游工具目录同步（改变远端状态缓存，需经用户确认）。
 
 ### Release 与自更新（ADR-0067 `universal` 默认布局）
 1. **打包**（在 VCPDeck 仓库根目录）：`pnpm release --version=x.y.z`（需预先设置 `VCPDECK_RELEASE_PRIVATE_KEY_PATH` 或 `PEM`）。默认产出单一通用包 `dist-release/vcpdeck-x.y.z-universal.zip`（约 19 MB）与同基线增量包 `vcpdeck-x.y.z-universal-delta-<from>.zip`（约 3 MB；`--layout=platform` 仅作应急回退）。
