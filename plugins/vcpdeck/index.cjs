@@ -32,7 +32,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.26.5";
+    exports2.VERSION = "0.27.0";
   }
 });
 
@@ -4327,6 +4327,408 @@ var require_task_client = __commonJS({
   }
 });
 
+// ../shared/dist/mcp.js
+var require_mcp = __commonJS({
+  "../shared/dist/mcp.js"(exports2) {
+    "use strict";
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.McpProtocolError = exports2.MCP_LIMITS = exports2.MCP_ERROR_CODES = exports2.MCP_META_TOOL_NAMES = exports2.MCP_DEFAULT_PROFILE_SLUG = exports2.MCP_DEFAULT_PROFILE_ID = exports2.MCP_BUILTIN_UPSTREAM_SLUG = exports2.MCP_BUILTIN_UPSTREAM_ID = exports2.MCP_AUDIT_STATUSES = exports2.MCP_UPSTREAM_HEALTH_STATUSES = exports2.MCP_TOOL_RISK_LEVELS = exports2.MCP_EXPOSURE_MODES = exports2.MCP_EXTERNAL_TRANSPORTS = exports2.MCP_UPSTREAM_TRANSPORTS = exports2.MCP_PROTOCOL_VERSIONS = void 0;
+    exports2.isValidMcpSlug = isValidMcpSlug;
+    exports2.validateUpstreamHttpUrl = validateUpstreamHttpUrl;
+    exports2.compileMcpGlob = compileMcpGlob;
+    exports2.isMcpToolAllowed = isMcpToolAllowed;
+    exports2.parseMcpUpstreamCreateInput = parseMcpUpstreamCreateInput;
+    exports2.parseMcpUpstreamUpdateInput = parseMcpUpstreamUpdateInput;
+    exports2.parseMcpProfileCreateInput = parseMcpProfileCreateInput;
+    exports2.parseMcpProfileUpdateInput = parseMcpProfileUpdateInput;
+    exports2.parseMcpJsonRpcRequest = parseMcpJsonRpcRequest;
+    exports2.MCP_PROTOCOL_VERSIONS = ["2025-03-26", "2024-11-05"];
+    exports2.MCP_UPSTREAM_TRANSPORTS = [
+      "builtin",
+      "streamable-http",
+      "sse"
+    ];
+    exports2.MCP_EXTERNAL_TRANSPORTS = ["streamable-http", "sse"];
+    exports2.MCP_EXPOSURE_MODES = ["lazy-meta", "eager"];
+    exports2.MCP_TOOL_RISK_LEVELS = ["read", "write", "unknown"];
+    exports2.MCP_UPSTREAM_HEALTH_STATUSES = [
+      "unknown",
+      "healthy",
+      "error"
+    ];
+    exports2.MCP_AUDIT_STATUSES = ["ok", "error", "denied"];
+    exports2.MCP_BUILTIN_UPSTREAM_ID = "mcp-upstream-vcpdeck";
+    exports2.MCP_BUILTIN_UPSTREAM_SLUG = "vcpdeck";
+    exports2.MCP_DEFAULT_PROFILE_ID = "mcp-profile-default";
+    exports2.MCP_DEFAULT_PROFILE_SLUG = "default";
+    exports2.MCP_META_TOOL_NAMES = [
+      "mcp_list_catalog",
+      "mcp_search_tools",
+      "mcp_describe_tools",
+      "mcp_call_tool"
+    ];
+    exports2.MCP_ERROR_CODES = {
+      INVALID_INPUT: "MCP_INVALID_INPUT",
+      UPSTREAM_NOT_FOUND: "MCP_UPSTREAM_NOT_FOUND",
+      PROFILE_NOT_FOUND: "MCP_PROFILE_NOT_FOUND",
+      SLUG_CONFLICT: "MCP_SLUG_CONFLICT",
+      KEY_UNAVAILABLE: "MCP_KEY_UNAVAILABLE",
+      UPSTREAM_UNREACHABLE: "MCP_UPSTREAM_UNREACHABLE",
+      UPSTREAM_PROTOCOL_ERROR: "MCP_UPSTREAM_PROTOCOL_ERROR",
+      TOOL_NOT_FOUND: "MCP_TOOL_NOT_FOUND",
+      TOOL_DENIED: "MCP_TOOL_DENIED",
+      INVALID_TOOL_ARGS: "MCP_INVALID_TOOL_ARGS",
+      BUILTIN_IMMUTABLE: "MCP_BUILTIN_IMMUTABLE"
+    };
+    exports2.MCP_LIMITS = {
+      slugPattern: /^[a-z][a-z0-9-]{0,31}$/,
+      maxNameLength: 80,
+      maxDescriptionLength: 500,
+      maxUrlLength: 2048,
+      maxHeaderCount: 20,
+      maxHeaderNameLength: 128,
+      maxHeaderValueLength: 4096,
+      minTimeoutMs: 1e3,
+      maxTimeoutMs: 3e5,
+      defaultTimeoutMs: 3e4,
+      minOutputBytes: 1024,
+      defaultOutputBytes: 16384,
+      maxOutputBytes: 262144,
+      maxToolNameLength: 64,
+      maxPinnedTools: 20,
+      maxRulePatterns: 100,
+      maxRulePatternLength: 128
+    };
+    var McpProtocolError = class extends Error {
+      rpcCode;
+      code = exports2.MCP_ERROR_CODES.INVALID_INPUT;
+      constructor(message, rpcCode = -32600) {
+        super(message);
+        this.rpcCode = rpcCode;
+        this.name = "McpProtocolError";
+      }
+    };
+    exports2.McpProtocolError = McpProtocolError;
+    function isValidMcpSlug(value) {
+      return typeof value === "string" && exports2.MCP_LIMITS.slugPattern.test(value);
+    }
+    function validateUpstreamHttpUrl(raw) {
+      if (typeof raw !== "string") {
+        throw new McpProtocolError("\u4E0A\u6E38 url \u5FC5\u987B\u662F\u5B57\u7B26\u4E32", -32602);
+      }
+      const trimmed = raw.trim();
+      if (trimmed.length === 0 || trimmed.length > exports2.MCP_LIMITS.maxUrlLength) {
+        throw new McpProtocolError("\u4E0A\u6E38 url \u957F\u5EA6\u65E0\u6548", -32602);
+      }
+      let parsed;
+      try {
+        parsed = new URL(trimmed);
+      } catch {
+        throw new McpProtocolError("\u4E0A\u6E38 url \u683C\u5F0F\u65E0\u6548", -32602);
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        throw new McpProtocolError("\u4E0A\u6E38 url \u4EC5\u652F\u6301 http \u6216 https \u534F\u8BAE", -32602);
+      }
+      if (parsed.username || parsed.password) {
+        throw new McpProtocolError("\u4E0A\u6E38 url \u4E0D\u5141\u8BB8\u5185\u5D4C\u7528\u6237\u540D/\u5BC6\u7801\uFF0C\u8BF7\u4F7F\u7528 headers \u4F20\u5165\u51ED\u636E", -32602);
+      }
+      return parsed.toString();
+    }
+    function compileMcpGlob(pattern) {
+      const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+      const regexBody = escaped.replace(/\*/g, ".*").replace(/\?/g, ".");
+      return new RegExp(`^${regexBody}$`);
+    }
+    function isMcpToolAllowed(rawName, exposedName, allowTools, denyTools) {
+      for (const pattern of denyTools) {
+        const re = compileMcpGlob(pattern);
+        if (re.test(rawName) || re.test(exposedName)) {
+          return false;
+        }
+      }
+      if (allowTools.length === 0)
+        return true;
+      for (const pattern of allowTools) {
+        const re = compileMcpGlob(pattern);
+        if (re.test(rawName) || re.test(exposedName)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    function isPlainObject(value) {
+      return typeof value === "object" && value !== null && !Array.isArray(value);
+    }
+    function parseRequiredString(value, field, maxLength) {
+      if (typeof value !== "string") {
+        throw new McpProtocolError(`${field} \u5FC5\u987B\u662F\u5B57\u7B26\u4E32`, -32602);
+      }
+      const trimmed = value.trim();
+      if (trimmed.length === 0 || trimmed.length > maxLength) {
+        throw new McpProtocolError(`${field} \u957F\u5EA6\u5FC5\u987B\u5728 1\u2013${maxLength} \u4E4B\u95F4`, -32602);
+      }
+      return trimmed;
+    }
+    function parseOptionalDescription(value, field) {
+      if (value === void 0)
+        return "";
+      if (typeof value !== "string") {
+        throw new McpProtocolError(`${field} \u5FC5\u987B\u662F\u5B57\u7B26\u4E32`, -32602);
+      }
+      const trimmed = value.trim();
+      if (trimmed.length > exports2.MCP_LIMITS.maxDescriptionLength) {
+        throw new McpProtocolError(`${field} \u4E0D\u80FD\u8D85\u8FC7 ${exports2.MCP_LIMITS.maxDescriptionLength} \u5B57\u7B26`, -32602);
+      }
+      return trimmed;
+    }
+    function parseOptionalBoolean(value, field) {
+      if (value === void 0)
+        return void 0;
+      if (typeof value !== "boolean") {
+        throw new McpProtocolError(`${field} \u5FC5\u987B\u662F\u5E03\u5C14\u503C`, -32602);
+      }
+      return value;
+    }
+    function parseHeadersMap(value, field) {
+      if (!isPlainObject(value)) {
+        throw new McpProtocolError(`${field} \u5FC5\u987B\u662F\u952E\u503C\u5BF9\u5BF9\u8C61`, -32602);
+      }
+      const entries = Object.entries(value);
+      if (entries.length > exports2.MCP_LIMITS.maxHeaderCount) {
+        throw new McpProtocolError(`${field} \u4E0D\u80FD\u8D85\u8FC7 ${exports2.MCP_LIMITS.maxHeaderCount} \u9879`, -32602);
+      }
+      const out = {};
+      for (const [rawKey, rawVal] of entries) {
+        const key = rawKey.trim();
+        if (key.length === 0 || key.length > exports2.MCP_LIMITS.maxHeaderNameLength || /[\r\n:]/.test(key)) {
+          throw new McpProtocolError(`${field} \u5305\u542B\u975E\u6CD5 Header \u540D`, -32602);
+        }
+        if (typeof rawVal !== "string" || rawVal.length === 0 || rawVal.length > exports2.MCP_LIMITS.maxHeaderValueLength || /[\r\n]/.test(rawVal)) {
+          throw new McpProtocolError(`${field}["${key}"] \u503C\u975E\u6CD5`, -32602);
+        }
+        out[key] = rawVal;
+      }
+      return out;
+    }
+    function parseTimeoutMs(value) {
+      if (value === void 0)
+        return void 0;
+      if (typeof value !== "number" || !Number.isInteger(value) || value < exports2.MCP_LIMITS.minTimeoutMs || value > exports2.MCP_LIMITS.maxTimeoutMs) {
+        throw new McpProtocolError(`timeoutMs \u5FC5\u987B\u662F ${exports2.MCP_LIMITS.minTimeoutMs}\u2013${exports2.MCP_LIMITS.maxTimeoutMs} \u7684\u6574\u6570`, -32602);
+      }
+      return value;
+    }
+    function parseMaxOutputBytes(value) {
+      if (value === void 0)
+        return void 0;
+      if (typeof value !== "number" || !Number.isInteger(value) || value < exports2.MCP_LIMITS.minOutputBytes || value > exports2.MCP_LIMITS.maxOutputBytes) {
+        throw new McpProtocolError(`maxOutputBytes \u5FC5\u987B\u662F ${exports2.MCP_LIMITS.minOutputBytes}\u2013${exports2.MCP_LIMITS.maxOutputBytes} \u7684\u6574\u6570`, -32602);
+      }
+      return value;
+    }
+    function parseStringList(value, field, maxItems, maxItemLen) {
+      if (!Array.isArray(value)) {
+        throw new McpProtocolError(`${field} \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6570\u7EC4`, -32602);
+      }
+      if (value.length > maxItems) {
+        throw new McpProtocolError(`${field} \u4E0D\u80FD\u8D85\u8FC7 ${maxItems} \u9879`, -32602);
+      }
+      const out = [];
+      const seen = /* @__PURE__ */ new Set();
+      for (const item of value) {
+        const text = parseRequiredString(item, `${field}[]`, maxItemLen);
+        if (!seen.has(text)) {
+          seen.add(text);
+          out.push(text);
+        }
+      }
+      return out;
+    }
+    function parseBindings(value) {
+      if (!Array.isArray(value)) {
+        throw new McpProtocolError("bindings \u5FC5\u987B\u662F\u6570\u7EC4", -32602);
+      }
+      const seen = /* @__PURE__ */ new Set();
+      const out = [];
+      for (const item of value) {
+        if (!isPlainObject(item)) {
+          throw new McpProtocolError("bindings \u5143\u7D20\u5FC5\u987B\u662F\u5BF9\u8C61", -32602);
+        }
+        const upstreamId = parseRequiredString(item.upstreamId, "upstreamId", 128);
+        if (seen.has(upstreamId)) {
+          throw new McpProtocolError(`bindings \u4E2D\u5B58\u5728\u91CD\u590D\u7684 upstreamId: ${upstreamId}`, -32602);
+        }
+        seen.add(upstreamId);
+        const allowTools = item.allowTools === void 0 ? [] : parseStringList(item.allowTools, "allowTools", exports2.MCP_LIMITS.maxRulePatterns, exports2.MCP_LIMITS.maxRulePatternLength);
+        const denyTools = item.denyTools === void 0 ? [] : parseStringList(item.denyTools, "denyTools", exports2.MCP_LIMITS.maxRulePatterns, exports2.MCP_LIMITS.maxRulePatternLength);
+        out.push({ upstreamId, allowTools, denyTools });
+      }
+      return out;
+    }
+    function parseMcpUpstreamCreateInput(raw) {
+      if (!isPlainObject(raw)) {
+        throw new McpProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61", -32602);
+      }
+      const slug = parseRequiredString(raw.slug, "slug", 32);
+      if (!isValidMcpSlug(slug)) {
+        throw new McpProtocolError("slug \u5FC5\u987B\u4EE5\u5C0F\u5199\u5B57\u6BCD\u5F00\u5934\uFF0C\u4EC5\u542B\u5C0F\u5199\u5B57\u6BCD\u3001\u6570\u5B57\u548C\u77ED\u6A2A\u7EBF\uFF08\u6700\u957F 32 \u4F4D\uFF09", -32602);
+      }
+      if (slug === exports2.MCP_BUILTIN_UPSTREAM_SLUG) {
+        throw new McpProtocolError("slug 'vcpdeck' \u4E3A\u5185\u5EFA\u4E0A\u6E38\u4FDD\u7559", -32602);
+      }
+      const name = parseRequiredString(raw.name, "name", exports2.MCP_LIMITS.maxNameLength);
+      const description = parseOptionalDescription(raw.description, "description");
+      if (typeof raw.transport !== "string" || !exports2.MCP_EXTERNAL_TRANSPORTS.includes(raw.transport)) {
+        throw new McpProtocolError(`transport \u5FC5\u987B\u662F ${exports2.MCP_EXTERNAL_TRANSPORTS.join(" \u6216 ")}`, -32602);
+      }
+      const url = validateUpstreamHttpUrl(raw.url);
+      const timeoutMs = parseTimeoutMs(raw.timeoutMs) ?? exports2.MCP_LIMITS.defaultTimeoutMs;
+      const enabled = parseOptionalBoolean(raw.enabled, "enabled") ?? true;
+      const publicHeaders = raw.publicHeaders === void 0 ? {} : parseHeadersMap(raw.publicHeaders, "publicHeaders");
+      const secretHeaders = raw.secretHeaders === void 0 ? {} : parseHeadersMap(raw.secretHeaders, "secretHeaders");
+      return {
+        slug,
+        name,
+        description,
+        transport: raw.transport,
+        url,
+        timeoutMs,
+        enabled,
+        publicHeaders,
+        secretHeaders
+      };
+    }
+    function parseMcpUpstreamUpdateInput(raw) {
+      if (!isPlainObject(raw)) {
+        throw new McpProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61", -32602);
+      }
+      const out = {};
+      if (raw.name !== void 0) {
+        out.name = parseRequiredString(raw.name, "name", exports2.MCP_LIMITS.maxNameLength);
+      }
+      if (raw.description !== void 0) {
+        out.description = parseOptionalDescription(raw.description, "description");
+      }
+      if (raw.transport !== void 0) {
+        if (typeof raw.transport !== "string" || !exports2.MCP_EXTERNAL_TRANSPORTS.includes(raw.transport)) {
+          throw new McpProtocolError(`transport \u5FC5\u987B\u662F ${exports2.MCP_EXTERNAL_TRANSPORTS.join(" \u6216 ")}`, -32602);
+        }
+        out.transport = raw.transport;
+      }
+      if (raw.url !== void 0) {
+        out.url = validateUpstreamHttpUrl(raw.url);
+      }
+      if (raw.timeoutMs !== void 0) {
+        out.timeoutMs = parseTimeoutMs(raw.timeoutMs);
+      }
+      if (raw.enabled !== void 0) {
+        out.enabled = parseOptionalBoolean(raw.enabled, "enabled");
+      }
+      if (raw.publicHeaders !== void 0) {
+        out.publicHeaders = parseHeadersMap(raw.publicHeaders, "publicHeaders");
+      }
+      if (raw.secretHeaders !== void 0) {
+        out.secretHeaders = raw.secretHeaders === null ? null : parseHeadersMap(raw.secretHeaders, "secretHeaders");
+      }
+      return out;
+    }
+    function parseMcpProfileCreateInput(raw) {
+      if (!isPlainObject(raw)) {
+        throw new McpProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61", -32602);
+      }
+      const slug = parseRequiredString(raw.slug, "slug", 32);
+      if (!isValidMcpSlug(slug)) {
+        throw new McpProtocolError("slug \u5FC5\u987B\u4EE5\u5C0F\u5199\u5B57\u6BCD\u5F00\u5934\uFF0C\u4EC5\u542B\u5C0F\u5199\u5B57\u6BCD\u3001\u6570\u5B57\u548C\u77ED\u6A2A\u7EBF\uFF08\u6700\u957F 32 \u4F4D\uFF09", -32602);
+      }
+      const name = parseRequiredString(raw.name, "name", exports2.MCP_LIMITS.maxNameLength);
+      const description = parseOptionalDescription(raw.description, "description");
+      let exposureMode = "lazy-meta";
+      if (raw.exposureMode !== void 0) {
+        if (typeof raw.exposureMode !== "string" || !exports2.MCP_EXPOSURE_MODES.includes(raw.exposureMode)) {
+          throw new McpProtocolError(`exposureMode \u5FC5\u987B\u662F ${exports2.MCP_EXPOSURE_MODES.join(" \u6216 ")}`, -32602);
+        }
+        exposureMode = raw.exposureMode;
+      }
+      const pinnedTools = raw.pinnedTools === void 0 ? [] : parseStringList(raw.pinnedTools, "pinnedTools", exports2.MCP_LIMITS.maxPinnedTools, exports2.MCP_LIMITS.maxToolNameLength);
+      const maxOutputBytes = parseMaxOutputBytes(raw.maxOutputBytes) ?? exports2.MCP_LIMITS.defaultOutputBytes;
+      const enabled = parseOptionalBoolean(raw.enabled, "enabled") ?? true;
+      const bindings = raw.bindings === void 0 ? [] : parseBindings(raw.bindings);
+      return {
+        slug,
+        name,
+        description,
+        exposureMode,
+        pinnedTools,
+        maxOutputBytes,
+        enabled,
+        bindings
+      };
+    }
+    function parseMcpProfileUpdateInput(raw) {
+      if (!isPlainObject(raw)) {
+        throw new McpProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61", -32602);
+      }
+      const out = {};
+      if (raw.name !== void 0) {
+        out.name = parseRequiredString(raw.name, "name", exports2.MCP_LIMITS.maxNameLength);
+      }
+      if (raw.description !== void 0) {
+        out.description = parseOptionalDescription(raw.description, "description");
+      }
+      if (raw.exposureMode !== void 0) {
+        if (typeof raw.exposureMode !== "string" || !exports2.MCP_EXPOSURE_MODES.includes(raw.exposureMode)) {
+          throw new McpProtocolError(`exposureMode \u5FC5\u987B\u662F ${exports2.MCP_EXPOSURE_MODES.join(" \u6216 ")}`, -32602);
+        }
+        out.exposureMode = raw.exposureMode;
+      }
+      if (raw.pinnedTools !== void 0) {
+        out.pinnedTools = parseStringList(raw.pinnedTools, "pinnedTools", exports2.MCP_LIMITS.maxPinnedTools, exports2.MCP_LIMITS.maxToolNameLength);
+      }
+      if (raw.maxOutputBytes !== void 0) {
+        out.maxOutputBytes = parseMaxOutputBytes(raw.maxOutputBytes);
+      }
+      if (raw.enabled !== void 0) {
+        out.enabled = parseOptionalBoolean(raw.enabled, "enabled");
+      }
+      if (raw.bindings !== void 0) {
+        out.bindings = parseBindings(raw.bindings);
+      }
+      return out;
+    }
+    function parseMcpJsonRpcRequest(raw) {
+      if (!isPlainObject(raw)) {
+        throw new McpProtocolError("JSON-RPC \u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61", -32600);
+      }
+      if (raw.jsonrpc !== "2.0") {
+        throw new McpProtocolError("jsonrpc \u5FC5\u987B\u4E3A '2.0'", -32600);
+      }
+      if (typeof raw.method !== "string" || raw.method.trim().length === 0) {
+        throw new McpProtocolError("method \u5FC5\u987B\u662F\u975E\u7A7A\u5B57\u7B26\u4E32", -32600);
+      }
+      let id;
+      if ("id" in raw && raw.id !== void 0) {
+        if (typeof raw.id !== "string" && typeof raw.id !== "number" && raw.id !== null) {
+          throw new McpProtocolError("id \u5FC5\u987B\u662F string\u3001number \u6216 null", -32600);
+        }
+        id = raw.id;
+      }
+      let params;
+      if ("params" in raw && raw.params !== void 0) {
+        if (!isPlainObject(raw.params)) {
+          throw new McpProtocolError("params \u5FC5\u987B\u662F\u5BF9\u8C61", -32602);
+        }
+        params = raw.params;
+      }
+      return {
+        jsonrpc: "2.0",
+        ...id !== void 0 ? { id } : {},
+        method: raw.method,
+        ...params !== void 0 ? { params } : {}
+      };
+    }
+  }
+});
+
 // ../shared/dist/index.js
 var require_dist = __commonJS({
   "../shared/dist/index.js"(exports2) {
@@ -4869,6 +5271,7 @@ var require_dist = __commonJS({
     __exportStar(require_a2a(), exports2);
     __exportStar(require_acp(), exports2);
     __exportStar(require_task_client(), exports2);
+    __exportStar(require_mcp(), exports2);
   }
 });
 
@@ -5457,6 +5860,71 @@ function createAgentsApi(client) {
   };
 }
 
+// ../sdk/dist/mcp.js
+function createMcpApi(client) {
+  return {
+    upstreams: {
+      list: (options, signal) => {
+        const params = new URLSearchParams();
+        if (options?.page)
+          params.set("page", String(options.page));
+        if (options?.pageSize)
+          params.set("pageSize", String(options.pageSize));
+        const qs = params.toString();
+        return client.request("GET", `/api/mcp-admin/upstreams${qs ? `?${qs}` : ""}`, void 0, signal);
+      },
+      create: (input, signal) => client.request("POST", "/api/mcp-admin/upstreams", input, signal),
+      update: (id, input, signal) => client.request("PATCH", `/api/mcp-admin/upstreams/${encodeURIComponent(id)}`, input, signal),
+      delete: (id, signal) => client.request("DELETE", `/api/mcp-admin/upstreams/${encodeURIComponent(id)}`, void 0, signal),
+      sync: (idOrSlug, signal) => client.request("POST", `/api/mcp-admin/upstreams/${encodeURIComponent(idOrSlug)}/sync`, void 0, signal),
+      listTools: (id, options, signal) => {
+        const params = new URLSearchParams();
+        if (options?.query)
+          params.set("query", options.query);
+        if (options?.page)
+          params.set("page", String(options.page));
+        if (options?.pageSize)
+          params.set("pageSize", String(options.pageSize));
+        const qs = params.toString();
+        return client.request("GET", `/api/mcp-admin/upstreams/${encodeURIComponent(id)}/tools${qs ? `?${qs}` : ""}`, void 0, signal);
+      }
+    },
+    profiles: {
+      list: (options, signal) => {
+        const params = new URLSearchParams();
+        if (options?.page)
+          params.set("page", String(options.page));
+        if (options?.pageSize)
+          params.set("pageSize", String(options.pageSize));
+        const qs = params.toString();
+        return client.request("GET", `/api/mcp-admin/profiles${qs ? `?${qs}` : ""}`, void 0, signal);
+      },
+      create: (input, signal) => client.request("POST", "/api/mcp-admin/profiles", input, signal),
+      update: (id, input, signal) => client.request("PATCH", `/api/mcp-admin/profiles/${encodeURIComponent(id)}`, input, signal),
+      delete: (id, signal) => client.request("DELETE", `/api/mcp-admin/profiles/${encodeURIComponent(id)}`, void 0, signal),
+      resolvedTools: (id, signal) => client.request("GET", `/api/mcp-admin/profiles/${encodeURIComponent(id)}/resolved-tools`, void 0, signal)
+    },
+    auditLogs: {
+      list: (options, signal) => {
+        const params = new URLSearchParams();
+        if (options?.profileSlug)
+          params.set("profileSlug", options.profileSlug);
+        if (options?.upstreamSlug) {
+          params.set("upstreamSlug", options.upstreamSlug);
+        }
+        if (options?.status)
+          params.set("status", options.status);
+        if (options?.page)
+          params.set("page", String(options.page));
+        if (options?.pageSize)
+          params.set("pageSize", String(options.pageSize));
+        const qs = params.toString();
+        return client.request("GET", `/api/mcp-admin/audit-logs${qs ? `?${qs}` : ""}`, void 0, signal);
+      }
+    }
+  };
+}
+
 // ../sdk/dist/client.js
 var VcpDeckApiError = class extends Error {
   status;
@@ -5496,6 +5964,8 @@ var VcpDeckClient = class {
   agents;
   /** Tailnet 凭据与机器管理（ADR-0062）。 */
   tailnet;
+  /** MCP Server 与懒加载网关管理（ADR-0068）。 */
+  mcp;
   /** Remote Dev Session（ADR-0058）。 */
   health = {
     get: (signal) => this.request("GET", "/api/health", void 0, signal)
@@ -5521,6 +5991,7 @@ var VcpDeckClient = class {
     this.tasks = createTasksApi(this);
     this.agents = createAgentsApi(this);
     this.tailnet = createTailnetApi(this);
+    this.mcp = createMcpApi(this);
   }
   /** 发起 JSON REST 请求并归一化失败响应。 */
   async request(method, path2, body, signal) {

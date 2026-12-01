@@ -2,14 +2,14 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
-## [Unreleased]
+## [0.27.0] - 2026-12-01
 
 ### Added
 
 - **MCP Server 与懒加载 MCP Gateway（[ADR-0068](docs/adr/0068-mcp-server-and-lazy-gateway.md)）**：
   - **对外 MCP 协议面与懒加载**：Server 新增 `McpModule` 与 `/api/mcp/:profile`（Streamable HTTP），复用「设置 → Token」的现有 Bearer Token 认证；默认 `lazy-meta` 模式仅暴露 4 个元工具（`mcp_list_catalog` / `mcp_search_tools` / `mcp_describe_tools` / `mcp_call_tool`）与可选置顶高频工具，结合 Schema 瘦身压缩与 UTF-8 输出截断大幅节省上下文 Token，同时保留 `eager` 全量直出模式。
   - **内建工具与远程上游聚合**：开箱内置 `builtin://vcpdeck` 上游（13 个高内聚工具覆盖机器、功能目录、命令执行+状态/日志/取消、远程文件与 FRP/Task 查询）及默认 `default` Profile；支持接入外部 `streamable-http` 与 Legacy `sse` 上游，敏感认证 Header 使用独立根密钥（`VCPDECK_MCP_KEY_FILE` 或 `<appDir|cwd>/data/mcp/root.key`）AES-256-GCM 加密存储并永不回显，`McpAuditLog` 仅记录最小调用元数据。
-  - **CLI stdio 桥接与驾驶台管理**：`@vcpdeck/sdk` 新增 `client.mcp`；`@vcpdeck/cli` 新增 `vcpdeck mcp stdio`（兼容仅支持 `stdio` 的第三方客户端）及 `vcpdeck mcp upstreams/profiles` 运维命令；驾驶台新增「MCP 网关」一级导航页面，支持上游测连同步、Profile 组合裁剪、Token 节省估算、一键复制 Streamable HTTP / stdio 接入配置及审计查看。
+  - **CLI stdio 桥接与驾驶台管理**：`@vcpdeck/sdk` 新增 `client.mcp`；`@vcpdeck/cli` 新增 `vcpdeck mcp stdio`（兼容仅支持 `stdio` 的第三方客户端）及 `vcpdeck mcp upstreams/profiles` 运维命令（同步更新 `SKILL.md`、Shell 补全与 `skills/vcpdeck/vcpdeck.cjs`）；驾驶台新增「MCP 网关」一级导航页面，支持上游测连同步、Profile 组合裁剪、Token 节省估算、一键复制 Streamable HTTP / stdio 接入配置及审计查看。
 
 ## [0.26.5] - 2026-11-27
 
