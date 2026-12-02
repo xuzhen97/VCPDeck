@@ -783,7 +783,9 @@ function createRealAdapter() {
 			try {
 				return readFileSync(path, "utf8");
 			} catch (error) {
-				if (error && error.code === "ENOENT") return "";
+				// /etc/passwd 中的系统账号常将 home 设为 /dev/null 或 /bin/false，
+				// 打开其下子路径会触发 ENOTDIR，与 ENOENT 同属路径不存在。
+				if (error && (error.code === "ENOENT" || error.code === "ENOTDIR")) return "";
 				throw error;
 			}
 		},
@@ -1350,12 +1352,24 @@ function collectMigrationSources(adapter) {
  */
 function findLegacyClientTraces(adapter) {
 	const traces = [];
+	const seenHomes = new Set();
 	for (const { home } of scanUserHomes(adapter)) {
-		const identity = `${home}/.vcpdeck/client-id`;
-		if (validateClientId(String(adapter.readFile?.(identity) || "").trim())) {
-			traces.push(`旧身份文件 ${identity}`);
+		if (seenHomes.has(home)) continue;
+		seenHomes.add(home);
+		// 系统服务账号的 home 常为 /dev/null、/bin/false 等非目录占位路径，直接跳过。
+		const homeInfo = adapter.statInfo(home);
+		if (homeInfo?.exists && homeInfo.type && homeInfo.type !== "dir" && homeInfo.type !== "symlink") {
+			continue;
 		}
-		const legacyAppDir = `${home}/.vcpdeck/launcher-client`;
+		const identity = join(home, ".vcpdeck", "client-id");
+		try {
+			if (validateClientId(String(adapter.readFile?.(identity) || "").trim())) {
+				traces.push(`旧身份文件 ${identity}`);
+			}
+		} catch (error) {
+			if (!error || (error.code !== "ENOENT" && error.code !== "ENOTDIR")) throw error;
+		}
+		const legacyAppDir = join(home, ".vcpdeck", "launcher-client");
 		if (adapter.statInfo(legacyAppDir)?.exists) traces.push(`旧安装目录 ${legacyAppDir}`);
 	}
 	if (adapter.statInfo(LEGACY_OPT_APP_DIR)?.exists) {

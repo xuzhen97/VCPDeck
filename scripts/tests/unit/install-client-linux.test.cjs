@@ -1,7 +1,7 @@
 "use strict";
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { readFileSync, mkdirSync, mkdtempSync, writeFileSync } = require("node:fs");
+const { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { dirname, join } = require("node:path");
 const { spawnSync } = require("node:child_process");
@@ -470,6 +470,55 @@ test("探测未识别的旧安装痕迹（含 root 与 /opt 旧布局），避�
 		findLegacyClientTraces({ ...adapter, readFile: () => "", statInfo: () => ({ exists: false }) }),
 		[],
 	);
+});
+
+test("findLegacyClientTraces 跳过 /dev/null 等非目录 home 并容忍 ENOTDIR、home=/ 与重复 home", () => {
+	const readPaths = [];
+	const adapter = {
+		exec: () => ({
+			status: 0,
+			stdout: [
+				"daemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin",
+				"sync:x:4:65534:sync:/bin:/bin/sync",
+				"sshd:x:108:65534::/dev/null:/usr/sbin/nologin",
+				"nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin",
+				"bin:x:2:2:bin:/bin/false:/bin/false",
+				"root2:x:0:0:root2:/:/bin/bash",
+				"dup:x:999:999::/dev/null:/usr/sbin/nologin",
+			].join("\n"),
+			stderr: "",
+		}),
+		statInfo: (path) => {
+			if (path === "/dev/null") return { exists: true, type: "other" };
+			if (path === "/bin/false") return { exists: true, type: "file" };
+			return { exists: false };
+		},
+		readFile: (path) => {
+			readPaths.push(path);
+			if (path === "/usr/sbin/.vcpdeck/client-id") {
+				const err = new Error(`ENOTDIR: not a directory, open '${path}'`);
+				err.code = "ENOTDIR";
+				throw err;
+			}
+			return "";
+		},
+	};
+	assert.deepEqual(findLegacyClientTraces(adapter), []);
+	assert.ok(!readPaths.includes("/dev/null/.vcpdeck/client-id"));
+	assert.ok(!readPaths.includes("/bin/false/.vcpdeck/client-id"));
+	assert.ok(readPaths.includes("/.vcpdeck/client-id"), "home=/ 不应拼出双斜杠路径");
+});
+
+test("createRealAdapter.readFile 将文件当目录访问的 ENOTDIR 视作不存在并返回空串", () => {
+	const dir = mkdtempSync(join(tmpdir(), "vcpdeck-readfile-"));
+	try {
+		const regularFile = join(dir, "null-placeholder");
+		writeFileSync(regularFile, "");
+		const adapter = createRealAdapter();
+		assert.equal(adapter.readFile(join(regularFile, ".vcpdeck", "client-id")), "");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 test("scanUserHomes 保留 root 与 /home，且 getent 失败时不静默返回空", () => {
