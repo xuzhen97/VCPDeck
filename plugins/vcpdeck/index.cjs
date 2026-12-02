@@ -32,7 +32,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.27.0";
+    exports2.VERSION = "0.27.1";
   }
 });
 
@@ -5863,6 +5863,21 @@ function createAgentsApi(client) {
 // ../sdk/dist/mcp.js
 function createMcpApi(client) {
   return {
+    /** 向指定 Profile 发起单次 MCP JSON-RPC 2.0 POST 调用。 */
+    rpc: (profileSlug, body, signal) => client.request("POST", `/api/mcp/${encodeURIComponent(profileSlug)}`, body, signal),
+    /** 发起 MCP JSON-RPC 请求并解包 result，遇到 JSON-RPC error 时抛出错误。 */
+    async callRpc(profileSlug, method, params, id = 1, signal) {
+      const res = await client.request("POST", `/api/mcp/${encodeURIComponent(profileSlug)}`, {
+        jsonrpc: "2.0",
+        id,
+        method,
+        ...params !== void 0 ? { params } : {}
+      }, signal);
+      if (res.error) {
+        throw new Error(`MCP RPC error (${res.error.code}): ${res.error.message}`);
+      }
+      return res.result;
+    },
     upstreams: {
       list: (options, signal) => {
         const params = new URLSearchParams();
