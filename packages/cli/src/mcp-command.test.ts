@@ -367,6 +367,9 @@ describe("vcpdeck mcp management and consumption commands", () => {
 		expect((client as any).mcp.auditLogs.list).toHaveBeenCalledWith(
 			expect.objectContaining({ profileSlug: "default", status: "ok" }),
 		);
+		expect(logs.join("\n")).toContain("共 1 条（第 1/1 页，每页 20 条）");
 		expect(logs.at(-1)).toContain("vcpdeck__list_machines");
+		expect(logs.at(-1)).toContain("UPSTREAM");
+		expect(logs.at(-1)).toContain("ERROR");
 	});
 });

@@ -1,6 +1,6 @@
 # CLI 与多环境配置设计
 
-> 状态：Current｜维护责任：CLI/SDK 维护者｜最后核验：2026-09-28｜适用版本：`0.12.0` / 当前 `main`
+> 状态：Current｜维护责任：CLI/SDK 维护者｜最后核验：2026-12-02｜适用版本：`0.28.0` / 当前 `main`
 
 本文描述当前 VCPDeck CLI 的职责、环境配置、安全边界和已落地命令。长期取舍见 [ADR-0017](../adr/0017-cli-multi-environment-configuration.md)；REST 与认证语义见 [`protocols.md`](../protocols.md) 和 [`design/identity-and-authentication.md`](./identity-and-authentication.md)。
 
@@ -9,18 +9,18 @@
 CLI 是操作员与 Skill 使用的命令入口，复用 `@vcpdeck/sdk` 访问 Server。当前已落地：
 
 - 多环境注册、查看、选择与项目默认环境；
-- `clients list` 已注册 Client 只读列表查询；
-- `jobs list/get` Job 只读查询与失败现场（含 stdout/stderr spool 全文）；
+- `clients list/launchers` 在线 Client 列表与全量节点（含离线）Launcher 版本盘点；
+- `jobs list/get/logs` Job 只读查询、增量日志事件链与失败现场（含 stdout/stderr spool 全文）；
 - `jobs run/cancel` Job 执行与取消；
-- `files roots/list/stat/read` 文件只读浏览（授权根探测、目录列表、元信息、文本读取）；
+- `files roots/list/stat/read/read-range` 文件只读浏览（授权根探测、目录列表、元信息、文本读取与大文件分段/尾查）；
 - `files write/mkdir/delete/move` 文件写操作（覆盖写、递归建目录、删除、移动，确认门由调用方负责）；
 - `files download/upload` 文件传输（Storage Provider 直传链路，Server 只签名；download 校验 sha256）；
 - `files share` 导出目标机文件到 Storage 并生成公开下载链接（长期有效、无需认证；数十 GB 级导出默认不限时）；
 - `frp instances/mappings` FRP 状态查询与 `frp mapping create/delete` 完整映射写操作；
 - `storage status` 存储后端状态只读查询；
-- `terminal shells/list/close` Terminal 生命周期管理；
-- `mcp stdio/catalog/search/describe/call/upstreams/profiles/audit` MCP 网关 `stdio` 桥接、懒加载工具检索/调用，以及上游与网关包全生命周期管理；
-- `release upload/status/wait/retry` 双平台发布上传、权威状态查询、Server/Client 终态等待，以及人工强制重试单台客户端补更。
+- `terminal new/shells/list/close/attach` Terminal 生命周期管理与本地 PTY 直连；
+- `mcp stdio/catalog/search/describe/call/upstreams/profiles/audit` MCP 网关 `stdio` 桥接、懒加载工具检索/调用、上游与网关包全生命周期管理及分页/筛选审计查询；
+- `release list/upload/status/wait/retry` 发版列表查询、`universal`/双平台（含 `--scope=server-only`）上传、权威状态查询、Server/Client 终态等待，以及人工强制重试单台客户端补更。
 
 CLI 不直接控制目标机器，不持有 Server 业务状态机，也不在 Skill 中复制 HTTP。SDK 不读取 HOME、当前目录或 CLI 配置，只接受解析后的 `baseUrl` 和认证。
 
@@ -137,14 +137,17 @@ vcpdeck release upload \
 
 支持 `--notes=<text>` 与 `--notes-file=<path>` 传入发版说明；均未传入时 CLI 自动尝试从当前目录 `CHANGELOG.md` 提取对应 `## [x.y.z]` 小节（缺失则留空不阻塞上传）。
 
-已有发布可独立查询或等待；临时环境覆盖继续使用 `--env=prod`：
+已有发布与发版历史可独立查询或等待；临时环境覆盖继续使用 `--env=prod`：
 
 ```bash
-vcpdeck release status x.y.z --env=prod
+vcpdeck release list [--page=<n>] [--page-size=<n>] [--env=prod] [--json]
+vcpdeck release status x.y.z --env=prod [--json]
 vcpdeck release wait x.y.z --env=prod --timeout=1800
 vcpdeck release retry <client> --env=prod          # 省略 --version 时用当前补更目标
 vcpdeck release retry <client> --version=x.y.z --json
 ```
+
+`upload` 默认推荐 `universal` 包（`--scope=all|server-only`，纯服务端/前端发版可通过 `--scope=server-only` 跳过全量 Client 推送且不抬高补更目标；旧 Server 不支持时 fail closed 拒绝）。
 
 `release retry` 是写操作：忽略退避与次数上限，但仍拒绝永久失败（`RELEASE_RETRY_NOT_ALLOWED`），执行前必须展示目标环境与机器并取得确认。机器名解析依赖在线列表，因此离线机器只能按 clientId 重试。
 
@@ -170,9 +173,12 @@ Bearer 环境直接通过 SDK Authorization 上传，是命名环境的推荐认
 
 ```text
 vcpdeck clients list [--env=<name>] [--json]
+vcpdeck clients launchers [--offline] [--attention] [--env=<name>] [--json]
 ```
 
-`list` 通过 SDK 请求 `/api/clients`，输出**当前在线**Client 的安全摘要（名称、hostname、OS、在线状态、CPU/内存使用率、版本）。Server 侧该端点走 `listOnline()`，离线机器不在响应里，因此 `online` 恒为 `true`。在线状态与心跳由 Server 维护，CLI 不做本地推断，输出是查询时刻快照。
+`list` 通过 SDK 请求 `/api/clients`，输出**当前在线**Client 的安全摘要（名称、hostname、OS、在线状态、CPU/内存使用率、版本与 `LAUNCHER` 版本）。Server 侧该端点走 `listOnline()`，离线机器不在响应里，因此 `online` 恒为 `true`。在线状态与心跳由 Server 维护，CLI 不做本地推断，输出是查询时刻快照。
+
+`launchers` 通过 `GET /api/client-installer/config` 输出包含**离线机器在内**的全量节点持久化 `launcherVersion` 与 `launcherFeatures` 盘点，以及当前 `serverLauncherVersion`；支持 `--offline` 仅看离线节点、`--attention` 筛选未上报或与 Server Launcher 版本不一致的节点、`--json` 输出 `{ serverVersion, serverLauncherVersion, launchers }`。
 
 默认输出人类可读表格（按名称稳定排序）并附总数/在线/离线汇总与当前补更目标；落后于补更目标的机器标为 `yes`，无可用目标时标为不可判定（`—`）而不是误报落后。`--json` 跳过环境摘要，stdout 为纯 JSON `ClientInfo[]`，供 Agent 和脚本解析。空列表指当前无在线 Client，输出明确提示而非报错。逐台更新结果与失败原因用 `release status` 的逐台明细核对，或看 Frontend 发版审计页的客户端更新明细。
 
@@ -202,6 +208,7 @@ vcpdeck files roots <client> [--env=<name>] [--json]
 vcpdeck files list <client> <path> [--root=<dir>] [--env=<name>] [--json]
 vcpdeck files stat <client> <path> [--root=<dir>] [--env=<name>] [--json]
 vcpdeck files read <client> <path> [--root=<dir>] [--max-bytes=<n>] [--env=<name>] [--json]
+vcpdeck files read-range <client> <path> [--root=<dir>] [--offset=<n>] [--length=<n>] [--from-end] [--env=<name>] [--json]
 vcpdeck files write <client> <path> [--root=<dir>] [--input=<file>] [--env=<name>] [--json]  # 覆盖写；缺省 --input 时读 stdin
 vcpdeck files mkdir <client> <path> [--root=<dir>] [--env=<name>] [--json]  # 递归创建
 vcpdeck files delete <client> <path> [--root=<dir>] [--recursive] [--env=<name>] [--json]  # 不可恢复
@@ -212,7 +219,7 @@ vcpdeck files share <client> <path> [--root=<dir>] [--base-url=<url>] [--timeout
 vcpdeck files share --file-id=<fileId> [--base-url=<url>] [--env=<name>] [--json]  # 为已导出的文件补建链接
 ```
 
-文件操作通过创建 `file.*` Job 并等待终态实现。`rootDir` 是授权根：显式 `--root` 优先；缺省时经 `file.roots` 探测——唯一根直接使用，多根 fail closed 要求显式指定。`list` 目录优先按名称排序并附汇总；`read` 默认上限 256KB（`--max-bytes` 可调）；失败非零退出并带稳定错误码（`PATH_NOT_FOUND`/`PATH_CONFLICT` 等）。文件内容属敏感正文，仅在显式查询时返回。
+文件操作通过创建 `file.*` Job 并等待终态实现。`rootDir` 是授权根：显式 `--root` 优先；缺省时经 `file.roots` 探测——唯一根直接使用，多根 fail closed 要求显式指定。`list` 目录优先按名称排序并附汇总；`read` 默认上限 256KB（`--max-bytes` 可调）；`read-range` 支持大文件分段或 `--from-end` 尾查（单次上限 512 KiB，`--offset` 与 `--from-end` 互斥）；失败非零退出并带稳定错误码（`PATH_NOT_FOUND`/`PATH_CONFLICT` 等）。文件内容属敏感正文，仅在显式查询时返回。
 
 写操作语义（由 Client 权威定义）：`write` 原子覆盖写（tmp+rename），内容来自 `--input` 或 stdin，不进命令行参数；`mkdir` 递归创建；`delete` 非递归遇非空目录报 `PATH_CONFLICT`，`--recursive` 解锁；`move` 目标存在默认拒绝，`--overwrite` 解锁。所有写操作执行前输出目标摘要（机器、授权根、路径、影响）；确认门由调用方负责，删除不可恢复且 `--recursive` 删除整个目录树必须单独强调。写操作非幂等，网络结果不明时先用只读命令核对权威状态。
 

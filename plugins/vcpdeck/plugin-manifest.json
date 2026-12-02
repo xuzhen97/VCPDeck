@@ -2,8 +2,8 @@
   "manifestVersion": "2.0.0",
   "name": "VCPDeckBridge",
   "displayName": "VCPDeck 个人 AI 驾驶台连接桥",
-  "version": "0.28.0",
-  "description": "连接 VCPDeck 控制面：远程机器管理、Shell 命令执行与日志诊断、远程文件读写与元数据、公开 Storage 分享的创建/查询/撤销、FRP 端口映射与版本管理。",
+  "version": "0.29.0",
+  "description": "连接 VCPDeck 控制面与懒加载 MCP 网关：仅暴露 4 个极简元命令即可按需检索并调用 VCPDeck 全量远程运维能力（机器/Launcher 盘点、Shell/Job、大文件分段读写与分享、FRP、Storage、Features、A2A 任务、Tailnet、Terminal、Release、MCP 审计）以及网关挂载的全部外部 MCP 服务。推荐调用流：McpListCatalog 或 McpSearchTools →（需要参数约束时用 McpDescribeTools）→ McpCallTool。",
   "author": "Ryan",
   "pluginType": "synchronous",
   "entryPoint": {
@@ -34,134 +34,34 @@
       "type": "string",
       "description": "公开分享链接基地址；留空时回退 SERVER_URL，仅支持 HTTP(S)",
       "default": ""
+    },
+    "MCP_PROFILE": {
+      "type": "string",
+      "description": "默认连接的 VCPDeck MCP 网关 Profile Slug（默认 default）",
+      "default": "default"
     }
   },
   "capabilities": {
     "invocationCommands": [
       {
-        "command": "ListClients",
-        "description": "功能: 获取所有已注册机器及在线状态。\n`command` 固定为 `ListClients`，不得填写 Shell 命令、路径或自然语言。",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」ListClients「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "command": "McpListCatalog",
+        "description": "功能: 列出网关挂载的所有 MCP 服务概览（含 vcpdeck 全量控制面与外部服务）；传入 upstream（如 vcpdeck、flomo、siyuan）时分页列出该服务下所有工具名与单行摘要（不含 Schema，极省 Token）。可选 offset（默认 0）、limit（1–100，默认 40）、profile（默认 default）。\n`command` 固定为 `McpListCatalog`。",
+        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」McpListCatalog「末」,\nupstream:「始」vcpdeck「末」\n<<<[END_TOOL_REQUEST]>>>"
       },
       {
-        "command": "ListJobs",
-        "description": "功能: 按 Client 查询 Job 历史，支持 status、page、pageSize 筛选。\n`command` 固定为 `ListJobs`，不得填写 Shell 命令、路径或自然语言。",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」ListJobs「末」,\nclientId:「始」client-uuid「末」,\nstatus:「始」error「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "command": "McpSearchTools",
+        "description": "功能: 按关键词跨所有服务检索可用工具（支持中文描述与工具名匹配）。命中数量 <=3 或 includeSchema 为 true 时自动附带精简参数 Schema，一跳即可调用。参数：query（必填）、upstream（可选）、limit（1–20，默认 8）、includeSchema（可选 true/false）、profile（可选）。\n`command` 固定为 `McpSearchTools`。",
+        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」McpSearchTools「末」,\nquery:「始」launcher「末」\n<<<[END_TOOL_REQUEST]>>>"
       },
       {
-        "command": "GetJob",
-        "description": "功能: 查看单个 Job 的状态、类型、起止时间和错误信息。\n`command` 固定为 `GetJob`，不得填写 Shell 命令、路径或自然语言。",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」GetJob「末」,\njobId:「始」job-uuid「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "command": "McpDescribeTools",
+        "description": "功能: 批量获取指定工具的完整精简 inputSchema 与必填参数约束，在调用复杂写入工具前核对字段名时使用。参数：names（必填，逗号分隔工具名或 JSON 数组字符串，最多 10 个）、profile（可选）。\n`command` 固定为 `McpDescribeTools`。",
+        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」McpDescribeTools「末」,\nnames:「始」vcpdeck__read_file_range,vcpdeck__run_command「末」\n<<<[END_TOOL_REQUEST]>>>"
       },
       {
-        "command": "GetJobOutput",
-        "description": "功能: 获取指定 Job 的完整 stdout/stderr 输出。\n`command` 固定为 `GetJobOutput`，不得填写 Shell 命令、路径或自然语言。",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」GetJobOutput「末」,\njobId:「始」job-uuid「末」\n<<<[END_TOOL_REQUEST]>>>"
-      },
-      {
-        "command": "RunShellJob",
-        "description": "功能: 在指定 Client 机器上运行 Shell 命令（副作用）。shellCommand 为实际 Shell 命令正文，不得写入 command 字段。\n`command` 固定为 `RunShellJob`，不得填写 Shell 命令、路径或自然语言。",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」RunShellJob「末」,\nclientId:「始」client-uuid「末」,\nshellCommand:「始」node --version「末」\n<<<[END_TOOL_REQUEST]>>>"
-      },
-      {
-        "command": "CancelJob",
-        "description": "功能: 取消运行中的 Job。\n`command` 固定为 `CancelJob`，不得填写 Shell 命令、路径或自然语言。",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」CancelJob「末」,\njobId:「始」job-uuid「末」\n<<<[END_TOOL_REQUEST]>>>"
-      },
-      {
-        "command": "ListRoots",
-        "description": "功能: 列出 Client 上授权的文件根路径。\n`command` 固定为 `ListRoots`，不得填写 Shell 命令、路径或自然语言。",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」ListRoots「末」,\nclientId:「始」client-uuid「末」\n<<<[END_TOOL_REQUEST]>>>"
-      },
-      {
-        "command": "ListDirectory",
-        "description": "功能: 列出 Client 指定目录下的文件和子目录。\n`command` 固定为 `ListDirectory`，不得填写 Shell 命令、路径或自然语言。",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」ListDirectory「末」,\nclientId:「始」client-uuid「末」,\npath:「始」/path/to/dir「末」\n<<<[END_TOOL_REQUEST]>>>"
-      },
-      {
-        "command": "StatFile",
-        "description": "功能: 获取 Client 上文件的大小、权限和修改时间。\n`command` 固定为 `StatFile`，不得填写 Shell 命令、路径或自然语言。",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」StatFile「末」,\nclientId:「始」client-uuid「末」,\npath:「始」/path/to/file「末」\n<<<[END_TOOL_REQUEST]>>>"
-      },
-      {
-        "command": "ReadFile",
-        "description": "功能: 读取 Client 上的文本文件，limit 限制最大字节数。\n`command` 固定为 `ReadFile`，不得填写 Shell 命令、路径或自然语言。",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」ReadFile「末」,\nclientId:「始」client-uuid「末」,\npath:「始」/path/to/file「末」\n<<<[END_TOOL_REQUEST]>>>"
-      },
-      {
-        "command": "WriteFile",
-        "description": "功能: 写入文本到 Client 上的文件（副作用：覆盖或创建）。\n`command` 固定为 `WriteFile`，不得填写 Shell 命令、路径或自然语言。",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」WriteFile「末」,\nclientId:「始」client-uuid「末」,\npath:「始」/path/to/file「末」,\ncontent:「始」file content「末」\n<<<[END_TOOL_REQUEST]>>>"
-      },
-      {
-        "command": "MakeDirectory",
-        "description": "功能: 在 Client 上创建目录（副作用）。\n`command` 固定为 `MakeDirectory`，不得填写 Shell 命令、路径或自然语言。",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」MakeDirectory「末」,\nclientId:「始」client-uuid「末」,\npath:「始」/path/to/dir「末」\n<<<[END_TOOL_REQUEST]>>>"
-      },
-      {
-        "command": "DeleteFile",
-        "description": "功能: 删除 Client 上的文件或目录（副作用）。\n`command` 固定为 `DeleteFile`，不得填写 Shell 命令、路径或自然语言。",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」DeleteFile「末」,\nclientId:「始」client-uuid「末」,\npath:「始」/path/to/file「末」\n<<<[END_TOOL_REQUEST]>>>"
-      },
-      {
-        "command": "MoveFile",
-        "description": "功能: 移动 Client 上的文件或目录（副作用）。\n`command` 固定为 `MoveFile`，不得填写 Shell 命令、路径或自然语言。",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」MoveFile「末」,\nclientId:「始」client-uuid「末」,\nsource:「始」/path/from「末」,\ntarget:「始」/path/to「末」\n<<<[END_TOOL_REQUEST]>>>"
-      },
-      {
-        "command": "ListFrpInstances",
-        "description": "功能: 列出所有 frps 实例配置。\n`command` 固定为 `ListFrpInstances`，不得填写 Shell 命令、路径或自然语言。",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」ListFrpInstances「末」\n<<<[END_TOOL_REQUEST]>>>"
-      },
-      {
-        "command": "ListFrpMappings",
-        "description": "功能: 列出 FRP 端口映射，可按 clientId 过滤。\n`command` 固定为 `ListFrpMappings`，不得填写 Shell 命令、路径或自然语言。",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」ListFrpMappings「末」,\nclientId:「始」client-uuid「末」\n<<<[END_TOOL_REQUEST]>>>"
-      },
-      {
-        "command": "GetFrpMapping",
-        "description": "功能: 查看单个 FRP 映射详情。\n`command` 固定为 `GetFrpMapping`，不得填写 Shell 命令、路径或自然语言。",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」GetFrpMapping「末」,\nmappingId:「始」mapping-uuid「末」\n<<<[END_TOOL_REQUEST]>>>"
-      },
-      {
-        "command": "CreateFrpMapping",
-        "description": "功能: 创建 FRP 端口映射（副作用），type 支持 tcp/http/https。\n`command` 固定为 `CreateFrpMapping`，不得填写 Shell 命令、路径或自然语言。",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」CreateFrpMapping「末」,\nclientId:「始」client-uuid「末」,\nlocalPort:「始」8080「末」,\nremotePort:「始」18080「末」,\ntype:「始」tcp「末」\n<<<[END_TOOL_REQUEST]>>>"
-      },
-      {
-        "command": "DeleteFrpMapping",
-        "description": "功能: 删除 FRP 端口映射（副作用）。\n`command` 固定为 `DeleteFrpMapping`，不得填写 Shell 命令、路径或自然语言。",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」DeleteFrpMapping「末」,\nmappingId:「始」mapping-uuid「末」\n<<<[END_TOOL_REQUEST]>>>"
-      },
-      {
-        "command": "GetStorageStatus",
-        "description": "功能: 查询 Storage 后端类型及可用状态。\n`command` 固定为 `GetStorageStatus`，不得填写 Shell 命令、路径或自然语言。",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」GetStorageStatus「末」\n<<<[END_TOOL_REQUEST]>>>"
-      },
-      {
-        "command": "ShareFile",
-        "description": "功能: 将 Client 文件导出到 Storage 并创建长期公开下载链接，或复用已导出的 fileId/jobId 补建链接（副作用，需要 VCPToolBox 审批）。可用 baseUrl 覆盖插件配置；导出超过约 240 秒会返回 jobId，稍后用 jobId 补建链接。\n`command` 固定为 `ShareFile`，不得填写 Shell 命令、路径或自然语言。",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」ShareFile「末」,\nclientId:「始」client-uuid「末」,\npath:「始」reports/result.zip「末」\n<<<[END_TOOL_REQUEST]>>>"
-      },
-      {
-        "command": "ListShares",
-        "description": "功能: 查询公开分享记录，可按 fileId、status（active/revoked/invalid）过滤。只读。\n`command` 固定为 `ListShares`，不得填写 Shell 命令、路径或自然语言。",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」ListShares「末」,\nstatus:「始」active「末」\n<<<[END_TOOL_REQUEST]>>>"
-      },
-      {
-        "command": "RevokeShare",
-        "description": "功能: 撤销公开分享，撤销后链接立即失效（副作用）。\n`command` 固定为 `RevokeShare`，不得填写 Shell 命令、路径或自然语言。",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」RevokeShare「末」,\nshareId:「始」share-uuid「末」\n<<<[END_TOOL_REQUEST]>>>"
-      },
-      {
-        "command": "ListReleases",
-        "description": "功能: 列出已发布的 Release 版本列表。\n`command` 固定为 `ListReleases`，不得填写 Shell 命令、路径或自然语言。",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」ListReleases「末」\n<<<[END_TOOL_REQUEST]>>>"
-      },
-      {
-        "command": "DownloadFile",
-        "description": "功能: 兼容别名，等价于 ShareFile：导出 Client 上的文件并创建长期公开下载链接（副作用，需要 VCPToolBox 审批）。新调用优先使用 ShareFile；统一返回 Markdown 链接，不再注入图片预览。\n`command` 固定为 `DownloadFile`，不得填写 Shell 命令、路径或自然语言。",
-        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」DownloadFile「末」,\nclientId:「始」client-uuid「末」,\nrootDir:「始」D:\\\\「末」,\npath:「始」reports/result.png「末」\n<<<[END_TOOL_REQUEST]>>>"
+        "command": "McpCallTool",
+        "description": "功能: 调用网关内的任意真实工具（如 vcpdeck__list_machines、vcpdeck__run_command、vcpdeck__read_file_range、flomo__memo_search、siyuan__bookmark 等）。参数：name（必填，完整暴露工具名）、arguments（可选，JSON 对象字符串，无参数时可省略）、profile（可选）。副作用工具执行前仍应遵循安全确认门。\n`command` 固定为 `McpCallTool`。",
+        "example": "<<<[TOOL_REQUEST]>>>\nmaid:「始」Nova「末」,\ntool_name:「始」VCPDeckBridge「末」,\ncommand:「始」McpCallTool「末」,\nname:「始」vcpdeck__list_machines「末」,\narguments:「始」{\"onlineOnly\":true}「末」\n<<<[END_TOOL_REQUEST]>>>"
       }
     ]
   }

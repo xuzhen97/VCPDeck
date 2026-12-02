@@ -3,8 +3,8 @@
     {
       "name": "VCPDeckBridge",
       "displayName": "VCPDeck 个人 AI 驾驶台连接桥",
-      "description": "连接 VCPDeck 控制面：远程机器管理、Shell 命令执行与日志诊断、全量文件读写与元数据、公开 Storage 分享的创建/查询/撤销、FRP 端口映射与版本管理。synchronous/stdio 架构，零 npm 依赖。",
-      "version": "0.28.0",
+      "description": "连接 VCPDeck 控制面与懒加载 MCP 网关：仅暴露 4 个元命令按需检索并调用 VCPDeck 全量远程运维能力及网关挂载的全部外部 MCP 服务，synchronous/stdio 架构，零 npm 依赖。",
+      "version": "0.29.0",
       "author": "xuzhen97",
       "category": "system-integration",
       "icon": "server",

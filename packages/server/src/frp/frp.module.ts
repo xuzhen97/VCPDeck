@@ -12,6 +12,6 @@ import { JobModule } from "../job/job.module.js";
 	imports: [PrismaModule, forwardRef(() => EventsModule), JobModule],
 	providers: [FrpService, FrpsInstancesService, FrpReconciliationService],
 	controllers: [FrpController, FrpsInstancesController],
-	exports: [FrpService, FrpReconciliationService],
+	exports: [FrpService, FrpsInstancesService, FrpReconciliationService],
 })
 export class FrpModule {}

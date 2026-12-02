@@ -33,9 +33,23 @@ import {
 	handleRevokeShare,
 	handleShareFile,
 } from "./handlers/share.js";
+import {
+	handleMcpCallTool,
+	handleMcpDescribeTools,
+	handleMcpListCatalog,
+	handleMcpSearchTools,
+} from "./handlers/mcp.js";
 
-/** 25 个动作标识符的唯一清单（导出，供 manifest 测试引用） */
-export const VCP_COMMANDS = [
+/** manifest 公开暴露的 4 个懒加载 MCP 元命令（极省 Token）。 */
+export const VCP_MANIFEST_COMMANDS = [
+	"McpListCatalog",
+	"McpSearchTools",
+	"McpDescribeTools",
+	"McpCallTool",
+] as const;
+
+/** 保留向后兼容的 25 个历史直连命令。 */
+export const VCP_LEGACY_COMMANDS = [
 	"ListClients",
 	"ListJobs",
 	"GetJob",
@@ -63,18 +77,44 @@ export const VCP_COMMANDS = [
 	"DownloadFile",
 ] as const;
 
+/** 分发器支持的全部动作标识符清单。 */
+export const VCP_COMMANDS = [
+	...VCP_MANIFEST_COMMANDS,
+	...VCP_LEGACY_COMMANDS,
+] as const;
+
+export interface DispatchOptions {
+	publicShareBaseUrl?: string;
+	mcpProfile?: string;
+}
+
 /**
  * 分发执行 VCP 指令
  */
 export async function dispatchCommand(
 	client: VcpDeckClient,
 	req: VcpRequest,
-	publicShareBaseUrl?: string,
+	optionsOrBaseUrl?: string | DispatchOptions,
 ): Promise<VcpResponse> {
+	const dispatchOptions: DispatchOptions =
+		typeof optionsOrBaseUrl === "string"
+			? { publicShareBaseUrl: optionsOrBaseUrl }
+			: (optionsOrBaseUrl ?? {});
+	const publicShareBaseUrl = dispatchOptions.publicShareBaseUrl ?? "";
+	const mcpProfile = dispatchOptions.mcpProfile;
 	const { command, params: _nested, maid: _maid, ...flat } = req as Record<string, unknown>;
 	const params: Record<string, unknown> = { ...flat, ...((_nested as Record<string, unknown>) ?? {}) };
 
 	switch (command) {
+		case "McpListCatalog":
+			return handleMcpListCatalog(client, params, mcpProfile);
+		case "McpSearchTools":
+			return handleMcpSearchTools(client, params, mcpProfile);
+		case "McpDescribeTools":
+			return handleMcpDescribeTools(client, params, mcpProfile);
+		case "McpCallTool":
+			return handleMcpCallTool(client, params, mcpProfile);
+
 		case "ListClients":
 			return handleListClients(client);
 
@@ -121,7 +161,7 @@ export async function dispatchCommand(
 			return handleGetStorageStatus(client);
 
 		case "ShareFile":
-			return handleShareFile(client, params, publicShareBaseUrl ?? "");
+			return handleShareFile(client, params, publicShareBaseUrl);
 		case "ListShares":
 			return handleListShares(client, params);
 		case "RevokeShare":
@@ -131,7 +171,7 @@ export async function dispatchCommand(
 			return handleListReleases(client, params);
 
 		case "DownloadFile":
-			return handleDownloadFile(client, params, publicShareBaseUrl ?? "");
+			return handleDownloadFile(client, params, publicShareBaseUrl);
 
 		default:
 			throw new Error(`Unknown command identifier: "${command}"`);

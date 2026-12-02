@@ -1130,16 +1130,36 @@ async function runAuditCommand(
 		return;
 	}
 	log(
+		`共 ${page.total} 条（第 ${page.page}/${Math.max(1, page.totalPages)} 页，每页 ${page.pageSize} 条）`,
+	);
+	if (page.data.length === 0) {
+		log("暂无匹配的 MCP 调用审计记录。");
+		return;
+	}
+	log(
 		formatTable(
 			page.data.map((row) => ({
 				at: row.createdAt,
 				profile: row.profileSlug,
+				upstream: row.upstreamSlug,
 				tool: row.toolName,
+				actor: row.actorName ?? "-",
 				status: row.status,
+				error: row.errorCode ?? "-",
 				duration: `${row.durationMs}ms`,
 				bytes: `${row.outputBytes}${row.truncated ? "+" : ""}`,
 			})),
-			["at", "profile", "tool", "status", "duration", "bytes"],
+			[
+				"at",
+				"profile",
+				"upstream",
+				"tool",
+				"actor",
+				"status",
+				"error",
+				"duration",
+				"bytes",
+			],
 		),
 	);
 }

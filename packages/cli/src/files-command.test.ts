@@ -1006,4 +1006,92 @@ describe("files share", () => {
 		).rejects.toThrow("分享链接基地址必须是绝对 http(s) 地址");
 		expect(shares).toHaveLength(0);
 	});
+
+	it("read-range 支持 --from-end、--offset/--length、二进制提示与参数互斥校验", async () => {
+		const { port, jobs } = await listenWithJobs({
+			onJob: (job) => {
+				if (job.payload?.fromEnd) {
+					return {
+						content: "tail line\n",
+						offset: 90,
+						length: 10,
+						totalSize: 100,
+						hasMoreBefore: true,
+						hasMoreAfter: false,
+						mtimeMs: 1_700_000_000_000,
+					};
+				}
+				if (job.payload?.offset === 10) {
+					return {
+						content: "",
+						offset: 10,
+						length: 20,
+						totalSize: 100,
+						hasMoreBefore: true,
+						hasMoreAfter: true,
+						mtimeMs: 1_700_000_000_000,
+						isBinary: true,
+					};
+				}
+				return {};
+			},
+		});
+		const { paths, processEnv } = await fixture(port);
+
+		const tailLines: string[] = [];
+		await runFilesCommand(
+			"read-range",
+			["workstation", "logs/app.log", "--from-end", "--length=10"],
+			{
+				paths,
+				processEnv,
+				pollIntervalMs: 1,
+				log: (m) => tailLines.push(m),
+			},
+		);
+		expect(jobs[1]).toEqual({
+			type: "file.readRange",
+			payload: {
+				rootDir: "D:\\",
+				path: "logs/app.log",
+				length: 10,
+				fromEnd: true,
+			},
+		});
+		expect(tailLines.join("\n")).toContain("90..100 / 100 bytes · 前向还有 · 已到文件尾");
+		expect(tailLines.at(-1)).toBe("tail line");
+
+		const binJson: string[] = [];
+		await runFilesCommand(
+			"read-range",
+			["workstation", "bin.dat", "--offset=10", "--length=20", "--json"],
+			{
+				paths,
+				processEnv,
+				pollIntervalMs: 1,
+				log: (m) => binJson.push(m),
+			},
+		);
+		expect(JSON.parse(binJson.join("\n"))).toMatchObject({
+			offset: 10,
+			length: 20,
+			isBinary: true,
+		});
+
+		await expect(
+			runFilesCommand(
+				"read-range",
+				["workstation", "a.log", "--offset=0", "--from-end"],
+				{ paths, processEnv, pollIntervalMs: 1, log: () => {} },
+			),
+		).rejects.toThrow("--offset 与 --from-end 不能同时使用");
+		await expect(
+			runFilesCommand("read-range", ["workstation", "a.log", "--length=0"], {
+				paths,
+				processEnv,
+				pollIntervalMs: 1,
+				log: () => {},
+			}),
+		).rejects.toThrow("--length");
+	});
 });

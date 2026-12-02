@@ -376,4 +376,90 @@ describe("clients command", () => {
 		});
 		expect(lines.at(-1)).toBe("没有已注册的 Client。");
 	});
+
+	it("launchers 盘点全量节点（含离线）并支持 --offline / --attention / --json", async () => {
+		const installerConfig = {
+			enabled: true,
+			updatedAt: null,
+			updatedByName: null,
+			updatedVia: null,
+			serverVersion: "0.28.0",
+			serverLauncherVersion: "0.28.0",
+			releaseReady: true,
+			platforms: {
+				"win-x64": { available: true },
+				"linux-x64": { available: true },
+				"linux-x64-musl": { available: true },
+			},
+			migration: { compliantCount: 3, needsUpgradeCount: 0, clients: [] },
+			launchers: [
+				{
+					clientId: "c-on-ok",
+					name: "alpha",
+					os: "linux",
+					online: true,
+					clientVersion: "0.28.0",
+					launcherVersion: "0.28.0",
+					launcherFeatures: ["universal-layout", "deps-cache"],
+					lastHeartbeatAt: "2026-12-02T00:00:00.000Z",
+				},
+				{
+					clientId: "c-off-old",
+					name: "beta-off",
+					os: "win32",
+					online: false,
+					clientVersion: "0.27.2",
+					launcherVersion: "0.27.0",
+					launcherFeatures: ["universal-layout"],
+					lastHeartbeatAt: "2026-12-01T00:00:00.000Z",
+				},
+				{
+					clientId: "c-off-null",
+					name: "gamma-off",
+					os: "linux",
+					online: false,
+					clientVersion: "0.26.0",
+					launcherVersion: null,
+					launcherFeatures: [],
+					lastHeartbeatAt: null,
+				},
+			],
+		};
+		const { port } = await listen((request, response) => {
+			expect(request.url).toBe("/api/client-installer/config");
+			response.setHeader("content-type", "application/json");
+			response.end(JSON.stringify(installerConfig));
+		});
+		const { paths, processEnv } = await fixture(port);
+
+		const allLines: string[] = [];
+		await runClientsCommand("launchers", [], {
+			paths,
+			processEnv,
+			log: (message) => allLines.push(message),
+		});
+		const summary = allLines.join("\n");
+		expect(summary).toContain("Server: 0.28.0 · Server Launcher: 0.28.0");
+		expect(summary).toContain("共 3 台 · 在线 1 · 离线 2 · 已上报 2 · 待关注 2");
+		expect(summary).toContain("alpha");
+		expect(summary).toContain("beta-off");
+		expect(summary).toContain("gamma-off");
+
+		const jsonLines: string[] = [];
+		await runClientsCommand("launchers", ["--offline", "--attention", "--json"], {
+			paths,
+			processEnv,
+			log: (message) => jsonLines.push(message),
+		});
+		const parsed = JSON.parse(jsonLines.join("\n")) as {
+			serverVersion: string;
+			serverLauncherVersion: string | null;
+			launchers: Array<{ clientId: string }>;
+		};
+		expect(parsed.serverLauncherVersion).toBe("0.28.0");
+		expect(parsed.launchers.map((item) => item.clientId)).toEqual([
+			"c-off-old",
+			"c-off-null",
+		]);
+	});
 });

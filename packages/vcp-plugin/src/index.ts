@@ -86,7 +86,10 @@ async function main() {
 			},
 		});
 
-		const res = await dispatchCommand(client, req, config.publicShareBaseUrl);
+		const res = await dispatchCommand(client, req, {
+			publicShareBaseUrl: config.publicShareBaseUrl,
+			mcpProfile: config.mcpProfile,
+		});
 		sendResponse(res);
 	} catch (err) {
 		process.stderr.write(`[VCPDeck] Error: ${err}\n`);

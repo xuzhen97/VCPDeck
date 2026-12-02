@@ -1,0 +1,115 @@
+/**
+ * 内建 MCP Provider 公共类型、参数解析助手与服务上下文契约。
+ */
+import {
+	MCP_ERROR_CODES,
+	type ActorContext,
+	type McpToolRiskLevel,
+} from "@vcpdeck/shared";
+import type { A2aService } from "../a2a/a2a.service.js";
+import type { AgentRegistryService } from "../agent-registry/agent-registry.service.js";
+import type { ClientInstallerService } from "../client-installer/client-installer.service.js";
+import type { ClientGateway } from "../events/client.gateway.js";
+import type { FeatureService } from "../feature/feature.service.js";
+import type { FrpsInstancesService } from "../frp/frp-instances.service.js";
+import type { FrpService } from "../frp/frp.service.js";
+import type { JobLogService } from "../job/job-log.service.js";
+import type { JobService } from "../job/job.service.js";
+import type { PrismaService } from "../prisma/prisma.service.js";
+import type { ReleaseOrchestrator } from "../release/release.orchestrator.js";
+import type { ReleaseService } from "../release/release.service.js";
+import type { StorageShareService } from "../storage/storage-share.service.js";
+import type { StorageService } from "../storage/storage.service.js";
+import type { TailnetKeyService } from "../tailnet/tailnet-key.service.js";
+import type { TailnetService } from "../tailnet/tailnet.service.js";
+import type { TaskAuditService } from "../task/task-audit.service.js";
+import type { TaskService } from "../task/task.service.js";
+import type { TerminalService } from "../terminal/terminal.service.js";
+import { mcpServiceError } from "./mcp-crypto.js";
+import type { UpstreamToolItem } from "./mcp-upstream-client.js";
+
+export interface BuiltinToolSpec extends UpstreamToolItem {
+	riskLevel: McpToolRiskLevel;
+	handler: (
+		args: Record<string, unknown>,
+		actor: ActorContext,
+		signal?: AbortSignal,
+	) => Promise<unknown>;
+}
+
+/** 扩展工具组构建所需的服务与公共助手上下文。 */
+export interface BuiltinOpsContext {
+	resolveClientId: (clientRef: string) => Promise<string>;
+	dispatchAndWaitJob: (
+		params: {
+			clientId: string;
+			type: string;
+			payload: Record<string, unknown>;
+			timeout?: number;
+		},
+		actor: ActorContext,
+		waitMs: number,
+		signal?: AbortSignal,
+	) => Promise<unknown>;
+	defaultWaitMs: number;
+	features: FeatureService;
+	jobs: JobService;
+	jobLogs: JobLogService;
+	gateway: ClientGateway;
+	frp: FrpService;
+	tasks: TaskService;
+	clientInstaller?: ClientInstallerService;
+	frpInstances?: FrpsInstancesService;
+	storage?: StorageService;
+	storageShares?: StorageShareService;
+	releases?: ReleaseService;
+	releaseOrchestrator?: ReleaseOrchestrator;
+	tailnetKeys?: TailnetKeyService;
+	tailnet?: TailnetService;
+	terminals?: TerminalService;
+	agents?: AgentRegistryService;
+	taskAudit?: TaskAuditService;
+	a2a?: A2aService;
+	prisma?: PrismaService;
+}
+
+export function asOptionalString(value: unknown): string | undefined {
+	return typeof value === "string" && value.trim().length > 0
+		? value.trim()
+		: undefined;
+}
+
+export function asRequiredString(value: unknown, field: string): string {
+	if (typeof value !== "string" || value.trim().length === 0) {
+		throw mcpServiceError(
+			MCP_ERROR_CODES.INVALID_TOOL_ARGS,
+			`缺少或无效的字符串参数: ${field}`,
+			400,
+		);
+	}
+	return value.trim();
+}
+
+export function asOptionalInt(
+	value: unknown,
+	fallback: number,
+	min: number,
+	max: number,
+): number {
+	if (value === undefined) return fallback;
+	if (typeof value !== "number" || !Number.isInteger(value)) {
+		return fallback;
+	}
+	return Math.min(max, Math.max(min, value));
+}
+
+export function requireService<T>(service: T | undefined, name: string): T {
+	if (!service) {
+		throw mcpServiceError(
+			"MCP_BUILTIN_UNAVAILABLE",
+			`内建 MCP 服务缺少依赖: ${name}`,
+			503,
+		);
+	}
+	return service;
+}

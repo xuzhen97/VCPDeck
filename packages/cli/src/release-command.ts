@@ -25,6 +25,7 @@ import {
 	resolveEnvironment,
 	type ResolvedEnvironment,
 } from "./environment.js";
+import { formatTable } from "./table.js";
 
 const VERSION_RE =
 	/^vcpdeck-(\d+\.\d+\.\d+)-(linux-x64-musl|win-x64|linux-x64|universal)(?:-delta-(\d+\.\d+\.\d+))?\.zip$/;
@@ -65,6 +66,10 @@ export async function runReleaseCommand(
 	argv: string[],
 	context: ReleaseCommandContext = {},
 ): Promise<void> {
+	if (subcommand === "list") {
+		await runListReleases(argv, context);
+		return;
+	}
 	if (subcommand === "upload") {
 		await runUploadCommand(argv, context);
 		return;
@@ -83,7 +88,8 @@ export async function runReleaseCommand(
 function releaseUsage(): string {
 	return [
 		"Release 命令:",
-		"  vcpdeck release status <version> [--env=<name>]",
+		"  vcpdeck release list [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
+		"  vcpdeck release status <version> [--env=<name>] [--json]",
 		"  vcpdeck release wait <version> [--env=<name>] [--timeout=<seconds>]",
 		"  vcpdeck release retry <client> [--version=<version>] [--env=<name>] [--json]",
 		"  vcpdeck release upload <universal.zip | win-x64.zip linux-x64.zip> [--scope=all|server-only] [--notes=<text> | --notes-file=<path>] [--env=<name>] [--wait] [--timeout=<seconds>]",
@@ -281,6 +287,92 @@ function truncateReleaseNotes(notes: string, maxLength: number): string {
 	return `${prefix.trimEnd()}…`;
 }
 
+async function runListReleases(
+	argv: string[],
+	context: ReleaseCommandContext,
+): Promise<void> {
+	const { positionals, options } = parseCommandArgs(argv, {
+		value: [
+			"env",
+			"environment",
+			"server",
+			"username",
+			"password",
+			"page",
+			"page-size",
+		],
+		boolean: ["json"],
+	});
+	if (positionals.length > 0) throw new Error(releaseUsage());
+	const page = parsePositiveIntOption(stringOption(options, "page"), "page");
+	const pageSize = parsePositiveIntOption(
+		stringOption(options, "page-size"),
+		"page-size",
+		100,
+	);
+	const environment = await resolveCommandEnvironment(options, context);
+	const log = context.log ?? console.log;
+	const client = await createAuthenticatedClient(environment);
+	const result = await client.releases.list({
+		...(page === undefined ? {} : { page }),
+		...(pageSize === undefined ? {} : { pageSize }),
+	});
+	if (options.json === true) {
+		log(JSON.stringify(result, null, 2));
+		return;
+	}
+	log(formatEnvironmentSummary(environment));
+	log(
+		`共 ${result.total} 条发版记录（第 ${result.page}/${Math.max(1, result.totalPages)} 页，每页 ${result.pageSize} 条）`,
+	);
+	if (result.data.length === 0) {
+		log("暂无发版记录。");
+		return;
+	}
+	log(
+		formatTable(
+			result.data.map((item) => ({
+				version: item.version,
+				scope: item.scope ?? "all",
+				status: item.status,
+				created_at: item.createdAt,
+				notes: formatNotePreview(item.notes),
+			})),
+			["version", "scope", "status", "created_at", "notes"],
+		),
+	);
+}
+
+function parsePositiveIntOption(
+	raw: string | undefined,
+	name: string,
+	max?: number,
+): number | undefined {
+	if (raw === undefined) return undefined;
+	const parsed = Number(raw);
+	if (
+		!Number.isInteger(parsed) ||
+		parsed < 1 ||
+		(max !== undefined && parsed > max)
+	) {
+		throw new Error(
+			max !== undefined
+				? `--${name} 必须是 1-${max} 之间的整数`
+				: `--${name} 必须是不小于 1 的整数`,
+		);
+	}
+	return parsed;
+}
+
+function formatNotePreview(notes: string | null | undefined): string {
+	if (!notes) return "-";
+	const singleLine = notes.replace(/\s+/g, " ").trim();
+	if (!singleLine) return "-";
+	return singleLine.length <= 48
+		? singleLine
+		: `${singleLine.slice(0, 47).trimEnd()}…`;
+}
+
 async function runInspectCommand(
 	subcommand: "status" | "wait",
 	argv: string[],
@@ -295,15 +387,16 @@ async function runInspectCommand(
 			"password",
 			...(subcommand === "wait" ? ["timeout"] : []),
 		],
+		...(subcommand === "status" ? { boolean: ["json"] } : {}),
 	});
 	if (positionals.length !== 1 || !VERSION_INPUT_RE.test(positionals[0])) {
 		throw new Error(releaseUsage());
 	}
 	const environment = await resolveCommandEnvironment(options, context);
 	const log = context.log ?? console.log;
-	log(formatEnvironmentSummary(environment));
 	const client = await createAuthenticatedClient(environment);
 	if (subcommand === "wait") {
+		log(formatEnvironmentSummary(environment));
 		await waitForRelease(
 			client,
 			positionals[0],
@@ -319,6 +412,11 @@ async function runInspectCommand(
 		context.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
 	);
 	if (!snapshot.release) throw new Error(`Release 不存在: ${positionals[0]}`);
+	if (options.json === true) {
+		log(JSON.stringify(snapshot, null, 2));
+		return;
+	}
+	log(formatEnvironmentSummary(environment));
 	log(
 		formatReleaseSummary(
 			snapshot.release,

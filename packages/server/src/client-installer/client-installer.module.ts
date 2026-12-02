@@ -9,5 +9,6 @@ import { ClientInstallerService } from "./client-installer.service.js";
 	imports: [ClientModule, ReleaseModule],
 	controllers: [ClientInstallerController],
 	providers: [ClientInstallerService],
+	exports: [ClientInstallerService],
 })
 export class ClientInstallerModule {}

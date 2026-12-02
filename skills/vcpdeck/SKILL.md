@@ -1,6 +1,6 @@
 ---
 name: vcpdeck
-description: Operate VCPDeck (remote machines, Jobs, files, Terminal, FRP, Storage, Tailnet, Features, Tasks/Agents, MCP gateway, Release) through its CLI. Use when the user asks to use VCPDeck from an agent host: list Client machines and online status, query/diagnose/cancel Jobs, run remote commands, browse/read/write/transfer files, share files via public download links, inspect FRP/Storage, manage Terminal sessions, manage Tailnet or A2A Tasks/Agents, bridge/sync MCP gateway profiles, or publish/update VCPDeck. Destructive operations require explicit user confirmation.
+description: Operate VCPDeck (remote machines, launcher inventory, Jobs, files/tailing, Terminal, FRP, Storage, Tailnet, Features, Tasks/Agents, MCP gateway, Release) through its CLI. Use when the user asks to use VCPDeck from an agent host: list Client machines and online/offline launcher versions, query/diagnose/cancel Jobs, run remote commands, browse/read/tail/write/transfer files, share files via public download links, inspect FRP/Storage, manage Terminal sessions, manage Tailnet or A2A Tasks/Agents, bridge/sync/audit MCP gateway profiles, or publish/update VCPDeck. Destructive operations require explicit user confirmation.
 compatibility: Requires Node.js 24+, the bundled vcpdeck.cjs CLI beside this file, and network access to the VCPDeck Server. Individual capabilities may have additional requirements; Release packaging also requires the VCPDeck repository and pnpm 10.26+.
 ---
 
@@ -24,9 +24,9 @@ node "<vcpdeck-cli>" <domain>        # 查看该命令域的完整子命令与�
 | 功能域 | CLI 子命令 | 权限分级 | 核心用途 |
 | --- | --- | --- | --- |
 | `env` | `list` / `show` / `current` / `check` / `add` / `remove` / `use` | 本地配置 | 多环境定义（`~/.vcpdeck/cli/config.json`）与项目默认选择（`.vcpdeck.json`） |
-| `clients` | `list` | 只读 | 列出**当前在线** Client、版本、落后状态、资源摘要与注解 |
+| `clients` | `list` / `launchers` | 只读 | 列出**当前在线** Client，或盘点**含离线机器在内**的 Launcher 版本与待关注状态 |
 | `jobs` | `list` / `get` / `logs` / `run` / `cancel` | 查询只读；`run`/`cancel` 写操作 | 执行远程 Shell、取消 Job、查事件链与 stdout/stderr 现场 |
-| `files` | `roots` / `list` / `stat` / `read` / `write` / `mkdir` / `delete` / `move` / `download` / `upload` / `share` | 前四项只读；其余写操作/公开暴露 | 远程目录浏览、文本读写、Storage 直传、公开下载链接 |
+| `files` | `roots` / `list` / `stat` / `read` / `read-range` / `write` / `mkdir` / `delete` / `move` / `download` / `upload` / `share` | 前五项只读；其余写操作/公开暴露 | 远程目录浏览、文本/大文件分段尾查、读写、Storage 直传、公开下载链接 |
 | `frp` | `instances` / `mappings` / `mapping create\|delete` | 查询只读；`create`/`delete` 写操作 | FRP 服务端与端口映射查询及生命周期管理 |
 | `storage` | `status` | 只读 | 查看当前激活的存储后端类型（`local` / `alibaba`） |
 | `terminal` | `new` / `shells` / `list` / `close` / `attach` | `shells`/`list` 只读；其余写操作或交互直连 | 远端 PTY 会话生命周期与本地终端直连（`Ctrl+Q` 退出） |
@@ -34,10 +34,10 @@ node "<vcpdeck-cli>" <domain>        # 查看该命令域的完整子命令与�
 | `features` | `list` / `get` / `add` / `verify` / `update` | `list`/`get` 只读；`add`/`verify`/`update` 写操作或远程验证 | 可复用机器设施目录、调用契约与可用性验证 |
 | `tasks` & `agents` | `tasks send\|get\|list\|cancel\|answer\|events`、`agents list\|create` | 查询只读；`create`/`send`/`cancel`/`answer` 写操作 | A2A v1.0 Agent 登记、任务派发、交互答复与事件流查询 |
 | `mcp` | `stdio` / `catalog\|search\|describe\|call` / `upstreams list\|add\|update\|delete\|sync\|tools` / `profiles list\|create\|update\|delete\|preview` / `audit` | `list`/`tools`/`preview`/`catalog`/`search`/`describe`/`audit` 只读；`add`/`update`/`delete`/`sync`/`create`/`call` 写操作 | stdio MCP 协议桥接、CLI 直调网关工具、上游接入同步与网关包裁剪管理 |
-| `release` | `status` / `wait` / `retry` / `upload` | `status`/`wait` 只读；`upload`/`retry` 写操作 | `universal` / 双平台发布包上传、灰度编排与单机补更重试 |
+| `release` | `list` / `status` / `wait` / `retry` / `upload` | `list`/`status`/`wait` 只读；`upload`/`retry` 写操作 | 发版历史查询、`universal` / 双平台发布包上传、灰度编排与单机补更重试 |
 | `completions` | `bash` / `powershell` | 本地输出 | 生成 Shell 补全脚本 |
 
-> 尚未对齐 CLI 的能力：FRP 实例写入、Storage 后端切换、Client 重命名/注解写入、`file.readRange` 等，遇需求应明确告知尚未落地。
+> 尚未对齐 CLI 的能力：FRP 实例写入、Storage 后端切换、Client 重命名/注解写入等，遇需求应明确告知尚未落地。
 
 ## 环境、安全与通用规则
 
@@ -55,13 +55,14 @@ node "<vcpdeck-cli>" <domain>        # 查看该命令域的完整子命令与�
 ## 各功能域关键语义与注意事项
 
 ### Clients 与 Jobs
-- `clients list` 仅返回**当前在线**机器，离线或未注册机器不会出现在结果中，不能因“列表无此机”推断从未注册或排查离线原因；`annotations` 仅为操作者声明，不代表端口可达。
+- `clients list` 仅返回**当前在线**机器，离线或未注册机器不会出现在结果中，不能因“列表无此机”推断从未注册或排查离线原因；其中 `LAUNCHER` 列展示在线节点实时上报的 Launcher 版本，`annotations` 仅为操作者声明，不代表端口可达。
+- 需要盘点**包含离线机器在内**的 Launcher 版本时，使用 `clients launchers [--offline] [--attention] [--json]`：读取 `GET /api/client-installer/config`，返回 `serverLauncherVersion` 与全部已注册节点最后上报并持久化保留的 `launcherVersion` / `launcherFeatures`（`--attention` 筛选未上报或与当前 Server Launcher 不一致的节点）。
 - 诊断链路：`jobs list` → `jobs logs <jobId>`（按 `seq` 增量拉取，含 Server 与 Client 相位，但**不含命令/输出正文**；灰度期旧 Client 可能无 `spawned`）→ `jobs get <jobId>`（取完整 stdout/stderr spool）。推荐执行时加 `jobs run <client> --wait`，失败会自动带出诊断输出。
 - `jobs cancel` 对运行中任务返回 `cancelling`，需再用 `jobs get` 核对终态；`--timeout`（远端超时）与 `--wait-timeout`（本地等待）单位均为秒。
 
 ### Files、传输与公开分享
 - **授权根与权限**：缺省 `--root` 时唯一根自动使用、多根 fail closed。Linux（`systemd-root-equivalent`）通过特权 `--fs-helper`、Windows 通过 `SYSTEM`、iStoreOS 通过 `root` 执行文件操作（非沙箱）；`/`、系统顶层目录本身与 Client 受管目录（`/opt/vcpdeck`、`C:\ProgramData\VCPDeck`）受硬保护，禁止 `delete`/`move`（返回 `PROTECTED_PATH`）。
-- **读写语义**：`read` 仅用于文本（默认上限 256 KiB，`--max-bytes` 可调）；`write` 通过 `--input=<file>` 或 stdin 传入内容；`delete --recursive` 不可恢复；`move` 默认拒绝覆盖（`--overwrite` 解锁）。
+- **读写语义**：`read` 仅用于文本（默认上限 256 KiB，`--max-bytes` 可调）；大日志文件尾部秒开或分段读取使用 `read-range [--offset=<n>] [--length=<n>] [--from-end]`（单次上限 512 KiB；`--offset` 与 `--from-end` 互斥）；`write` 通过 `--input=<file>` 或 stdin 传入内容；`delete --recursive` 不可恢复；`move` 默认拒绝覆盖（`--overwrite` 解锁）。
 - **直传与分享**：`download`/`upload`/`share` 经 Storage Provider 分片直传，默认 `--timeout=0`（不限时，大文件保持默认）；本地超时只结束 CLI 等待，远端 Job 仍会继续。`share` 不落本地盘，创建**长期有效、无需认证**的公开下载链接（确认时必须说明文件名、大小与公开风险）；中断后可用 `files share --file-id=<fileId>` 补建；若默认解析出 `localhost`/`127.0.0.1`，需用 `--base-url=<http(s)://...>` 指定可达域名。仍有 `active` 分享的文件无法删除（`FILE_HAS_ACTIVE_SHARES`）。
 
 ### FRP、Storage 与 Terminal
@@ -82,7 +83,7 @@ node "<vcpdeck-cli>" <domain>        # 查看该命令域的完整子命令与�
 - **管理上游与网关包**：
   - `mcp upstreams list|tools|add|update|delete|sync`：支持按 `id` 或 `slug` 寻址；传入敏感认证 Header 时**必须**用 `--secret-headers-file=<path>` 或 `--secret-headers-stdin`（从受限本地文件重定向，拒绝 TTY），禁止写入命令行参数；
   - `mcp profiles list|preview|create|update|delete`：支持 `--bind=<upstream[:allow1,allow2][:deny1,deny2]>` 或 `--bindings-file=<path>` 组合与裁剪工具，写操作前需确认；
-  - `mcp audit`：只读查询调用元数据审计。
+  - `mcp audit [--profile=<slug>] [--upstream=<slug>] [--status=ok|error|denied] [--page=<n>] [--page-size=<n>] [--json]`：只读分页/条件筛选调用元数据审计，展示分页汇总、上游、操作者与失败 `errorCode`。
 
 ### Release 与自更新（ADR-0067 `universal` 默认布局）
 1. **打包**（在 VCPDeck 仓库根目录）：`pnpm release --version=x.y.z`（需预先设置 `VCPDECK_RELEASE_PRIVATE_KEY_PATH` 或 `PEM`）。默认产出单一通用包 `dist-release/vcpdeck-x.y.z-universal.zip`（约 19 MB）与同基线增量包 `vcpdeck-x.y.z-universal-delta-<from>.zip`（约 3 MB；`--layout=platform` 仅作应急回退）。
@@ -101,4 +102,4 @@ node "<vcpdeck-cli>" <domain>        # 查看该命令域的完整子命令与�
    - 也兼容传入传统双平台全量包（`<win-x64.zip> <linux-x64.zip>`）；禁止 `universal` 与分平台包混传。
    - 若本次发版未修改 Client 代码（纯 Frontend/Server 控制面变更），可显式传 `--scope=server-only`（ADR-0069）：Server 自更新完成后直接进入 `done`，跳过全量 Client 推送且不拉高 Client 补更目标（旧 Server 不支持时 fail closed 拒绝，不会静默降级为全量）。
    - 构件齐备后 Server 自动依次执行：`Server 自更新探活 → 并发更新在线 Client（server-only 跳过） → 周期对账/补更`。离线 Client 不阻塞 `done`，上线后按最近一次 `scope=all` 的目标自动补更。
-4. **失败与重试**：`release status x.y.z` 查看逐台明细与原因。瞬时失败（重连超时/版本不符/客户端上报失败）按 `15m → 1h → 6h` 自动重试最多 3 次；永久失败（平台不支持或构件缺失）不重试。自动重试耗尽或需立即触发时，经用户确认后执行 `release retry <client>`（离线机器传 `clientId`）。自更新不含 CLI 自身，Launcher 升级另走独立流程。
+4. **查询、失败与重试**：`release list [--page=<n>] [--page-size=<n>] [--json]` 可查看发版历史、作用域与说明摘要；`release status x.y.z [--json]` 查看逐台明细与原因。瞬时失败（重连超时/版本不符/客户端上报失败）按 `15m → 1h → 6h` 自动重试最多 3 次；永久失败（平台不支持或构件缺失）不重试。自动重试耗尽或需立即触发时，经用户确认后执行 `release retry <client>`（离线机器传 `clientId`）。自更新不含 CLI 自身，Launcher 升级另走独立流程。

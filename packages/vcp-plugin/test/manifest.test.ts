@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { VCP_COMMANDS } from "../src/dispatcher.js";
+import { VCP_MANIFEST_COMMANDS } from "../src/dispatcher.js";
 
 const manifest = JSON.parse(
 	readFileSync(resolve(__dirname, "../../../plugins/vcpdeck/plugin-manifest.json"), "utf8"),
@@ -35,8 +35,17 @@ describe("VCPDeckBridge Manifest Contract", () => {
 		}
 	});
 
-	it("command set matches VCP_COMMANDS exactly", () => {
-		expect(commands.map((c) => c.command).sort()).toEqual([...VCP_COMMANDS].sort());
+	it("command set matches VCP_MANIFEST_COMMANDS exactly", () => {
+		expect(commands.map((c) => c.command).sort()).toEqual(
+			[...VCP_MANIFEST_COMMANDS].sort(),
+		);
+	});
+
+	it("configSchema exposes MCP_PROFILE default", () => {
+		expect(manifest.configSchema.MCP_PROFILE).toMatchObject({
+			type: "string",
+			default: "default",
+		});
 	});
 
 	it("every example is a complete TOOL_REQUEST block", () => {
@@ -61,16 +70,19 @@ describe("VCPDeckBridge Manifest Contract", () => {
 		}
 	});
 
-	it("RunShellJob example uses shellCommand and no duplicate command field", () => {
-		const runItem = commands.find((c) => c.command === "RunShellJob");
-		expect(runItem).toBeDefined();
-		const block = runItem!.example.slice(
-			runItem!.example.indexOf("<<<[TOOL_REQUEST]>>>") + 19,
-			runItem!.example.indexOf("<<<[END_TOOL_REQUEST]>>>"),
+	it("McpCallTool example arguments parses cleanly as JSON object", () => {
+		const callItem = commands.find((c) => c.command === "McpCallTool");
+		expect(callItem).toBeDefined();
+		const block = callItem!.example.slice(
+			callItem!.example.indexOf("<<<[TOOL_REQUEST]>>>") + 19,
+			callItem!.example.indexOf("<<<[END_TOOL_REQUEST]>>>"),
 		);
 		const fields = scanFields(block);
-		expect(fields.some((f) => f.key === "shellCommand")).toBe(true);
-		expect(fields.filter((f) => f.key === "command").length).toBe(1);
+		const toolField = fields.find((f) => f.key === "name");
+		expect(toolField?.value).toBe("vcpdeck__list_machines");
+		const argsField = fields.find((f) => f.key === "arguments");
+		expect(argsField).toBeDefined();
+		expect(JSON.parse(argsField!.value)).toEqual({ onlineOnly: true });
 	});
 
 	it("no item retains a parameters object (not consumed by VCPToolBox)", () => {

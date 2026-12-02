@@ -4,7 +4,7 @@
  * 直接注入 Server 领域 Services，将机器、功能目录、Job 执行、远程文件、FRP 与 A2A Task
  * 收敛为高内聚的 MCP Tools（不走 HTTP 环回，不越过既有能力与校验边界）。
  */
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
 	JobStatus,
 	JobType,
@@ -12,17 +12,35 @@ import {
 	parseFileJobPayload,
 	type ActorContext,
 	type McpCallToolResult,
-	type McpToolRiskLevel,
 } from "@vcpdeck/shared";
+import { A2aService } from "../a2a/a2a.service.js";
+import { AgentRegistryService } from "../agent-registry/agent-registry.service.js";
+import { ClientInstallerService } from "../client-installer/client-installer.service.js";
 import { ClientService } from "../client/client.service.js";
 import { ClientGateway } from "../events/client.gateway.js";
 import { FeatureService } from "../feature/feature.service.js";
+import { FrpsInstancesService } from "../frp/frp-instances.service.js";
 import { FrpService } from "../frp/frp.service.js";
 import { JobLogService } from "../job/job-log.service.js";
 import { JobService } from "../job/job.service.js";
+import { PrismaService } from "../prisma/prisma.service.js";
+import { ReleaseOrchestrator } from "../release/release.orchestrator.js";
+import { ReleaseService } from "../release/release.service.js";
+import { StorageShareService } from "../storage/storage-share.service.js";
+import { StorageService } from "../storage/storage.service.js";
+import { TailnetKeyService } from "../tailnet/tailnet-key.service.js";
+import { TailnetService } from "../tailnet/tailnet.service.js";
+import { TaskAuditService } from "../task/task-audit.service.js";
 import { TaskService } from "../task/task.service.js";
+import { TerminalService } from "../terminal/terminal.service.js";
+import { buildExtendedBuiltinSpecs } from "./mcp-builtin-ops.js";
+import {
+	asOptionalInt,
+	asOptionalString,
+	asRequiredString,
+	type BuiltinToolSpec,
+} from "./mcp-builtin-types.js";
 import { mcpServiceError } from "./mcp-crypto.js";
-import type { UpstreamToolItem } from "./mcp-upstream-client.js";
 
 const DEFAULT_WAIT_MS = 15_000;
 const MAX_WAIT_MS = 60_000;
@@ -33,44 +51,7 @@ const TERMINAL_JOB_STATUSES = new Set<string>([
 	JobStatus.DISCONNECTED,
 ]);
 
-export interface BuiltinToolSpec extends UpstreamToolItem {
-	riskLevel: McpToolRiskLevel;
-	handler: (
-		args: Record<string, unknown>,
-		actor: ActorContext,
-		signal?: AbortSignal,
-	) => Promise<unknown>;
-}
-
-function asOptionalString(value: unknown): string | undefined {
-	return typeof value === "string" && value.trim().length > 0
-		? value.trim()
-		: undefined;
-}
-
-function asRequiredString(value: unknown, field: string): string {
-	if (typeof value !== "string" || value.trim().length === 0) {
-		throw mcpServiceError(
-			MCP_ERROR_CODES.INVALID_TOOL_ARGS,
-			`缺少或无效的字符串参数: ${field}`,
-			400,
-		);
-	}
-	return value.trim();
-}
-
-function asOptionalInt(
-	value: unknown,
-	fallback: number,
-	min: number,
-	max: number,
-): number {
-	if (value === undefined) return fallback;
-	if (typeof value !== "number" || !Number.isInteger(value)) {
-		return fallback;
-	}
-	return Math.min(max, Math.max(min, value));
-}
+export type { BuiltinToolSpec };
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 	return new Promise((resolve) => {
@@ -103,6 +84,45 @@ export class McpBuiltinProvider {
 		@Inject(ClientGateway) private readonly gateway: ClientGateway,
 		@Inject(FrpService) private readonly frp: FrpService,
 		@Inject(TaskService) private readonly tasks: TaskService,
+		@Optional()
+		@Inject(ClientInstallerService)
+		private readonly clientInstaller?: ClientInstallerService,
+		@Optional()
+		@Inject(FrpsInstancesService)
+		private readonly frpInstances?: FrpsInstancesService,
+		@Optional()
+		@Inject(StorageService)
+		private readonly storage?: StorageService,
+		@Optional()
+		@Inject(StorageShareService)
+		private readonly storageShares?: StorageShareService,
+		@Optional()
+		@Inject(ReleaseService)
+		private readonly releases?: ReleaseService,
+		@Optional()
+		@Inject(ReleaseOrchestrator)
+		private readonly releaseOrchestrator?: ReleaseOrchestrator,
+		@Optional()
+		@Inject(TailnetKeyService)
+		private readonly tailnetKeys?: TailnetKeyService,
+		@Optional()
+		@Inject(TailnetService)
+		private readonly tailnet?: TailnetService,
+		@Optional()
+		@Inject(TerminalService)
+		private readonly terminals?: TerminalService,
+		@Optional()
+		@Inject(AgentRegistryService)
+		private readonly agents?: AgentRegistryService,
+		@Optional()
+		@Inject(TaskAuditService)
+		private readonly taskAudit?: TaskAuditService,
+		@Optional()
+		@Inject(A2aService)
+		private readonly a2a?: A2aService,
+		@Optional()
+		@Inject(PrismaService)
+		private readonly prisma?: PrismaService,
 	) {
 		this.specs = this.buildSpecs();
 		for (const spec of this.specs) {
@@ -233,6 +253,8 @@ export class McpBuiltinProvider {
 						os: c.os,
 						online: c.online,
 						clientVersion: c.clientVersion,
+						launcherVersion: c.launcherVersion ?? null,
+						launcherFeatures: c.launcherFeatures ?? [],
 						capabilities: c.capabilities,
 						tailnetIp: c.tailnet?.ipv4?.[0] ?? null,
 						annotations: c.annotations,
@@ -267,6 +289,11 @@ export class McpBuiltinProvider {
 					type: "object",
 					properties: {
 						client: { type: "string", description: "可选：clientId 或机器别名" },
+						scope: {
+							type: "string",
+							enum: ["generic", "machine"],
+							description: "可选：作用域过滤",
+						},
 						status: {
 							type: "string",
 							enum: ["draft", "active", "retired"],
@@ -281,6 +308,10 @@ export class McpBuiltinProvider {
 					const clientId = clientRef
 						? await this.resolveClientId(clientRef)
 						: undefined;
+					const scope = asOptionalString(args.scope) as
+						| "generic"
+						| "machine"
+						| undefined;
 					const status = asOptionalString(args.status) as
 						| "draft"
 						| "active"
@@ -288,7 +319,7 @@ export class McpBuiltinProvider {
 						| undefined;
 					const page = asOptionalInt(args.page, 1, 1, 1000);
 					const pageSize = asOptionalInt(args.pageSize, 20, 1, 100);
-					return this.features.list({ clientId, status, page, pageSize });
+					return this.features.list({ clientId, scope, status, page, pageSize });
 				},
 			},
 			{
@@ -588,6 +619,31 @@ export class McpBuiltinProvider {
 					);
 				},
 			},
+			...buildExtendedBuiltinSpecs({
+				resolveClientId: (ref) => this.resolveClientId(ref),
+				dispatchAndWaitJob: (params, actor, waitMs, signal) =>
+					this.dispatchAndWaitJob(params, actor, waitMs, signal),
+				defaultWaitMs: DEFAULT_WAIT_MS,
+				features: this.features,
+				jobs: this.jobs,
+				jobLogs: this.jobLogs,
+				gateway: this.gateway,
+				frp: this.frp,
+				tasks: this.tasks,
+				clientInstaller: this.clientInstaller,
+				frpInstances: this.frpInstances,
+				storage: this.storage,
+				storageShares: this.storageShares,
+				releases: this.releases,
+				releaseOrchestrator: this.releaseOrchestrator,
+				tailnetKeys: this.tailnetKeys,
+				tailnet: this.tailnet,
+				terminals: this.terminals,
+				agents: this.agents,
+				taskAudit: this.taskAudit,
+				a2a: this.a2a,
+				prisma: this.prisma,
+			}),
 		];
 	}
 }

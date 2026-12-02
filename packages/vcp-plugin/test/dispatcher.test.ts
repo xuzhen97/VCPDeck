@@ -256,10 +256,19 @@ describe("VCPDeckBridge Dispatcher Matrix", () => {
 			releases: {
 				list: vi.fn().mockResolvedValue({ total: 1, page: 1, totalPages: 1, data: [] }),
 			},
+			mcp: {
+				callRpc: vi.fn().mockResolvedValue({
+					content: [{ type: "text", text: JSON.stringify({ ok: true }) }],
+				}),
+			},
 		};
 	});
 
 	const cases: { command: string; args: Record<string, unknown>; spy: () => ReturnType<typeof vi.fn> }[] = [
+		{ command: "McpListCatalog", args: { upstream: "vcpdeck", offset: "0", limit: "20" }, spy: () => mockClient.mcp.callRpc },
+		{ command: "McpSearchTools", args: { query: "launcher", includeSchema: "true" }, spy: () => mockClient.mcp.callRpc },
+		{ command: "McpDescribeTools", args: { names: "vcpdeck__list_machines,flomo__memo_search" }, spy: () => mockClient.mcp.callRpc },
+		{ command: "McpCallTool", args: { name: "vcpdeck__list_machines", arguments: '{"onlineOnly":true}' }, spy: () => mockClient.mcp.callRpc },
 		{ command: "ListClients", args: {}, spy: () => mockClient.clients.list },
 		{ command: "ListJobs", args: { client: "node-1", status: "error", page: "1", pageSize: "10" }, spy: () => mockClient.jobs.list },
 		{ command: "GetJob", args: { jobId: "job-1" }, spy: () => mockClient.jobs.get },
@@ -298,4 +307,60 @@ describe("VCPDeckBridge Dispatcher Matrix", () => {
 			expect(spy()).toHaveBeenCalled();
 		});
 	}
+
+	it("McpDescribeTools and McpCallTool parse flat strings, respect profile override, and surface gateway errors", async () => {
+		await dispatchCommand(
+			mockClient as any,
+			{
+				command: "McpDescribeTools",
+				names: '["vcpdeck__read_file_range", "siyuan__bookmark"]',
+				profile: "ops",
+			},
+			{ mcpProfile: "custom-default" },
+		);
+		expect(mockClient.mcp.callRpc).toHaveBeenLastCalledWith("ops", "tools/call", {
+			name: "mcp_describe_tools",
+			arguments: { names: ["vcpdeck__read_file_range", "siyuan__bookmark"] },
+		});
+
+		await dispatchCommand(
+			mockClient as any,
+			{
+				command: "McpCallTool",
+				name: "vcpdeck__list_client_launchers",
+				arguments: '{"offlineOnly":true}',
+			},
+			{ mcpProfile: "custom-default" },
+		);
+		expect(mockClient.mcp.callRpc).toHaveBeenLastCalledWith(
+			"custom-default",
+			"tools/call",
+			{
+				name: "mcp_call_tool",
+				arguments: {
+					name: "vcpdeck__list_client_launchers",
+					arguments: { offlineOnly: true },
+				},
+			},
+		);
+
+		await expect(
+			dispatchCommand(mockClient as any, {
+				command: "McpCallTool",
+				name: "vcpdeck__list_machines",
+				arguments: "{bad json",
+			}),
+		).rejects.toThrow("valid JSON object string");
+
+		mockClient.mcp.callRpc.mockResolvedValueOnce({
+			isError: true,
+			content: [{ type: "text", text: "UPSTREAM_UNREACHABLE" }],
+		});
+		await expect(
+			dispatchCommand(mockClient as any, {
+				command: "McpCallTool",
+				name: "siyuan__bookmark",
+			}),
+		).rejects.toThrow("UPSTREAM_UNREACHABLE");
+	});
 });

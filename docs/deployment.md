@@ -79,6 +79,7 @@ pnpm release --version=x.y.z
 | `VCPDECK_CORS_ORIGIN` | `http://localhost:5173` | 引擎级可信 Origin 白名单之一（与 `VCPDECK_FRONTEND_ORIGIN` 并列）；socket.io CORS 只在引擎层生效，`/app` 与 `/client` 共用同一判定 |
 | `VCPDECK_PORT` | `3001` | Server 监听端口（1–65535 整数）；改端口时必须同步配置 Client `VCPDECK_SERVER` 与 Server Launcher `VCPDECK_PROBE_URL` |
 | `PUBLIC_SHARE_BASE_URL` | 空（回退 `SERVER_URL`） | VCPDeckBridge 公开分享链接基地址；只接受 HTTP(S)，`ShareFile` 可用单次 `baseUrl` 覆盖，反向代理部署时应配置为外部公开地址 |
+| `MCP_PROFILE` | `default` | VCPDeckBridge 默认连接的 MCP 网关 Profile Slug（可通过单次命令 `profile` 参数覆盖） |
 
 **已知配置不一致：** 根目录和 `packages/server/.env.example` 目前写的是 `VCPDECK_CLIENT_PSK`，但 Server 与 Client 实际代码都读取 `VCPDECK_PSK`；`VCPDECK_CLIENT_PSK_FILE` 当前也未实现。部署必须设置 `VCPDECK_PSK`，不要依赖示例中的旧变量。
 

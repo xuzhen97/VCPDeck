@@ -2,6 +2,22 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
+## [0.29.0] - 2026-12-02
+
+### Added
+
+- **内建 MCP Provider（`builtin://vcpdeck`）扩展至全量控制面（`13` → `53` 工具）**：
+  - 按需拆分 [mcp-builtin-types.ts](packages/server/src/mcp/mcp-builtin-types.ts)、[mcp-builtin-ops.ts](packages/server/src/mcp/mcp-builtin-ops.ts) 并打通 `McpModule` 对各领域模块装配；在既有 13 项工具基础上补齐离线/全量 Launcher 盘点（`list_client_launchers` 及 `list_machines` 的 `launcherVersion`/`launcherFeatures` 字段）、`list_jobs`/`get_job_output`、大文件分段与公开分享（`stat_file`/`read_file_range`/`make_directory`/`delete_file`/`move_file`/`share_file`/`list_shares`/`revoke_share`）、FRP 实例（脱敏剥离 `authToken`/`dashboardUser`/`dashboardPassword`）与映射增删、Storage 状态、Features 注册/更新/验证上报、A2A Agents & Tasks 全生命周期、Tailnet（状态/探测/装配/凭据列表，不含明文私钥导入）、Terminal 非交互生命周期、Release 查询/重试及 MCP Profile/审计只读观测。
+  - 在默认 `lazy-meta` 模式下网关列表仍只暴露 4 个元工具，常驻上下文 Token 零膨胀；Server 启动时自动同步刷新 `McpToolCache`。
+- **`VCPDeckBridge` VCP 插件重构为懒加载 MCP 网关入口（`packages/vcp-plugin`）**：
+  - [plugin-manifest.json](plugins/vcpdeck/plugin-manifest.json) 收敛为 4 个元命令（`McpListCatalog`、`McpSearchTools`、`McpDescribeTools`、`McpCallTool`），支持扁平字符串参数（逗号分隔/JSON 数组或对象字符串）与 `MCP_PROFILE` 默认 Profile 覆盖，使不原生支持 MCP 的 VCPToolBox 能以极小上下文调用 VCPDeck 全量控制面与网关挂载的全部外部 MCP 上游；`dispatcher.ts` 同时保留对全部 25 个历史直连命令的向后兼容路由。同步重建并更新 [VCPDeckBridge.zip](dist/VCPDeckBridge.zip) 与 [plugins.json](plugins.json)。
+- **补齐 `@vcpdeck/cli` 与 `SKILL.md` 最新控制面命令**：
+  - 新增 `vcpdeck clients launchers [--offline] [--attention] [--json]`（离线与待关注节点 Launcher 盘点）、`vcpdeck files read-range [--offset=<n>] [--length=<n>] [--from-end]`、`vcpdeck release list` 与 `vcpdeck release status <version> --json`；增强 `vcpdeck mcp audit` 分页汇总、空列表提示与 `upstream`/`actor`/`error` 列展示；同步补齐主帮助与 Bash/PowerShell 补全树、`skills/vcpdeck/SKILL.md`、`skills/vcpdeck/vcpdeck.cjs` 与 `docs/design/cli.md`。
+
+### Fixed
+
+- **Linux 安装器跳过非目录占位 `home` 并容忍 `ENOTDIR`**：`scripts/install-client-linux.cjs` 的 `findLegacyClientTraces` 与 `createRealAdapter.readFile` 对 `/dev/null`、`/bin/false` 等非目录账号 `home` 跳过或按空处理，避免触发 `ENOTDIR`。
+
 ## [0.28.0] - 2026-12-02
 
 ### Added

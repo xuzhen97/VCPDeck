@@ -1,0 +1,385 @@
+import "reflect-metadata";
+import { describe, expect, it, vi } from "vitest";
+import { JobStatus, type ActorContext } from "@vcpdeck/shared";
+import { McpBuiltinProvider } from "./mcp-builtin-provider.js";
+import { McpModule } from "./mcp.module.js";
+import { compactToolSchema, normalizeExposedToolName } from "./mcp-schema-compactor.js";
+
+const ACTOR: ActorContext = {
+	identityId: "id-1",
+	displayName: "tester",
+	isAdmin: true,
+	credentialId: "cred-1",
+	sessionId: null,
+	source: "cli",
+	requestId: "req-1",
+};
+
+function createProviderFixture() {
+	const clients = {
+		listAll: vi.fn(async () => [
+			{
+				clientId: "c1",
+				name: "alpha",
+				hostname: "ALPHA",
+				os: "linux 6.8",
+				cpuModel: "CPU",
+				totalMemMB: 8192,
+				clientVersion: "0.28.0",
+				launcherVersion: "0.28.0",
+				launcherFeatures: ["universal-layout", "deps-cache"],
+				capabilities: ["exec", "file.read", "file.write", "frp", "tailnet.manage"],
+				capabilityDetails: {},
+				online: true,
+				cpuPercent: 1,
+				memPercent: 20,
+				disks: [],
+				lastHeartbeatAt: "2026-12-02T00:00:00.000Z",
+				tailnet: { ipv4: ["100.64.0.1"] },
+				annotations: null,
+			},
+		]),
+		listOnline: vi.fn(async () => []),
+	};
+	const features = {
+		list: vi.fn(async () => ({ data: [], total: 0, page: 1, pageSize: 20, totalPages: 1 })),
+		get: vi.fn(async (id: string) => ({ id, slug: "demo" })),
+		create: vi.fn(async (input: unknown) => ({ id: "ft_1", ...(input as object) })),
+		update: vi.fn(async (id: string, patch: unknown) => ({ id, ...(patch as object) })),
+		reportVerification: vi.fn(async (id: string, report: unknown) => ({
+			id,
+			status: (report as { ok: boolean }).ok ? "active" : "draft",
+		})),
+	};
+	const jobs = {
+		create: vi.fn(async (input: { clientId: string; type: string }) => ({
+			result: { jobId: "job-1", status: "pending", clientId: input.clientId, type: input.type },
+			dispatch: { jobId: "job-1", clientId: input.clientId, type: input.type },
+		})),
+		findById: vi.fn(async () => ({
+			jobId: "job-1",
+			clientId: "c1",
+			type: "file.export",
+			status: JobStatus.DONE,
+			result: { fileId: "file-9", key: "k9", size: 12, sha256: "abc" },
+		})),
+		list: vi.fn(async () => ({ data: [], total: 0, page: 1, pageSize: 20, totalPages: 1 })),
+		readJobOutput: vi.fn(async () => "line1\nline2"),
+		cancel: vi.fn(async () => ({ jobId: "job-1", status: "cancelled", needsDispatch: false })),
+	};
+	const jobLogs = {
+		list: vi.fn(async () => ({ data: [], nextSeq: 0 })),
+	};
+	const gateway = {
+		sendDispatch: vi.fn(),
+		sendCancel: vi.fn(),
+	};
+	const frp = {
+		listMappings: vi.fn(async () => ({ data: [], total: 0, page: 1, pageSize: 20, totalPages: 1 })),
+		getMapping: vi.fn(async (id: string) => ({ id, name: "web", status: "active" })),
+		createMapping: vi.fn(async () => ({
+			mapping: { id: "m1", name: "web" },
+			dispatch: { jobId: "j-frp", clientId: "c1" },
+		})),
+		deleteMapping: vi.fn(async () => ({
+			mapping: { id: "m1", status: "deleting" },
+			dispatch: { jobId: "j-del", clientId: "c1" },
+		})),
+	};
+	const tasks = {
+		listTasks: vi.fn(async () => ({ data: [], total: 0, page: 1, pageSize: 20, totalPages: 1 })),
+	};
+	const clientInstaller = {
+		getConfig: vi.fn(async () => ({
+			enabled: true,
+			updatedAt: null,
+			updatedByName: null,
+			updatedVia: null,
+			serverVersion: "0.28.0",
+			serverLauncherVersion: "0.28.0",
+			releaseReady: true,
+			platforms: {},
+			migration: { compliantCount: 2, needsUpgradeCount: 0, clients: [] },
+			launchers: [
+				{
+					clientId: "c1",
+					name: "alpha",
+					os: "linux",
+					online: true,
+					clientVersion: "0.28.0",
+					launcherVersion: "0.28.0",
+					launcherFeatures: ["universal-layout", "deps-cache"],
+					lastHeartbeatAt: "2026-12-02T00:00:00.000Z",
+				},
+				{
+					clientId: "c2",
+					name: "offline-old",
+					os: "win32",
+					online: false,
+					clientVersion: "0.26.5",
+					launcherVersion: null,
+					launcherFeatures: [],
+					lastHeartbeatAt: "2026-11-30T00:00:00.000Z",
+				},
+			],
+		})),
+	};
+	const frpInstances = {
+		list: vi.fn(async () => ({
+			data: [
+				{
+					id: "inst-1",
+					name: "prod-frp",
+					serverAddr: "frp.example.com",
+					serverPort: 7000,
+					authToken: "SUPER_SECRET_TOKEN",
+					dashboardScheme: "http",
+					dashboardHost: "127.0.0.1",
+					dashboardPort: 7500,
+					dashboardUser: "admin",
+					dashboardPassword: "SUPER_SECRET_PASSWORD",
+					portRangeStart: 20000,
+					portRangeEnd: 29999,
+					isDefault: true,
+					createdAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+			total: 1,
+			page: 1,
+			pageSize: 20,
+			totalPages: 1,
+		})),
+	};
+	const storage = {
+		getBackendConfig: vi.fn(async () => ({ kind: "alibaba", updatedAt: null })),
+	};
+	const storageShares = {
+		create: vi.fn(async ({ fileId }: { fileId: string }) => ({
+			id: "share-1",
+			fileId,
+			sharePath: "/api/public/storage-shares/tok",
+			status: "active",
+		})),
+		list: vi.fn(async () => ({ data: [], total: 0, page: 1, pageSize: 20, totalPages: 1 })),
+		revoke: vi.fn(async (id: string) => ({ id, status: "revoked" })),
+	};
+	const releases = {
+		list: vi.fn(async () => ({ data: [], total: 0, page: 1, pageSize: 20, totalPages: 1 })),
+		findByVersion: vi.fn(async (version: string) => ({
+			version,
+			scope: "server-only",
+			status: "done",
+			clientStates: {},
+		})),
+	};
+	const releaseOrchestrator = {
+		retryClient: vi.fn(async (version: string, clientId: string) => ({
+			version,
+			clientId,
+		})),
+	};
+	const tailnetKeys = {
+		listKeys: vi.fn(async () => ({ data: [{ id: "k1", name: "k" }], total: 1, page: 1, pageSize: 20, totalPages: 1 })),
+	};
+	const tailnet = {
+		getStatus: vi.fn(async (clientId: string) => ({ clientId, installed: true, state: "running" })),
+	};
+	const terminals = {
+		listShells: vi.fn(async () => [{ id: "bash", label: "Bash", kind: "bash", isDefault: true }]),
+		listSessions: vi.fn(async () => ({ data: [], total: 0, page: 1, pageSize: 20, totalPages: 1 })),
+		createSession: vi.fn(async (clientId: string, req: { shellId: string }) => ({
+			sessionId: "ts_1",
+			clientId,
+			shellId: req.shellId,
+			status: "detached",
+		})),
+		closeSession: vi.fn(async (_cid: string, sessionId: string) => ({
+			sessionId,
+			status: "closed",
+		})),
+	};
+	const agents = {
+		list: vi.fn(async () => ({ data: [], total: 0, page: 1, pageSize: 20, totalPages: 1 })),
+		create: vi.fn(async (input: unknown) => ({ id: "ag-1", ...(input as object) })),
+	};
+	const taskAudit = {
+		list: vi.fn(async () => ({ data: [], nextSeq: 0 })),
+	};
+	const a2a = {
+		rpc: vi.fn(async (req: { id: unknown; method: string }) => ({
+			jsonrpc: "2.0",
+			id: req.id,
+			result: { id: "task-1", status: { state: "submitted" } },
+		})),
+	};
+	const prisma = {
+		mcpProfile: {
+			findMany: vi.fn(async () => []),
+			count: vi.fn(async () => 0),
+		},
+		mcpAuditLog: {
+			findMany: vi.fn(async () => []),
+			count: vi.fn(async () => 0),
+		},
+	};
+
+	const provider = new McpBuiltinProvider(
+		clients as any,
+		features as any,
+		jobs as any,
+		jobLogs as any,
+		gateway as any,
+		frp as any,
+		tasks as any,
+		clientInstaller as any,
+		frpInstances as any,
+		storage as any,
+		storageShares as any,
+		releases as any,
+		releaseOrchestrator as any,
+		tailnetKeys as any,
+		tailnet as any,
+		terminals as any,
+		agents as any,
+		taskAudit as any,
+		a2a as any,
+		prisma as any,
+	);
+
+	return {
+		provider,
+		mocks: {
+			clients,
+			features,
+			jobs,
+			gateway,
+			frp,
+			clientInstaller,
+			frpInstances,
+			storage,
+			storageShares,
+			releases,
+			releaseOrchestrator,
+			tailnetKeys,
+			tailnet,
+			terminals,
+			agents,
+			taskAudit,
+			a2a,
+			prisma,
+		},
+	};
+}
+
+describe("McpBuiltinProvider", () => {
+	it("registers 53 unique control-plane tools within schema and 64-char naming bounds", () => {
+		const { provider } = createProviderFixture();
+		const tools = provider.listTools();
+		expect(tools).toHaveLength(53);
+
+		const seen = new Set<string>();
+		for (const tool of tools) {
+			expect(seen.has(tool.rawName)).toBe(false);
+			seen.add(tool.rawName);
+			expect(tool.riskLevel === "read" || tool.riskLevel === "write").toBe(true);
+			const exposed = normalizeExposedToolName("vcpdeck", tool.rawName);
+			expect(exposed).toBe(`vcpdeck__${tool.rawName}`);
+			expect(exposed.length).toBeLessThanOrEqual(64);
+			const compacted = compactToolSchema(tool.description, tool.inputSchema);
+			expect(compacted.summary.length).toBeGreaterThan(0);
+		}
+	});
+
+	it("McpModule imports export every constructor dependency required by McpBuiltinProvider", () => {
+		const importedModules = (Reflect.getMetadata("imports", McpModule) as unknown[]) ?? [];
+		const exportedTokens = new Set<unknown>();
+		for (const mod of importedModules) {
+			const exportsList = (Reflect.getMetadata("exports", mod as object) as unknown[]) ?? [];
+			for (const token of exportsList) exportedTokens.add(token);
+		}
+		const paramTypes = (Reflect.getMetadata("design:paramtypes", McpBuiltinProvider) as unknown[]) ?? [];
+		for (const token of paramTypes) {
+			expect(exportedTokens.has(token)).toBe(true);
+		}
+	});
+
+	it("supports list_machines with launcherVersion and list_client_launchers offline/attention filters", async () => {
+		const { provider } = createProviderFixture();
+
+		const machinesRes = await provider.callTool("list_machines", {}, ACTOR);
+		const machines = JSON.parse(machinesRes.content[0]!.text!) as Array<Record<string, unknown>>;
+		expect(machines[0]?.launcherVersion).toBe("0.28.0");
+		expect(machines[0]?.launcherFeatures).toEqual(["universal-layout", "deps-cache"]);
+
+		const launchersRes = await provider.callTool(
+			"list_client_launchers",
+			{ offlineOnly: true, attentionOnly: true },
+			ACTOR,
+		);
+		const launchers = JSON.parse(launchersRes.content[0]!.text!) as {
+			serverLauncherVersion: string | null;
+			attentionCount: number;
+			launchers: Array<{ clientId: string }>;
+		};
+		expect(launchers.serverLauncherVersion).toBe("0.28.0");
+		expect(launchers.attentionCount).toBe(1);
+		expect(launchers.launchers.map((x) => x.clientId)).toEqual(["c2"]);
+	});
+
+	it("strips credentials from list_frp_instances and validates read_file_range mutual exclusion", async () => {
+		const { provider } = createProviderFixture();
+
+		const frpRes = await provider.callTool("list_frp_instances", {}, ACTOR);
+		const rawText = frpRes.content[0]!.text!;
+		expect(rawText).not.toContain("SUPER_SECRET_TOKEN");
+		expect(rawText).not.toContain("SUPER_SECRET_PASSWORD");
+		expect(rawText).not.toContain("dashboardUser");
+
+		const errRes = await provider.callTool(
+			"read_file_range",
+			{ client: "alpha", rootDir: "/", path: "a.log", offset: 0, fromEnd: true },
+			ACTOR,
+		);
+		expect(errRes.isError).toBe(true);
+		expect(errRes.content[0]!.text).toContain("offset 与 fromEnd 不能同时使用");
+	});
+
+	it("supports share_file export flow, auto default shell in create_terminal, and A2A send_task", async () => {
+		const { provider, mocks } = createProviderFixture();
+
+		const shareRes = await provider.callTool(
+			"share_file",
+			{
+				client: "alpha",
+				rootDir: "/",
+				path: "logs/out.zip",
+				baseUrl: "https://deck.example.com",
+			},
+			ACTOR,
+		);
+		expect(shareRes.isError).toBeUndefined();
+		const shared = JSON.parse(shareRes.content[0]!.text!) as { shareUrl: string; fileId: string };
+		expect(shared.fileId).toBe("file-9");
+		expect(shared.shareUrl).toBe("https://deck.example.com/api/public/storage-shares/tok");
+
+		const termRes = await provider.callTool("create_terminal", { client: "alpha" }, ACTOR);
+		expect(termRes.isError).toBeUndefined();
+		expect(mocks.terminals.createSession).toHaveBeenCalledWith(
+			"c1",
+			{ shellId: "bash", cols: 120, rows: 36 },
+			ACTOR,
+		);
+
+		const taskRes = await provider.callTool(
+			"send_task",
+			{ agentId: "codex", intent: "inspect", message: "hello" },
+			ACTOR,
+		);
+		expect(taskRes.isError).toBeUndefined();
+		expect(mocks.a2a.rpc).toHaveBeenCalledWith(
+			expect.objectContaining({ method: "SendMessage" }),
+			ACTOR,
+		);
+	});
+});

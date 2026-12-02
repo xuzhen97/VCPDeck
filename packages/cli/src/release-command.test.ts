@@ -1507,4 +1507,96 @@ describe("release command", () => {
 			).rejects.toThrow("不支持 --scope=server-only");
 		});
 	});
+
+	describe("list 与 status --json", () => {
+		it("list 展示分页摘要与 scope/notes，并支持 --json 与分页参数", async () => {
+			const seenUrls: string[] = [];
+			const { port } = await listen((request, response) => {
+				seenUrls.push(request.url ?? "");
+				response.setHeader("content-type", "application/json");
+				if (
+					request.url === "/api/releases" ||
+					request.url?.startsWith("/api/releases?")
+				) {
+					response.end(
+						JSON.stringify({
+							data: [
+								{
+									...release("done"),
+									version: "0.28.0",
+									scope: "server-only",
+									notes: "纯服务端发版说明",
+								},
+							],
+							total: 1,
+							page: 1,
+							pageSize: 20,
+							totalPages: 1,
+						}),
+					);
+					return;
+				}
+				response.statusCode = 404;
+				response.end();
+			});
+			const state = await fixture(port);
+			const lines: string[] = [];
+			await runReleaseCommand("list", [], {
+				paths: state.paths,
+				processEnv: state.processEnv,
+				log: (m) => lines.push(m),
+			});
+			const text = lines.join("\n");
+			expect(text).toContain("共 1 条发版记录（第 1/1 页，每页 20 条）");
+			expect(text).toContain("server-only");
+			expect(text).toContain("纯服务端发版说明");
+
+			const jsonLines: string[] = [];
+			await runReleaseCommand("list", ["--page=2", "--page-size=10", "--json"], {
+				paths: state.paths,
+				processEnv: state.processEnv,
+				log: (m) => jsonLines.push(m),
+			});
+			expect(seenUrls).toContain("/api/releases?page=2&pageSize=10");
+			expect(JSON.parse(jsonLines.join("\n"))).toMatchObject({
+				total: 1,
+				data: [{ version: "0.28.0", scope: "server-only" }],
+			});
+		});
+
+		it("status --json 输出纯净结构化快照", async () => {
+			const { port } = await listen((request, response) => {
+				response.setHeader("content-type", "application/json");
+				if (request.url === "/api/status") {
+					response.end(JSON.stringify({ serverVersion: "1.2.3", activeRelease: null }));
+					return;
+				}
+				if (request.url?.startsWith("/api/releases?")) {
+					response.end(
+						JSON.stringify({
+							data: [release("done")],
+							total: 1,
+							page: 1,
+							pageSize: 100,
+							totalPages: 1,
+						}),
+					);
+					return;
+				}
+				response.statusCode = 404;
+				response.end();
+			});
+			const state = await fixture(port);
+			const lines: string[] = [];
+			await runReleaseCommand("status", ["1.2.3", "--json"], {
+				paths: state.paths,
+				processEnv: state.processEnv,
+				log: (m) => lines.push(m),
+			});
+			expect(JSON.parse(lines.join("\n"))).toMatchObject({
+				serverVersion: "1.2.3",
+				release: { version: "1.2.3", status: "done" },
+			});
+		});
+	});
 });

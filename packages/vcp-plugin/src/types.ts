@@ -34,5 +34,6 @@ export interface PluginConfig {
 	serverUrl: string;
 	apiToken: string;
 	publicShareBaseUrl: string;
+	mcpProfile: string;
 	requestTimeoutMs?: number;
 }

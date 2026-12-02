@@ -32,7 +32,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.28.0";
+    exports2.VERSION = "0.29.0";
   }
 });
 
@@ -4529,7 +4529,7 @@ var require_mcp = __commonJS({
       }
       return trimmed;
     }
-    function parseOptionalBoolean(value, field) {
+    function parseOptionalBoolean2(value, field) {
       if (value === void 0)
         return void 0;
       if (typeof value !== "boolean") {
@@ -4631,7 +4631,7 @@ var require_mcp = __commonJS({
       }
       const url = validateUpstreamHttpUrl(raw.url);
       const timeoutMs = parseTimeoutMs(raw.timeoutMs) ?? exports2.MCP_LIMITS.defaultTimeoutMs;
-      const enabled = parseOptionalBoolean(raw.enabled, "enabled") ?? true;
+      const enabled = parseOptionalBoolean2(raw.enabled, "enabled") ?? true;
       const publicHeaders = raw.publicHeaders === void 0 ? {} : parseHeadersMap(raw.publicHeaders, "publicHeaders");
       const secretHeaders = raw.secretHeaders === void 0 ? {} : parseHeadersMap(raw.secretHeaders, "secretHeaders");
       return {
@@ -4670,7 +4670,7 @@ var require_mcp = __commonJS({
         out.timeoutMs = parseTimeoutMs(raw.timeoutMs);
       }
       if (raw.enabled !== void 0) {
-        out.enabled = parseOptionalBoolean(raw.enabled, "enabled");
+        out.enabled = parseOptionalBoolean2(raw.enabled, "enabled");
       }
       if (raw.publicHeaders !== void 0) {
         out.publicHeaders = parseHeadersMap(raw.publicHeaders, "publicHeaders");
@@ -4699,7 +4699,7 @@ var require_mcp = __commonJS({
       }
       const pinnedTools = raw.pinnedTools === void 0 ? [] : parseStringList(raw.pinnedTools, "pinnedTools", exports2.MCP_LIMITS.maxPinnedTools, exports2.MCP_LIMITS.maxToolNameLength);
       const maxOutputBytes = parseMaxOutputBytes(raw.maxOutputBytes) ?? exports2.MCP_LIMITS.defaultOutputBytes;
-      const enabled = parseOptionalBoolean(raw.enabled, "enabled") ?? true;
+      const enabled = parseOptionalBoolean2(raw.enabled, "enabled") ?? true;
       const bindings = raw.bindings === void 0 ? [] : parseBindings(raw.bindings);
       return {
         slug,
@@ -4736,7 +4736,7 @@ var require_mcp = __commonJS({
         out.maxOutputBytes = parseMaxOutputBytes(raw.maxOutputBytes);
       }
       if (raw.enabled !== void 0) {
-        out.enabled = parseOptionalBoolean(raw.enabled, "enabled");
+        out.enabled = parseOptionalBoolean2(raw.enabled, "enabled");
       }
       if (raw.bindings !== void 0) {
         out.bindings = parseBindings(raw.bindings);
@@ -6165,10 +6165,15 @@ function loadConfig(searchDir) {
   } catch {
     throw new Error("PUBLIC_SHARE_BASE_URL must be a valid HTTP(S) URL");
   }
+  const mcpProfile = (envFromFile.MCP_PROFILE || process.env.VCPDECK_MCP_PROFILE || process.env.MCP_PROFILE || "default").trim();
+  if (!mcpProfile || /\s/.test(mcpProfile)) {
+    throw new Error("MCP_PROFILE must be a non-empty slug without whitespace");
+  }
   return {
     serverUrl: normalizedServerUrl,
     apiToken,
     publicShareBaseUrl,
+    mcpProfile,
     requestTimeoutMs: Number.parseInt(timeoutStr, 10) || 3e5
   };
 }
@@ -6770,11 +6775,203 @@ async function handleRevokeShare(client, params) {
   };
 }
 
+// dist/handlers/mcp.js
+var import_shared4 = __toESM(require_dist(), 1);
+function asOptionalString(value) {
+  if (typeof value !== "string")
+    return void 0;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : void 0;
+}
+function asRequiredString(value, field) {
+  const parsed = asOptionalString(value);
+  if (!parsed) {
+    throw new Error(`Missing required parameter: ${field}`);
+  }
+  return parsed;
+}
+function parseOptionalInt(value, field) {
+  if (value === void 0 || value === null || value === "")
+    return void 0;
+  const num = typeof value === "number" ? value : Number(String(value).trim());
+  if (!Number.isInteger(num)) {
+    throw new Error(`Parameter "${field}" must be an integer`);
+  }
+  return num;
+}
+function parseOptionalBoolean(value, field) {
+  if (value === void 0 || value === null || value === "")
+    return void 0;
+  if (typeof value === "boolean")
+    return value;
+  if (typeof value === "string") {
+    const lower = value.trim().toLowerCase();
+    if (lower === "true" || lower === "1")
+      return true;
+    if (lower === "false" || lower === "0")
+      return false;
+  }
+  throw new Error(`Parameter "${field}" must be a boolean (true/false)`);
+}
+function parseNamesParam(value) {
+  if (Array.isArray(value)) {
+    const list2 = value.filter((item) => typeof item === "string").map((item) => item.trim()).filter(Boolean);
+    if (list2.length === 0)
+      throw new Error('Parameter "names" must not be empty');
+    return list2;
+  }
+  const raw = asRequiredString(value, "names");
+  if (raw.startsWith("[")) {
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new Error('Parameter "names" contains invalid JSON array');
+    }
+    if (!Array.isArray(parsed)) {
+      throw new Error('Parameter "names" must be a JSON array or comma-separated list');
+    }
+    return parseNamesParam(parsed);
+  }
+  const list = raw.split(",").map((item) => item.trim()).filter(Boolean);
+  if (list.length === 0)
+    throw new Error('Parameter "names" must not be empty');
+  return list;
+}
+function parseArgumentsParam(value) {
+  if (value === void 0 || value === null || value === "")
+    return {};
+  if (typeof value === "object" && !Array.isArray(value)) {
+    return value;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed)
+      return {};
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      throw new Error('Parameter "arguments" must be a valid JSON object string');
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      throw new Error('Parameter "arguments" must decode to a JSON object');
+    }
+    return parsed;
+  }
+  throw new Error('Parameter "arguments" must be a JSON object or JSON string');
+}
+function extractMcpText(result) {
+  const parts = Array.isArray(result.content) ? result.content.map((item) => item.type === "text" ? item.text : JSON.stringify(item)) : [];
+  return parts.join("\n") || JSON.stringify(result);
+}
+async function invokeGatewayMeta(client, profile, metaToolName, args, successMessage) {
+  const result = await client.mcp.callRpc(profile, "tools/call", {
+    name: metaToolName,
+    arguments: args
+  });
+  const text = extractMcpText(result);
+  if (result.isError) {
+    throw new Error(text);
+  }
+  return {
+    status: "success",
+    content: [{ type: "text", text }],
+    messageForAI: successMessage
+  };
+}
+function resolveProfile(params, defaultProfile) {
+  return asOptionalString(params.profile) ?? defaultProfile ?? import_shared4.MCP_DEFAULT_PROFILE_SLUG;
+}
+async function handleMcpListCatalog(client, params, defaultProfile) {
+  const profile = resolveProfile(params, defaultProfile);
+  const upstream = asOptionalString(params.upstream);
+  const offset = parseOptionalInt(params.offset, "offset");
+  const limit = parseOptionalInt(params.limit, "limit");
+  return invokeGatewayMeta(client, profile, "mcp_list_catalog", {
+    ...upstream !== void 0 ? { upstream } : {},
+    ...offset !== void 0 ? { offset } : {},
+    ...limit !== void 0 ? { limit } : {}
+  }, upstream ? `\u5DF2\u5217\u51FA MCP \u4E0A\u6E38 "${upstream}" \u7684\u5DE5\u5177\u76EE\u5F55\u6458\u8981\u3002` : `\u5DF2\u83B7\u53D6\u7F51\u5173 "${profile}" \u7684 MCP \u670D\u52A1\u76EE\u5F55\u6982\u89C8\u3002`);
+}
+async function handleMcpSearchTools(client, params, defaultProfile) {
+  const profile = resolveProfile(params, defaultProfile);
+  const query = asRequiredString(params.query, "query");
+  const upstream = asOptionalString(params.upstream);
+  const limit = parseOptionalInt(params.limit, "limit");
+  const includeSchema = parseOptionalBoolean(params.includeSchema, "includeSchema");
+  return invokeGatewayMeta(client, profile, "mcp_search_tools", {
+    query,
+    ...upstream !== void 0 ? { upstream } : {},
+    ...limit !== void 0 ? { limit } : {},
+    ...includeSchema !== void 0 ? { includeSchema } : {}
+  }, `\u5DF2\u5728\u7F51\u5173 "${profile}" \u5B8C\u6210\u5173\u952E\u8BCD "${query}" \u7684\u5DE5\u5177\u68C0\u7D22\u3002`);
+}
+async function handleMcpDescribeTools(client, params, defaultProfile) {
+  const profile = resolveProfile(params, defaultProfile);
+  const names = parseNamesParam(params.names);
+  return invokeGatewayMeta(client, profile, "mcp_describe_tools", { names }, `\u5DF2\u83B7\u53D6 ${names.length} \u4E2A MCP \u5DE5\u5177\u7684\u7CBE\u7B80\u53C2\u6570 Schema\u3002`);
+}
+async function handleMcpCallTool(client, params, defaultProfile) {
+  const profile = resolveProfile(params, defaultProfile);
+  const name = asRequiredString(params.name, "name");
+  const args = parseArgumentsParam(params.arguments);
+  return invokeGatewayMeta(client, profile, "mcp_call_tool", { name, arguments: args }, `\u5DF2\u901A\u8FC7 MCP \u7F51\u5173 "${profile}" \u6267\u884C\u5DE5\u5177 "${name}"\u3002`);
+}
+
 // dist/dispatcher.js
-async function dispatchCommand(client, req, publicShareBaseUrl) {
+var VCP_MANIFEST_COMMANDS = [
+  "McpListCatalog",
+  "McpSearchTools",
+  "McpDescribeTools",
+  "McpCallTool"
+];
+var VCP_LEGACY_COMMANDS = [
+  "ListClients",
+  "ListJobs",
+  "GetJob",
+  "GetJobOutput",
+  "RunShellJob",
+  "CancelJob",
+  "ListRoots",
+  "ListDirectory",
+  "StatFile",
+  "ReadFile",
+  "WriteFile",
+  "MakeDirectory",
+  "DeleteFile",
+  "MoveFile",
+  "ListFrpInstances",
+  "ListFrpMappings",
+  "GetFrpMapping",
+  "CreateFrpMapping",
+  "DeleteFrpMapping",
+  "GetStorageStatus",
+  "ShareFile",
+  "ListShares",
+  "RevokeShare",
+  "ListReleases",
+  "DownloadFile"
+];
+var VCP_COMMANDS = [
+  ...VCP_MANIFEST_COMMANDS,
+  ...VCP_LEGACY_COMMANDS
+];
+async function dispatchCommand(client, req, optionsOrBaseUrl) {
+  const dispatchOptions = typeof optionsOrBaseUrl === "string" ? { publicShareBaseUrl: optionsOrBaseUrl } : optionsOrBaseUrl ?? {};
+  const publicShareBaseUrl = dispatchOptions.publicShareBaseUrl ?? "";
+  const mcpProfile = dispatchOptions.mcpProfile;
   const { command, params: _nested, maid: _maid, ...flat } = req;
   const params = { ...flat, ..._nested ?? {} };
   switch (command) {
+    case "McpListCatalog":
+      return handleMcpListCatalog(client, params, mcpProfile);
+    case "McpSearchTools":
+      return handleMcpSearchTools(client, params, mcpProfile);
+    case "McpDescribeTools":
+      return handleMcpDescribeTools(client, params, mcpProfile);
+    case "McpCallTool":
+      return handleMcpCallTool(client, params, mcpProfile);
     case "ListClients":
       return handleListClients(client);
     case "ListJobs":
@@ -6816,7 +7013,7 @@ async function dispatchCommand(client, req, publicShareBaseUrl) {
     case "GetStorageStatus":
       return handleGetStorageStatus(client);
     case "ShareFile":
-      return handleShareFile(client, params, publicShareBaseUrl ?? "");
+      return handleShareFile(client, params, publicShareBaseUrl);
     case "ListShares":
       return handleListShares(client, params);
     case "RevokeShare":
@@ -6824,7 +7021,7 @@ async function dispatchCommand(client, req, publicShareBaseUrl) {
     case "ListReleases":
       return handleListReleases(client, params);
     case "DownloadFile":
-      return handleDownloadFile(client, params, publicShareBaseUrl ?? "");
+      return handleDownloadFile(client, params, publicShareBaseUrl);
     default:
       throw new Error(`Unknown command identifier: "${command}"`);
   }
@@ -6895,7 +7092,10 @@ async function main() {
         token: config.apiToken
       }
     });
-    const res = await dispatchCommand(client, req, config.publicShareBaseUrl);
+    const res = await dispatchCommand(client, req, {
+      publicShareBaseUrl: config.publicShareBaseUrl,
+      mcpProfile: config.mcpProfile
+    });
     sendResponse(res);
   } catch (err) {
     process.stderr.write(`[VCPDeck] Error: ${err}

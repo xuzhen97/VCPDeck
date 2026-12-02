@@ -18,26 +18,28 @@ export interface CompletionsCommandContext {
 /** 顶层命令与各自子命令（与 helpText 保持同步）。 */
 const COMMAND_TREE: Record<string, string[]> = {
 	env: ["list", "show", "current", "check", "add", "remove", "use"],
-	clients: ["list"],
+	clients: ["list", "launchers"],
 	tailnet: ["keys", "status", "inspect", "ensure"],
-	jobs: ["list", "get", "run", "cancel"],
+	jobs: ["list", "get", "logs", "run", "cancel"],
 	files: [
 		"roots",
 		"list",
 		"stat",
 		"read",
+		"read-range",
 		"write",
 		"mkdir",
 		"delete",
 		"move",
 		"download",
 		"upload",
+		"share",
 	],
-	terminal: ["shells", "list", "close", "attach"],
+	terminal: ["new", "shells", "list", "close", "attach"],
 	frp: ["instances", "mappings", "mapping"],
 	storage: ["status"],
 	mcp: ["stdio", "catalog", "search", "describe", "call", "upstreams", "profiles", "audit"],
-	release: ["status", "wait", "upload", "retry"],
+	release: ["list", "status", "wait", "upload", "retry"],
 	completions: ["bash", "powershell"],
 };
 

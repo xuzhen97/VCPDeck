@@ -3,8 +3,13 @@ import { open, readFile, stat, unlink } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
-import type { JobInfo, UploadTarget } from "@vcpdeck/shared";
-import { JobStatus } from "@vcpdeck/shared";
+import {
+	FILE_RANGE_MAX_BYTES,
+	JobStatus,
+	type FileReadRangeResult,
+	type JobInfo,
+	type UploadTarget,
+} from "@vcpdeck/shared";
 import type { VcpDeckClient } from "@vcpdeck/sdk";
 import { createAuthenticatedClient } from "./authenticated-client.js";
 import { parseCommandArgs, stringOption } from "./arguments.js";
@@ -47,6 +52,7 @@ export async function runFilesCommand(
 			subcommand === "list" ||
 			subcommand === "stat" ||
 			subcommand === "read" ||
+			subcommand === "read-range" ||
 			subcommand === "write" ||
 			subcommand === "mkdir" ||
 			subcommand === "delete" ||
@@ -74,6 +80,10 @@ export async function runFilesCommand(
 	}
 	if (subcommand === "read") {
 		await runRead(argv, context);
+		return;
+	}
+	if (subcommand === "read-range") {
+		await runReadRange(argv, context);
 		return;
 	}
 	if (subcommand === "write") {
@@ -119,6 +129,7 @@ function filesUsage(): string {
 		"  vcpdeck files list <client> <path> [--root=<dir>] [--env=<name>] [--json]",
 		"  vcpdeck files stat <client> <path> [--root=<dir>] [--env=<name>] [--json]",
 		"  vcpdeck files read <client> <path> [--root=<dir>] [--max-bytes=<n>] [--env=<name>] [--json]",
+		"  vcpdeck files read-range <client> <path> [--root=<dir>] [--offset=<n>] [--length=<n>] [--from-end] [--env=<name>] [--json]  # 大文件分段/尾查只读",
 		"  # 缺省 --root 时自动探测：唯一根直接使用，多根要求显式指定",
 		"  写操作（调用方须先取得用户确认）:",
 		"  vcpdeck files write <client> <path> [--root=<dir>] [--input=<file>] [--env=<name>] [--json]  # 覆盖写；缺省 --input 时读 stdin",
@@ -212,6 +223,24 @@ function parseMaxBytes(raw: string | undefined): number | undefined {
 		throw new Error("--max-bytes 必须是不小于 1 的整数");
 	}
 	return bytes;
+}
+
+function parseRangeOffset(raw: string | undefined): number | undefined {
+	if (raw === undefined) return undefined;
+	const offset = Number(raw);
+	if (!Number.isInteger(offset) || offset < 0) {
+		throw new Error("--offset 必须是不小于 0 的整数");
+	}
+	return offset;
+}
+
+function parseRangeLength(raw: string | undefined): number | undefined {
+	if (raw === undefined) return undefined;
+	const length = Number(raw);
+	if (!Number.isInteger(length) || length < 1 || length > FILE_RANGE_MAX_BYTES) {
+		throw new Error(`--length 必须是 1-${FILE_RANGE_MAX_BYTES} 之间的整数`);
+	}
+	return length;
 }
 
 interface ParsedFileArgs {
@@ -418,6 +447,62 @@ async function runRead(
 	const log = context.log ?? console.log;
 	log(formatEnvironmentSummary(environment));
 	log(`── ${joinDisplayPath(rootDir, path)}（${result.size} bytes）──`);
+	log(result.content.trimEnd());
+}
+
+async function runReadRange(
+	argv: string[],
+	context: FilesCommandContext,
+): Promise<void> {
+	const { clientFilter, path, options } = parseFileArgs(
+		argv,
+		["offset", "length"],
+		["from-end"],
+		true,
+	);
+	const offset = parseRangeOffset(stringOption(options, "offset"));
+	const length = parseRangeLength(stringOption(options, "length"));
+	const fromEnd = options["from-end"] === true;
+	if (offset !== undefined && fromEnd) {
+		throw new Error("--offset 与 --from-end 不能同时使用");
+	}
+	const { environment, client } = await openContext(context, options);
+	const clientId = await resolveClientId(clientFilter, client);
+	const rootDir = await resolveRootDir(
+		client,
+		clientId,
+		stringOption(options, "root"),
+		context,
+	);
+	const result = await runFileJob<FileReadRangeResult>(
+		client,
+		clientId,
+		"file.readRange",
+		{
+			rootDir,
+			path,
+			...(offset === undefined ? {} : { offset }),
+			...(length === undefined ? {} : { length }),
+			...(fromEnd ? { fromEnd: true } : {}),
+		},
+		context,
+	);
+	if (options.json === true) {
+		(context.log ?? console.log)(JSON.stringify(result, null, 2));
+		return;
+	}
+	const log = context.log ?? console.log;
+	log(formatEnvironmentSummary(environment));
+	const endOffset = result.offset + result.length;
+	const beforeHint = result.hasMoreBefore ? "前向还有" : "已到文件头";
+	const afterHint = result.hasMoreAfter ? "后向还有" : "已到文件尾";
+	log(
+		`── ${joinDisplayPath(rootDir, path)}（${result.offset}..${endOffset} / ${result.totalSize} bytes · ${beforeHint} · ${afterHint}）──`,
+	);
+	if (result.isBinary) {
+		log("[二进制文件，已跳过正文展示]");
+		return;
+	}
 	log(result.content.trimEnd());
 }
 

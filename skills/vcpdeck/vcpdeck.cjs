@@ -40,7 +40,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.28.0";
+    exports2.VERSION = "0.29.0";
   }
 });
 
@@ -16398,26 +16398,28 @@ var init_completions_command = __esm({
     init_config();
     COMMAND_TREE = {
       env: ["list", "show", "current", "check", "add", "remove", "use"],
-      clients: ["list"],
+      clients: ["list", "launchers"],
       tailnet: ["keys", "status", "inspect", "ensure"],
-      jobs: ["list", "get", "run", "cancel"],
+      jobs: ["list", "get", "logs", "run", "cancel"],
       files: [
         "roots",
         "list",
         "stat",
         "read",
+        "read-range",
         "write",
         "mkdir",
         "delete",
         "move",
         "download",
-        "upload"
+        "upload",
+        "share"
       ],
-      terminal: ["shells", "list", "close", "attach"],
+      terminal: ["new", "shells", "list", "close", "attach"],
       frp: ["instances", "mappings", "mapping"],
       storage: ["status"],
       mcp: ["stdio", "catalog", "search", "describe", "call", "upstreams", "profiles", "audit"],
-      release: ["status", "wait", "upload", "retry"],
+      release: ["list", "status", "wait", "upload", "retry"],
       completions: ["bash", "powershell"]
     };
     TOP_LEVEL = [...Object.keys(COMMAND_TREE), "help"];
@@ -17966,14 +17968,32 @@ async function runAuditCommand(argv, context, log) {
     log(JSON.stringify(page, null, 2));
     return;
   }
+  log(`\u5171 ${page.total} \u6761\uFF08\u7B2C ${page.page}/${Math.max(1, page.totalPages)} \u9875\uFF0C\u6BCF\u9875 ${page.pageSize} \u6761\uFF09`);
+  if (page.data.length === 0) {
+    log("\u6682\u65E0\u5339\u914D\u7684 MCP \u8C03\u7528\u5BA1\u8BA1\u8BB0\u5F55\u3002");
+    return;
+  }
   log(formatTable3(page.data.map((row) => ({
     at: row.createdAt,
     profile: row.profileSlug,
+    upstream: row.upstreamSlug,
     tool: row.toolName,
+    actor: row.actorName ?? "-",
     status: row.status,
+    error: row.errorCode ?? "-",
     duration: `${row.durationMs}ms`,
     bytes: `${row.outputBytes}${row.truncated ? "+" : ""}`
-  })), ["at", "profile", "tool", "status", "duration", "bytes"]));
+  })), [
+    "at",
+    "profile",
+    "upstream",
+    "tool",
+    "actor",
+    "status",
+    "error",
+    "duration",
+    "bytes"
+  ]));
 }
 async function runMcpCommand(subcommand, argv, context = {}) {
   const log = context.log ?? console.log;
@@ -18282,7 +18302,7 @@ init_jobs_command();
 var DEFAULT_WAIT_TIMEOUT_SECONDS2 = 120;
 var POLL_INTERVAL_MS2 = 1e3;
 async function runFilesCommand(subcommand, argv, context = {}) {
-  const helpRequested = subcommand === "--help" || subcommand === "-h" || (subcommand === "roots" || subcommand === "list" || subcommand === "stat" || subcommand === "read" || subcommand === "write" || subcommand === "mkdir" || subcommand === "delete" || subcommand === "move" || subcommand === "download" || subcommand === "upload" || subcommand === "share" || subcommand === void 0) && hasHelp2(argv);
+  const helpRequested = subcommand === "--help" || subcommand === "-h" || (subcommand === "roots" || subcommand === "list" || subcommand === "stat" || subcommand === "read" || subcommand === "read-range" || subcommand === "write" || subcommand === "mkdir" || subcommand === "delete" || subcommand === "move" || subcommand === "download" || subcommand === "upload" || subcommand === "share" || subcommand === void 0) && hasHelp2(argv);
   if (helpRequested) {
     (context.log ?? console.log)(filesUsage());
     return;
@@ -18301,6 +18321,10 @@ async function runFilesCommand(subcommand, argv, context = {}) {
   }
   if (subcommand === "read") {
     await runRead(argv, context);
+    return;
+  }
+  if (subcommand === "read-range") {
+    await runReadRange(argv, context);
     return;
   }
   if (subcommand === "write") {
@@ -18344,6 +18368,7 @@ function filesUsage() {
     "  vcpdeck files list <client> <path> [--root=<dir>] [--env=<name>] [--json]",
     "  vcpdeck files stat <client> <path> [--root=<dir>] [--env=<name>] [--json]",
     "  vcpdeck files read <client> <path> [--root=<dir>] [--max-bytes=<n>] [--env=<name>] [--json]",
+    "  vcpdeck files read-range <client> <path> [--root=<dir>] [--offset=<n>] [--length=<n>] [--from-end] [--env=<name>] [--json]  # \u5927\u6587\u4EF6\u5206\u6BB5/\u5C3E\u67E5\u53EA\u8BFB",
     "  # \u7F3A\u7701 --root \u65F6\u81EA\u52A8\u63A2\u6D4B\uFF1A\u552F\u4E00\u6839\u76F4\u63A5\u4F7F\u7528\uFF0C\u591A\u6839\u8981\u6C42\u663E\u5F0F\u6307\u5B9A",
     "  \u5199\u64CD\u4F5C\uFF08\u8C03\u7528\u65B9\u987B\u5148\u53D6\u5F97\u7528\u6237\u786E\u8BA4\uFF09:",
     "  vcpdeck files write <client> <path> [--root=<dir>] [--input=<file>] [--env=<name>] [--json]  # \u8986\u76D6\u5199\uFF1B\u7F3A\u7701 --input \u65F6\u8BFB stdin",
@@ -18394,6 +18419,24 @@ function parseMaxBytes(raw) {
     throw new Error("--max-bytes \u5FC5\u987B\u662F\u4E0D\u5C0F\u4E8E 1 \u7684\u6574\u6570");
   }
   return bytes;
+}
+function parseRangeOffset(raw) {
+  if (raw === void 0)
+    return void 0;
+  const offset = Number(raw);
+  if (!Number.isInteger(offset) || offset < 0) {
+    throw new Error("--offset \u5FC5\u987B\u662F\u4E0D\u5C0F\u4E8E 0 \u7684\u6574\u6570");
+  }
+  return offset;
+}
+function parseRangeLength(raw) {
+  if (raw === void 0)
+    return void 0;
+  const length = Number(raw);
+  if (!Number.isInteger(length) || length < 1 || length > import_shared5.FILE_RANGE_MAX_BYTES) {
+    throw new Error(`--length \u5FC5\u987B\u662F 1-${import_shared5.FILE_RANGE_MAX_BYTES} \u4E4B\u95F4\u7684\u6574\u6570`);
+  }
+  return length;
 }
 function parseFileArgs(argv, extraValueOptions = [], booleanOptions = [], requirePath = false) {
   const { positionals, options } = parseCommandArgs(argv, {
@@ -18499,6 +18542,40 @@ async function runRead(argv, context) {
   const log = context.log ?? console.log;
   log(formatEnvironmentSummary(environment));
   log(`\u2500\u2500 ${joinDisplayPath(rootDir, path)}\uFF08${result.size} bytes\uFF09\u2500\u2500`);
+  log(result.content.trimEnd());
+}
+async function runReadRange(argv, context) {
+  const { clientFilter, path, options } = parseFileArgs(argv, ["offset", "length"], ["from-end"], true);
+  const offset = parseRangeOffset(stringOption(options, "offset"));
+  const length = parseRangeLength(stringOption(options, "length"));
+  const fromEnd = options["from-end"] === true;
+  if (offset !== void 0 && fromEnd) {
+    throw new Error("--offset \u4E0E --from-end \u4E0D\u80FD\u540C\u65F6\u4F7F\u7528");
+  }
+  const { environment, client } = await openContext(context, options);
+  const clientId = await resolveClientId(clientFilter, client);
+  const rootDir = await resolveRootDir(client, clientId, stringOption(options, "root"), context);
+  const result = await runFileJob(client, clientId, "file.readRange", {
+    rootDir,
+    path,
+    ...offset === void 0 ? {} : { offset },
+    ...length === void 0 ? {} : { length },
+    ...fromEnd ? { fromEnd: true } : {}
+  }, context);
+  if (options.json === true) {
+    (context.log ?? console.log)(JSON.stringify(result, null, 2));
+    return;
+  }
+  const log = context.log ?? console.log;
+  log(formatEnvironmentSummary(environment));
+  const endOffset = result.offset + result.length;
+  const beforeHint = result.hasMoreBefore ? "\u524D\u5411\u8FD8\u6709" : "\u5DF2\u5230\u6587\u4EF6\u5934";
+  const afterHint = result.hasMoreAfter ? "\u540E\u5411\u8FD8\u6709" : "\u5DF2\u5230\u6587\u4EF6\u5C3E";
+  log(`\u2500\u2500 ${joinDisplayPath(rootDir, path)}\uFF08${result.offset}..${endOffset} / ${result.totalSize} bytes \xB7 ${beforeHint} \xB7 ${afterHint}\uFF09\u2500\u2500`);
+  if (result.isBinary) {
+    log("[\u4E8C\u8FDB\u5236\u6587\u4EF6\uFF0C\u5DF2\u8DF3\u8FC7\u6B63\u6587\u5C55\u793A]");
+    return;
+  }
   log(result.content.trimEnd());
 }
 function logChangeResult(log, action, displayPath, result, xtra) {
@@ -19193,14 +19270,19 @@ init_authenticated_client();
 init_arguments();
 init_environment();
 init_privileged_capability();
+init_table();
 async function runClientsCommand(subcommand, argv, context = {}) {
-  const helpRequested = subcommand === "--help" || subcommand === "-h" || (subcommand === "list" || subcommand === void 0) && hasHelp4(argv);
+  const helpRequested = subcommand === "--help" || subcommand === "-h" || (subcommand === "list" || subcommand === "launchers" || subcommand === void 0) && hasHelp4(argv);
   if (helpRequested) {
     (context.log ?? console.log)(clientsUsage());
     return;
   }
   if (subcommand === "list") {
     await runListClients(argv, context);
+    return;
+  }
+  if (subcommand === "launchers") {
+    await runListLaunchers(argv, context);
     return;
   }
   throw new Error(clientsUsage());
@@ -19211,7 +19293,8 @@ function hasHelp4(argv) {
 function clientsUsage() {
   return [
     "Clients \u547D\u4EE4:",
-    "  vcpdeck clients list [--env=<name>] [--json]"
+    "  vcpdeck clients list [--env=<name>] [--json]                              # \u5728\u7EBF\u673A\u5668\u5217\u8868",
+    "  vcpdeck clients launchers [--offline] [--attention] [--env=<name>] [--json]  # \u5168\u91CF\u8282\u70B9 Launcher \u7248\u672C\u76D8\u70B9\uFF08\u542B\u79BB\u7EBF\uFF09"
   ].join("\n");
 }
 async function runListClients(argv, context) {
@@ -19235,6 +19318,46 @@ async function runListClients(argv, context) {
   const client = await createAuthenticatedClient(environment);
   const clients = await client.clients.list();
   log(formatClientsSummary(clients, await readCatchUpTargetVersion(client)));
+}
+async function runListLaunchers(argv, context) {
+  const { positionals, options } = parseCommandArgs(argv, {
+    value: ["env", "environment"],
+    boolean: ["offline", "attention", "json"]
+  });
+  if (positionals.length > 0)
+    throw new Error(clientsUsage());
+  const environment = await resolveEnvironment({
+    environment: exclusiveAlias5(options, "env", "environment"),
+    paths: context.paths,
+    processEnv: context.processEnv
+  });
+  const log = context.log ?? console.log;
+  const client = await createAuthenticatedClient(environment);
+  const config = await client.clientInstaller.getConfig();
+  const allLaunchers = config.launchers ?? [];
+  const targetLauncher = config.serverLauncherVersion ?? config.serverVersion;
+  const needsAttention = (entry) => entry.launcherVersion === null || Boolean(targetLauncher) && entry.launcherVersion !== targetLauncher;
+  const filtered = allLaunchers.filter((entry) => {
+    if (options.offline === true && entry.online)
+      return false;
+    if (options.attention === true && !needsAttention(entry))
+      return false;
+    return true;
+  }).sort((a, b) => {
+    if (a.online !== b.online)
+      return a.online ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+  if (options.json === true) {
+    log(JSON.stringify({
+      serverVersion: config.serverVersion,
+      serverLauncherVersion: config.serverLauncherVersion ?? null,
+      launchers: filtered
+    }, null, 2));
+    return;
+  }
+  log(formatEnvironmentSummary(environment));
+  log(formatLaunchersSummary(allLaunchers, filtered, config.serverVersion, config.serverLauncherVersion ?? null, needsAttention));
 }
 function formatNetworkAnnotation(annotations) {
   if (!annotations)
@@ -19273,7 +19396,7 @@ function formatClientsSummary(clients, targetVersion = null) {
   const header = targetVersion === null ? `\u5171 ${clients.length} \u53F0 \xB7 \u5728\u7EBF ${onlineCount} \xB7 \u79BB\u7EBF ${clients.length - onlineCount} \xB7 \u5F53\u524D\u65E0\u8865\u66F4\u76EE\u6807` : `\u5171 ${clients.length} \u53F0 \xB7 \u5728\u7EBF ${onlineCount} \xB7 \u79BB\u7EBF ${clients.length - onlineCount} \xB7 \u8865\u66F4\u76EE\u6807 ${targetVersion}`;
   return [
     header,
-    formatTable4(rows, [
+    formatTable3(rows, [
       "name",
       "hostname",
       "os",
@@ -19304,16 +19427,41 @@ function exclusiveAlias5(options, first, second) {
   }
   return firstValue ?? secondValue;
 }
+function formatLaunchersSummary(allLaunchers, visible, serverVersion, serverLauncherVersion, needsAttention) {
+  const offlineCount = allLaunchers.filter((entry) => !entry.online).length;
+  const reportedCount = allLaunchers.filter((entry) => entry.launcherVersion !== null).length;
+  const attentionCount = allLaunchers.filter(needsAttention).length;
+  const header = `Server: ${serverVersion} \xB7 Server Launcher: ${serverLauncherVersion ?? "-"} | \u5171 ${allLaunchers.length} \u53F0 \xB7 \u5728\u7EBF ${allLaunchers.length - offlineCount} \xB7 \u79BB\u7EBF ${offlineCount} \xB7 \u5DF2\u4E0A\u62A5 ${reportedCount} \xB7 \u5F85\u5173\u6CE8 ${attentionCount}`;
+  if (visible.length === 0) {
+    return `${header}
+\u6CA1\u6709\u5339\u914D\u7684\u8282\u70B9 Launcher \u8BB0\u5F55\u3002`;
+  }
+  const rows = visible.map((entry) => ({
+    name: entry.name,
+    state: entry.online ? "online" : "offline",
+    version: entry.clientVersion,
+    launcher: entry.launcherVersion ?? "-",
+    features: entry.launcherFeatures.length > 0 ? entry.launcherFeatures.join(",") : "-",
+    os: entry.os,
+    last_seen: entry.lastHeartbeatAt ?? "-",
+    client_id: entry.clientId
+  }));
+  return [
+    header,
+    formatTable3(rows, [
+      "name",
+      "state",
+      "version",
+      "launcher",
+      "features",
+      "os",
+      "last_seen",
+      "client_id"
+    ])
+  ].join("\n");
+}
 function formatPercent(value2) {
   return value2 === null ? "-" : `${value2.toFixed(0)}%`;
-}
-function formatTable4(rows, columns) {
-  const widths = columns.map((column) => Math.max(column.length, ...rows.map((row) => row[column].length)));
-  const line = (cells) => cells.map((cell, index) => cell.padEnd(widths[index])).join("  ").trimEnd();
-  return [
-    line(columns.map((column) => column.toUpperCase())),
-    ...rows.map((row) => line(columns.map((column) => row[column])))
-  ].join("\n");
 }
 
 // dist/release-command.js
@@ -19327,6 +19475,7 @@ init_authenticated_client();
 init_client_resolver();
 init_arguments();
 init_environment();
+init_table();
 var VERSION_RE = /^vcpdeck-(\d+\.\d+\.\d+)-(linux-x64-musl|win-x64|linux-x64|universal)(?:-delta-(\d+\.\d+\.\d+))?\.zip$/;
 var VERSION_INPUT_RE = /^\d+\.\d+\.\d+$/;
 var DEFAULT_WAIT_TIMEOUT_SECONDS3 = 1800;
@@ -19335,6 +19484,10 @@ var DEFAULT_REQUEST_TIMEOUT_MS = 15e3;
 var DEFAULT_PART_UPLOAD_CONCURRENCY = 1;
 var PRE_FULL_UPLOAD_CONCURRENCY = 3;
 async function runReleaseCommand(subcommand, argv, context = {}) {
+  if (subcommand === "list") {
+    await runListReleases(argv, context);
+    return;
+  }
   if (subcommand === "upload") {
     await runUploadCommand(argv, context);
     return;
@@ -19352,7 +19505,8 @@ async function runReleaseCommand(subcommand, argv, context = {}) {
 function releaseUsage() {
   return [
     "Release \u547D\u4EE4:",
-    "  vcpdeck release status <version> [--env=<name>]",
+    "  vcpdeck release list [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
+    "  vcpdeck release status <version> [--env=<name>] [--json]",
     "  vcpdeck release wait <version> [--env=<name>] [--timeout=<seconds>]",
     "  vcpdeck release retry <client> [--version=<version>] [--env=<name>] [--json]",
     "  vcpdeck release upload <universal.zip | win-x64.zip linux-x64.zip> [--scope=all|server-only] [--notes=<text> | --notes-file=<path>] [--env=<name>] [--wait] [--timeout=<seconds>]",
@@ -19498,6 +19652,65 @@ function truncateReleaseNotes(notes, maxLength) {
   const prefix = lastNewline > maxLength / 2 ? sliced.slice(0, lastNewline) : sliced;
   return `${prefix.trimEnd()}\u2026`;
 }
+async function runListReleases(argv, context) {
+  const { positionals, options } = parseCommandArgs(argv, {
+    value: [
+      "env",
+      "environment",
+      "server",
+      "username",
+      "password",
+      "page",
+      "page-size"
+    ],
+    boolean: ["json"]
+  });
+  if (positionals.length > 0)
+    throw new Error(releaseUsage());
+  const page = parsePositiveIntOption(stringOption(options, "page"), "page");
+  const pageSize = parsePositiveIntOption(stringOption(options, "page-size"), "page-size", 100);
+  const environment = await resolveCommandEnvironment(options, context);
+  const log = context.log ?? console.log;
+  const client = await createAuthenticatedClient(environment);
+  const result = await client.releases.list({
+    ...page === void 0 ? {} : { page },
+    ...pageSize === void 0 ? {} : { pageSize }
+  });
+  if (options.json === true) {
+    log(JSON.stringify(result, null, 2));
+    return;
+  }
+  log(formatEnvironmentSummary(environment));
+  log(`\u5171 ${result.total} \u6761\u53D1\u7248\u8BB0\u5F55\uFF08\u7B2C ${result.page}/${Math.max(1, result.totalPages)} \u9875\uFF0C\u6BCF\u9875 ${result.pageSize} \u6761\uFF09`);
+  if (result.data.length === 0) {
+    log("\u6682\u65E0\u53D1\u7248\u8BB0\u5F55\u3002");
+    return;
+  }
+  log(formatTable3(result.data.map((item) => ({
+    version: item.version,
+    scope: item.scope ?? "all",
+    status: item.status,
+    created_at: item.createdAt,
+    notes: formatNotePreview(item.notes)
+  })), ["version", "scope", "status", "created_at", "notes"]));
+}
+function parsePositiveIntOption(raw, name, max) {
+  if (raw === void 0)
+    return void 0;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 1 || max !== void 0 && parsed > max) {
+    throw new Error(max !== void 0 ? `--${name} \u5FC5\u987B\u662F 1-${max} \u4E4B\u95F4\u7684\u6574\u6570` : `--${name} \u5FC5\u987B\u662F\u4E0D\u5C0F\u4E8E 1 \u7684\u6574\u6570`);
+  }
+  return parsed;
+}
+function formatNotePreview(notes) {
+  if (!notes)
+    return "-";
+  const singleLine = notes.replace(/\s+/g, " ").trim();
+  if (!singleLine)
+    return "-";
+  return singleLine.length <= 48 ? singleLine : `${singleLine.slice(0, 47).trimEnd()}\u2026`;
+}
 async function runInspectCommand(subcommand, argv, context) {
   const { positionals, options } = parseCommandArgs(argv, {
     value: [
@@ -19507,22 +19720,28 @@ async function runInspectCommand(subcommand, argv, context) {
       "username",
       "password",
       ...subcommand === "wait" ? ["timeout"] : []
-    ]
+    ],
+    ...subcommand === "status" ? { boolean: ["json"] } : {}
   });
   if (positionals.length !== 1 || !VERSION_INPUT_RE.test(positionals[0])) {
     throw new Error(releaseUsage());
   }
   const environment = await resolveCommandEnvironment(options, context);
   const log = context.log ?? console.log;
-  log(formatEnvironmentSummary(environment));
   const client = await createAuthenticatedClient(environment);
   if (subcommand === "wait") {
+    log(formatEnvironmentSummary(environment));
     await waitForRelease(client, positionals[0], parseTimeoutSeconds(options), log, context);
     return;
   }
   const snapshot = await readReleaseSnapshot(client, positionals[0], context.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS);
   if (!snapshot.release)
     throw new Error(`Release \u4E0D\u5B58\u5728: ${positionals[0]}`);
+  if (options.json === true) {
+    log(JSON.stringify(snapshot, null, 2));
+    return;
+  }
+  log(formatEnvironmentSummary(environment));
   log(formatReleaseSummary(snapshot.release, snapshot.serverVersion, await readClientNames(client)));
 }
 async function resolveCommandEnvironment(options, context) {
@@ -20400,6 +20619,7 @@ function helpText() {
     "",
     "Clients:",
     "  vcpdeck clients list [--env=<name>] [--json]",
+    "  vcpdeck clients launchers [--offline] [--attention] [--env=<name>] [--json]",
     "",
     "Tailnet\uFF08ADR-0062\uFF09:",
     "  vcpdeck tailnet keys import --name=<name> --key-stdin [--reuse=unknown|single|reusable] [--expires-at=<ISO>] [--env=<name>] [--json]",
@@ -20434,6 +20654,7 @@ function helpText() {
     "Jobs:",
     "  vcpdeck jobs list [--client=<name|id>] [--status=<status>] [--page=<n>] [--env=<name>] [--json]",
     "  vcpdeck jobs get <jobId> [--env=<name>] [--json]",
+    "  vcpdeck jobs logs <jobId> [--since=<seq>] [--limit=<n>] [--level=<info|warn|error>] [--env=<name>] [--json]",
     "  vcpdeck jobs run <client> [--cwd=<dir>] [--timeout=<seconds>] [--wait] [--wait-timeout=<seconds>] [--env=<name>] [--json] -- <command...>",
     "  \u590D\u6742\u547D\u4EE4\u5EFA\u8BAE\u4F5C\u4E3A -- \u540E\u7684\u5355\u4E00\u53C2\u6570\uFF1B--json \u4EC5\u5728 stdout \u8F93\u51FA JSON\uFF0C\u72B6\u6001\u63D0\u793A\u8D70 stderr",
     "  vcpdeck jobs cancel <jobId> [--env=<name>] [--json]",
@@ -20443,12 +20664,15 @@ function helpText() {
     "  vcpdeck files list <client> <path> [--root=<dir>] [--env=<name>] [--json]",
     "  vcpdeck files stat <client> <path> [--root=<dir>] [--env=<name>] [--json]",
     "  vcpdeck files read <client> <path> [--root=<dir>] [--max-bytes=<n>] [--env=<name>] [--json]",
+    "  vcpdeck files read-range <client> <path> [--root=<dir>] [--offset=<n>] [--length=<n>] [--from-end] [--env=<name>] [--json]",
     "  vcpdeck files write <client> <path> [--root=<dir>] [--input=<file>] [--env=<name>] [--json]",
     "  vcpdeck files mkdir <client> <path> [--root=<dir>] [--env=<name>] [--json]",
     "  vcpdeck files delete <client> <path> [--root=<dir>] [--recursive] [--env=<name>] [--json]",
     "  vcpdeck files move <client> <source> <destination> [--root=<dir>] [--overwrite] [--env=<name>] [--json]",
-    "  vcpdeck files download <client> <remotePath> <localPath> [--root=<dir>] [--env=<name>] [--json]",
-    "  vcpdeck files upload <client> <localPath> <remotePath> [--root=<dir>] [--overwrite] [--env=<name>] [--json]",
+    "  vcpdeck files download <client> <remotePath> <localPath> [--root=<dir>] [--timeout=<seconds>] [--env=<name>] [--json]",
+    "  vcpdeck files upload <client> <localPath> <remotePath> [--root=<dir>] [--overwrite] [--timeout=<seconds>] [--env=<name>] [--json]",
+    "  vcpdeck files share <client> <path> [--root=<dir>] [--base-url=<url>] [--timeout=<seconds>] [--env=<name>] [--json]",
+    "  vcpdeck files share --file-id=<fileId> [--base-url=<url>] [--env=<name>] [--json]",
     "",
     "FRP:",
     "  vcpdeck frp instances [--page=<n>] [--env=<name>] [--json]",
@@ -20464,7 +20688,7 @@ function helpText() {
     "  vcpdeck mcp catalog|search|describe|call [--profile=<slug>] [--env=<name>] [--json]",
     "  vcpdeck mcp upstreams list|add|update|delete|sync|tools [--env=<name>] [--json]",
     "  vcpdeck mcp profiles list|create|update|delete|preview [--env=<name>] [--json]",
-    "  vcpdeck mcp audit [--profile=<slug>] [--upstream=<slug>] [--status=ok|error|denied] [--env=<name>] [--json]",
+    "  vcpdeck mcp audit [--profile=<slug>] [--upstream=<slug>] [--status=ok|error|denied] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
     "",
     "Terminal:",
     "  vcpdeck terminal new <client> [--shell=<id>] [--cols=<n>] [--rows=<n>] [--env=<name>] [--json]",
@@ -20474,7 +20698,8 @@ function helpText() {
     "  vcpdeck terminal attach <client> <sessionId> [--env=<name>]  # \u672C\u5730\u7EC8\u7AEF\u76F4\u8FDE\u8FDC\u7AEF PTY\uFF1BCtrl+Q \u9000\u51FA",
     "",
     "Release:",
-    "  vcpdeck release status <version> [--env=<name>]",
+    "  vcpdeck release list [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
+    "  vcpdeck release status <version> [--env=<name>] [--json]",
     "  vcpdeck release wait <version> [--env=<name>] [--timeout=<seconds>]",
     "  vcpdeck release upload <universal.zip | win-x64.zip linux-x64.zip> [--scope=all|server-only] [--notes=<text> | --notes-file=<path>] [--env=<name>] [--wait] [--timeout=<seconds>]",
     "  \u517C\u5BB9\u76F4\u8FDE: \u6DFB\u52A0 --server=<url> [--username=<name> --password=<value>]",

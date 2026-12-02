@@ -64,6 +64,9 @@ describe("completions command", () => {
 		]) {
 			expect(text).toContain(cmd);
 		}
+		for (const sub of ["launchers", "read-range", "share", "logs", "new"]) {
+			expect(text).toContain(sub);
+		}
 		// 退役的 Pi 专用命令不再出现在补全中
 		expect(text).not.toContain("models sessions new run attach abort");
 		expect(text).not.toContain("--env=prod pi");

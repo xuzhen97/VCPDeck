@@ -84,10 +84,21 @@ export function loadConfig(searchDir?: string): PluginConfig {
 		throw new Error("PUBLIC_SHARE_BASE_URL must be a valid HTTP(S) URL");
 	}
 
+	const mcpProfile = (
+		envFromFile.MCP_PROFILE ||
+		process.env.VCPDECK_MCP_PROFILE ||
+		process.env.MCP_PROFILE ||
+		"default"
+	).trim();
+	if (!mcpProfile || /\s/.test(mcpProfile)) {
+		throw new Error("MCP_PROFILE must be a non-empty slug without whitespace");
+	}
+
 	return {
 		serverUrl: normalizedServerUrl,
 		apiToken,
 		publicShareBaseUrl,
+		mcpProfile,
 		requestTimeoutMs: Number.parseInt(timeoutStr, 10) || 300000,
 	};
 }

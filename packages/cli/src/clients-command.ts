@@ -1,4 +1,8 @@
-import { selectLatestCatchUpTarget, type ClientInfo } from "@vcpdeck/shared";
+import {
+	selectLatestCatchUpTarget,
+	type ClientInfo,
+	type ClientLauncherInventoryEntry,
+} from "@vcpdeck/shared";
 import type { VcpDeckClient } from "@vcpdeck/sdk";
 import { createAuthenticatedClient } from "./authenticated-client.js";
 import { parseCommandArgs, stringOption } from "./arguments.js";
@@ -8,6 +12,7 @@ import {
 	resolveEnvironment,
 } from "./environment.js";
 import { formatPrivilegeSummary } from "./privileged-capability.js";
+import { formatTable } from "./table.js";
 
 /** Clients 命令运行时依赖，测试可注入。 */
 export interface ClientsCommandContext {
@@ -25,13 +30,18 @@ export async function runClientsCommand(
 	const helpRequested =
 		subcommand === "--help" ||
 		subcommand === "-h" ||
-		((subcommand === "list" || subcommand === undefined) && hasHelp(argv));
+		((subcommand === "list" || subcommand === "launchers" || subcommand === undefined) &&
+			hasHelp(argv));
 	if (helpRequested) {
 		(context.log ?? console.log)(clientsUsage());
 		return;
 	}
 	if (subcommand === "list") {
 		await runListClients(argv, context);
+		return;
+	}
+	if (subcommand === "launchers") {
+		await runListLaunchers(argv, context);
 		return;
 	}
 	throw new Error(clientsUsage());
@@ -44,7 +54,8 @@ function hasHelp(argv: string[]): boolean {
 function clientsUsage(): string {
 	return [
 		"Clients 命令:",
-		"  vcpdeck clients list [--env=<name>] [--json]",
+		"  vcpdeck clients list [--env=<name>] [--json]                              # 在线机器列表",
+		"  vcpdeck clients launchers [--offline] [--attention] [--env=<name>] [--json]  # 全量节点 Launcher 版本盘点（含离线）",
 	].join("\n");
 }
 
@@ -72,6 +83,64 @@ async function runListClients(
 	const client = await createAuthenticatedClient(environment);
 	const clients = await client.clients.list();
 	log(formatClientsSummary(clients, await readCatchUpTargetVersion(client)));
+}
+
+async function runListLaunchers(
+	argv: string[],
+	context: ClientsCommandContext,
+): Promise<void> {
+	const { positionals, options } = parseCommandArgs(argv, {
+		value: ["env", "environment"],
+		boolean: ["offline", "attention", "json"],
+	});
+	if (positionals.length > 0) throw new Error(clientsUsage());
+	const environment = await resolveEnvironment({
+		environment: exclusiveAlias(options, "env", "environment"),
+		paths: context.paths,
+		processEnv: context.processEnv,
+	});
+	const log = context.log ?? console.log;
+	const client = await createAuthenticatedClient(environment);
+	const config = await client.clientInstaller.getConfig();
+	const allLaunchers = config.launchers ?? [];
+	const targetLauncher = config.serverLauncherVersion ?? config.serverVersion;
+	const needsAttention = (entry: ClientLauncherInventoryEntry): boolean =>
+		entry.launcherVersion === null ||
+		(Boolean(targetLauncher) && entry.launcherVersion !== targetLauncher);
+	const filtered = allLaunchers
+		.filter((entry) => {
+			if (options.offline === true && entry.online) return false;
+			if (options.attention === true && !needsAttention(entry)) return false;
+			return true;
+		})
+		.sort((a, b) => {
+			if (a.online !== b.online) return a.online ? -1 : 1;
+			return a.name.localeCompare(b.name);
+		});
+	if (options.json === true) {
+		log(
+			JSON.stringify(
+				{
+					serverVersion: config.serverVersion,
+					serverLauncherVersion: config.serverLauncherVersion ?? null,
+					launchers: filtered,
+				},
+				null,
+				2,
+			),
+		);
+		return;
+	}
+	log(formatEnvironmentSummary(environment));
+	log(
+		formatLaunchersSummary(
+			allLaunchers,
+			filtered,
+			config.serverVersion,
+			config.serverLauncherVersion ?? null,
+			needsAttention,
+		),
+	);
 }
 
 /** 把操作者注解压缩成单行网络摘要；保持 JSON 为完整事实来源。 */
@@ -163,24 +232,51 @@ function exclusiveAlias(
 	return firstValue ?? secondValue;
 }
 
-function formatPercent(value: number | null): string {
-	return value === null ? "-" : `${value.toFixed(0)}%`;
+/** 生成全量节点（含离线）Launcher 版本盘点输出。 */
+function formatLaunchersSummary(
+	allLaunchers: ClientLauncherInventoryEntry[],
+	visible: ClientLauncherInventoryEntry[],
+	serverVersion: string,
+	serverLauncherVersion: string | null,
+	needsAttention: (entry: ClientLauncherInventoryEntry) => boolean,
+): string {
+	const offlineCount = allLaunchers.filter((entry) => !entry.online).length;
+	const reportedCount = allLaunchers.filter(
+		(entry) => entry.launcherVersion !== null,
+	).length;
+	const attentionCount = allLaunchers.filter(needsAttention).length;
+	const header = `Server: ${serverVersion} · Server Launcher: ${serverLauncherVersion ?? "-"} | 共 ${allLaunchers.length} 台 · 在线 ${allLaunchers.length - offlineCount} · 离线 ${offlineCount} · 已上报 ${reportedCount} · 待关注 ${attentionCount}`;
+	if (visible.length === 0) {
+		return `${header}\n没有匹配的节点 Launcher 记录。`;
+	}
+	const rows = visible.map((entry) => ({
+		name: entry.name,
+		state: entry.online ? "online" : "offline",
+		version: entry.clientVersion,
+		launcher: entry.launcherVersion ?? "-",
+		features:
+			entry.launcherFeatures.length > 0
+				? entry.launcherFeatures.join(",")
+				: "-",
+		os: entry.os,
+		last_seen: entry.lastHeartbeatAt ?? "-",
+		client_id: entry.clientId,
+	}));
+	return [
+		header,
+		formatTable(rows, [
+			"name",
+			"state",
+			"version",
+			"launcher",
+			"features",
+			"os",
+			"last_seen",
+			"client_id",
+		]),
+	].join("\n");
 }
 
-interface TableRow extends Record<string, string> {}
-
-/** 无依赖的简易对齐表格；首行为表头。 */
-function formatTable(rows: TableRow[], columns: string[]): string {
-	const widths = columns.map((column) =>
-		Math.max(column.length, ...rows.map((row) => row[column].length)),
-	);
-	const line = (cells: string[]) =>
-		cells
-			.map((cell, index) => cell.padEnd(widths[index]))
-			.join("  ")
-			.trimEnd();
-	return [
-		line(columns.map((column) => column.toUpperCase())),
-		...rows.map((row) => line(columns.map((column) => row[column]))),
-	].join("\n");
+function formatPercent(value: number | null): string {
+	return value === null ? "-" : `${value.toFixed(0)}%`;
 }
