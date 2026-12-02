@@ -124,4 +124,98 @@ describe("McpPage", () => {
 			expect(screen.getByText("暂无调用记录")).toBeInTheDocument();
 		});
 	});
+
+	it("supports audit log pagination, pageSize change, and status/slug filters", async () => {
+		const user = userEvent.setup();
+		const sdk = mockSdk();
+		const listMock = vi.fn().mockImplementation(async (params) => {
+			const page = params?.page ?? 1;
+			const pageSize = params?.pageSize ?? 20;
+			return {
+				data: [
+					{
+						id: page === 1 ? 42 : 22,
+						profileSlug: params?.profileSlug ?? "default",
+						upstreamSlug: params?.upstreamSlug ?? "vcpdeck",
+						toolName:
+							page === 1 ? "vcpdeck__list_machines" : "vcpdeck__get_machine",
+						identityId: "id-1",
+						actorName: "admin",
+						status: params?.status ?? "ok",
+						errorCode: null,
+						durationMs: 5,
+						outputBytes: 1200,
+						truncated: false,
+						createdAt: "2026-12-02T05:00:00.000Z",
+					},
+				],
+				total: 45,
+				page,
+				pageSize,
+				totalPages: Math.max(1, Math.ceil(45 / pageSize)),
+			};
+		});
+		(sdk.mcp.auditLogs.list as unknown as typeof listMock) = listMock;
+
+		render(
+			<SdkProvider client={sdk}>
+				<AuthProvider>
+					<McpPage />
+				</AuthProvider>
+			</SdkProvider>,
+		);
+
+		await user.click(screen.getByRole("button", { name: "调用审计" }));
+		await waitFor(() => {
+			expect(screen.getByText("第 1 / 3 页 · 共 45 条")).toBeInTheDocument();
+		});
+		expect(screen.getByText("vcpdeck__list_machines")).toBeInTheDocument();
+		expect(listMock).toHaveBeenLastCalledWith(
+			{
+				page: 1,
+				pageSize: 20,
+				status: undefined,
+				profileSlug: undefined,
+				upstreamSlug: undefined,
+			},
+			expect.any(AbortSignal),
+		);
+
+		await user.click(screen.getByRole("button", { name: "下一页" }));
+		await waitFor(() => {
+			expect(screen.getByText("第 2 / 3 页 · 共 45 条")).toBeInTheDocument();
+		});
+		expect(screen.getByText("vcpdeck__get_machine")).toBeInTheDocument();
+
+		await user.selectOptions(screen.getByLabelText("每页条数"), "50");
+		await waitFor(() => {
+			expect(screen.getByText("第 1 / 1 页 · 共 45 条")).toBeInTheDocument();
+		});
+		expect(listMock).toHaveBeenLastCalledWith(
+			{
+				page: 1,
+				pageSize: 50,
+				status: undefined,
+				profileSlug: undefined,
+				upstreamSlug: undefined,
+			},
+			expect.any(AbortSignal),
+		);
+
+		await user.selectOptions(screen.getByLabelText("按状态筛选"), "error");
+		await user.type(screen.getByLabelText("按 Profile 筛选"), "ops");
+		await user.click(screen.getByRole("button", { name: "筛选" }));
+		await waitFor(() => {
+			expect(listMock).toHaveBeenLastCalledWith(
+				{
+					page: 1,
+					pageSize: 50,
+					status: "error",
+					profileSlug: "ops",
+					upstreamSlug: undefined,
+				},
+				expect.any(AbortSignal),
+			);
+		});
+	});
 });

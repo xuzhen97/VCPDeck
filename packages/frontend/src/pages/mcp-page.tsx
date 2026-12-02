@@ -1,5 +1,6 @@
 import type {
 	McpAuditLogInfo,
+	McpAuditStatus,
 	McpExposureMode,
 	McpExternalTransport,
 	McpProfileBindingInput,
@@ -8,7 +9,7 @@ import type {
 	McpToolInfo,
 	McpUpstreamInfo,
 } from "@vcpdeck/shared";
-import { useCallback, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { useSdk } from "@/api/context";
 import { useResource } from "@/api/hooks/use-resource";
 import { ErrorState, LoadingState } from "@/components/async-state";
@@ -1012,82 +1013,245 @@ function UpstreamEditorDialog({
 
 function AuditSection() {
 	const sdk = useSdk();
+	const [page, setPage] = useState(1);
+	const [pageSize, setPageSize] = useState(20);
+	const [status, setStatus] = useState<McpAuditStatus | "">("");
+	const [profileInput, setProfileInput] = useState("");
+	const [upstreamInput, setUpstreamInput] = useState("");
+	const [profileFilter, setProfileFilter] = useState("");
+	const [upstreamFilter, setUpstreamFilter] = useState("");
+
 	const load = useCallback(
 		(signal: AbortSignal) =>
-			sdk.mcp.auditLogs.list({ page: 1, pageSize: 50 }, signal),
-		[sdk],
+			sdk.mcp.auditLogs.list(
+				{
+					page,
+					pageSize,
+					status: status || undefined,
+					profileSlug: profileFilter || undefined,
+					upstreamSlug: upstreamFilter || undefined,
+				},
+				signal,
+			),
+		[sdk, page, pageSize, status, profileFilter, upstreamFilter],
 	);
 	const resource = useResource(load);
+
+	useEffect(() => {
+		if (resource.data && page > resource.data.totalPages) {
+			setPage(resource.data.totalPages);
+		}
+	}, [resource.data, page]);
+
+	function applyFilters(event: FormEvent) {
+		event.preventDefault();
+		setProfileFilter(profileInput.trim());
+		setUpstreamFilter(upstreamInput.trim());
+		setPage(1);
+	}
+
+	function resetFilters() {
+		setProfileInput("");
+		setUpstreamInput("");
+		setProfileFilter("");
+		setUpstreamFilter("");
+		setStatus("");
+		setPage(1);
+	}
 
 	if (resource.loading) return <LoadingState label="正在加载调用审计…" />;
 	if (resource.error) {
 		return <ErrorState message="无法加载调用审计" onRetry={resource.reload} />;
 	}
 
-	const logs: McpAuditLogInfo[] = resource.data?.data ?? [];
+	const result = resource.data;
+	const logs: McpAuditLogInfo[] = result?.data ?? [];
+	const currentPage = result?.page ?? page;
+	const totalPages = result?.totalPages ?? 1;
+	const total = result?.total ?? 0;
+	const hasActiveFilters = Boolean(status || profileFilter || upstreamFilter);
 
 	return (
-		<Card>
-			<CardHeader className="flex flex-row items-center justify-between space-y-0">
-				<CardTitle className="text-base">
-					最近 MCP 工具调用记录（仅记录元数据，不含入参或输出正文）
-				</CardTitle>
-				<Button size="sm" variant="outline" onClick={resource.reload}>
-					刷新
-				</Button>
-			</CardHeader>
-			<CardContent>
-				{logs.length === 0 ? (
-					<p className="text-sm text-muted-foreground">暂无调用记录</p>
-				) : (
-					<div className="overflow-x-auto">
-						<table className="w-full text-left text-xs">
-							<thead className="border-b border-border/60 text-muted-foreground">
-								<tr>
-									<th className="py-2 pr-3">时间</th>
-									<th className="py-2 pr-3">Profile</th>
-									<th className="py-2 pr-3">工具</th>
-									<th className="py-2 pr-3">操作者</th>
-									<th className="py-2 pr-3">状态</th>
-									<th className="py-2 pr-3">耗时</th>
-									<th className="py-2">输出</th>
-								</tr>
-							</thead>
-							<tbody className="divide-y divide-border/40">
-								{logs.map((row) => (
-									<tr key={row.id}>
-										<td className="py-2 pr-3 text-muted-foreground">
-											{row.createdAt}
-										</td>
-										<td className="py-2 pr-3">{row.profileSlug}</td>
-										<td className="py-2 pr-3">
-											<code>{row.toolName}</code>
-										</td>
-										<td className="py-2 pr-3">{row.actorName ?? "-"}</td>
-										<td className="py-2 pr-3">
-											<StatusPill
-												tone={
-													row.status === "ok"
-														? "green"
-														: row.status === "denied"
-															? "amber"
-															: "red"
-												}
-											>
-												{row.status}
-											</StatusPill>
-										</td>
-										<td className="py-2 pr-3">{row.durationMs} ms</td>
-										<td className="py-2">
-											{row.outputBytes} B{row.truncated ? "（已截断）" : ""}
-										</td>
+		<div className="space-y-4">
+			<form
+				onSubmit={applyFilters}
+				className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center"
+			>
+				<Input
+					aria-label="按 Profile 筛选"
+					className="sm:w-44"
+					placeholder="Profile slug"
+					value={profileInput}
+					onChange={(event) => setProfileInput(event.target.value)}
+				/>
+				<Input
+					aria-label="按上游筛选"
+					className="sm:w-44"
+					placeholder="上游 slug"
+					value={upstreamInput}
+					onChange={(event) => setUpstreamInput(event.target.value)}
+				/>
+				<select
+					aria-label="按状态筛选"
+					className="h-10 rounded-lg border border-input bg-background/60 px-3 text-sm outline-none focus:border-ring focus:ring-2 focus:ring-ring/30 sm:w-36"
+					value={status}
+					onChange={(event) => {
+						setStatus(event.target.value as McpAuditStatus | "");
+						setPage(1);
+					}}
+				>
+					<option value="">全部状态</option>
+					<option value="ok">ok</option>
+					<option value="error">error</option>
+					<option value="denied">denied</option>
+				</select>
+				<div className="flex gap-2">
+					<Button size="sm" type="submit" variant="secondary">
+						筛选
+					</Button>
+					{hasActiveFilters && (
+						<Button
+							size="sm"
+							type="button"
+							variant="ghost"
+							onClick={resetFilters}
+						>
+							清空
+						</Button>
+					)}
+				</div>
+			</form>
+			<Card>
+				<CardHeader className="flex flex-row items-center justify-between space-y-0">
+					<CardTitle className="text-base">
+						最近 MCP 工具调用记录（仅记录元数据，不含入参或输出正文）
+					</CardTitle>
+					<Button
+						size="sm"
+						variant="outline"
+						disabled={resource.refreshing}
+						onClick={resource.reload}
+					>
+						{resource.refreshing ? "刷新中…" : "刷新"}
+					</Button>
+				</CardHeader>
+				<CardContent>
+					{logs.length === 0 ? (
+						<p className="text-sm text-muted-foreground">暂无调用记录</p>
+					) : (
+						<div className="overflow-x-auto">
+							<table className="w-full text-left text-xs">
+								<thead className="border-b border-border/60 text-muted-foreground">
+									<tr>
+										<th className="py-2 pr-3">时间</th>
+										<th className="py-2 pr-3">Profile</th>
+										<th className="py-2 pr-3">工具</th>
+										<th className="py-2 pr-3">操作者</th>
+										<th className="py-2 pr-3">状态</th>
+										<th className="py-2 pr-3">耗时</th>
+										<th className="py-2">输出</th>
 									</tr>
-								))}
-							</tbody>
-						</table>
+								</thead>
+								<tbody className="divide-y divide-border/40">
+									{logs.map((row) => (
+										<tr key={row.id}>
+											<td className="py-2 pr-3 text-muted-foreground">
+												{row.createdAt}
+											</td>
+											<td className="py-2 pr-3">{row.profileSlug}</td>
+											<td className="py-2 pr-3">
+												<code>{row.toolName}</code>
+											</td>
+											<td className="py-2 pr-3">{row.actorName ?? "-"}</td>
+											<td className="py-2 pr-3">
+												<StatusPill
+													tone={
+														row.status === "ok"
+															? "green"
+															: row.status === "denied"
+																? "amber"
+																: "red"
+													}
+												>
+													{row.status}
+												</StatusPill>
+												{row.errorCode && (
+													<code className="ml-1.5 text-[11px] text-muted-foreground">
+														{row.errorCode}
+													</code>
+												)}
+											</td>
+											<td className="py-2 pr-3">{row.durationMs} ms</td>
+											<td className="py-2">
+												{row.outputBytes} B{row.truncated ? "（已截断）" : ""}
+											</td>
+										</tr>
+									))}
+								</tbody>
+							</table>
+						</div>
+					)}
+				</CardContent>
+			</Card>
+			{result && totalPages > 0 && (
+				<div className="flex flex-wrap items-center justify-between gap-3 text-sm">
+					<p className="text-muted-foreground">
+						第 {currentPage} / {totalPages} 页 · 共 {total} 条
+					</p>
+					<div className="flex flex-wrap items-center gap-2">
+						<label className="flex items-center gap-1.5 text-muted-foreground">
+							<span>每页</span>
+							<select
+								aria-label="每页条数"
+								className="h-8 rounded-md border border-input bg-background/60 px-2 text-xs text-foreground outline-none focus:border-ring focus:ring-2 focus:ring-ring/30"
+								value={pageSize}
+								onChange={(event) => {
+									setPageSize(Number(event.target.value));
+									setPage(1);
+								}}
+							>
+								<option value={20}>20 条</option>
+								<option value={50}>50 条</option>
+								<option value={100}>100 条</option>
+							</select>
+						</label>
+						<Button
+							size="sm"
+							variant="outline"
+							disabled={currentPage <= 1 || resource.refreshing}
+							onClick={() => setPage(1)}
+						>
+							首页
+						</Button>
+						<Button
+							size="sm"
+							variant="outline"
+							disabled={currentPage <= 1 || resource.refreshing}
+							onClick={() => setPage((value) => Math.max(1, value - 1))}
+						>
+							上一页
+						</Button>
+						<Button
+							size="sm"
+							variant="outline"
+							disabled={currentPage >= totalPages || resource.refreshing}
+							onClick={() =>
+								setPage((value) => Math.min(totalPages, value + 1))
+							}
+						>
+							下一页
+						</Button>
+						<Button
+							size="sm"
+							variant="outline"
+							disabled={currentPage >= totalPages || resource.refreshing}
+							onClick={() => setPage(totalPages)}
+						>
+							末页
+						</Button>
 					</div>
-				)}
-			</CardContent>
-		</Card>
+				</div>
+			)}
+		</div>
 	);
 }

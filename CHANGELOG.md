@@ -2,6 +2,12 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
+## [Unreleased]
+
+### Added
+
+- **MCP 网关调用审计分页与条件筛选（Frontend）**：`AuditSection` 对接服务端 `/api/mcp-admin/audit-logs` 分页与筛选参数，支持每页条数切换（`20` / `50` / `100`）、首页/上一页/下一页/末页翻页、总页数与总条数展示，以及按 Profile slug、上游 slug 与调用状态（`ok` / `error` / `denied`）筛选和失败错误码回显。
+
 ## [0.27.1] - 2026-12-02
 
 ### Added
