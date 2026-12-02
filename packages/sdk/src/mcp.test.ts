@@ -38,5 +38,23 @@ describe("sdk mcp api", () => {
 			"http://localhost:3001/api/mcp-admin/audit-logs?profileSlug=default&status=ok",
 			expect.objectContaining({ method: "GET" }),
 		);
+
+		fetchMock.mockImplementationOnce(
+			async () =>
+				new Response(
+					JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: [] } }),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				),
+		);
+		const rpcRes = await client.mcp.callRpc<{ tools: unknown[] }>(
+			"default",
+			"tools/list",
+			{},
+		);
+		expect(rpcRes.tools).toEqual([]);
+		expect(fetchMock).toHaveBeenLastCalledWith(
+			"http://localhost:3001/api/mcp/default",
+			expect.objectContaining({ method: "POST" }),
+		);
 	});
 });

@@ -4345,10 +4345,10 @@ var require_mcp = __commonJS({
     exports2.validateUpstreamHttpUrl = validateUpstreamHttpUrl;
     exports2.compileMcpGlob = compileMcpGlob;
     exports2.isMcpToolAllowed = isMcpToolAllowed;
-    exports2.parseMcpUpstreamCreateInput = parseMcpUpstreamCreateInput;
-    exports2.parseMcpUpstreamUpdateInput = parseMcpUpstreamUpdateInput;
-    exports2.parseMcpProfileCreateInput = parseMcpProfileCreateInput;
-    exports2.parseMcpProfileUpdateInput = parseMcpProfileUpdateInput;
+    exports2.parseMcpUpstreamCreateInput = parseMcpUpstreamCreateInput2;
+    exports2.parseMcpUpstreamUpdateInput = parseMcpUpstreamUpdateInput2;
+    exports2.parseMcpProfileCreateInput = parseMcpProfileCreateInput2;
+    exports2.parseMcpProfileUpdateInput = parseMcpProfileUpdateInput2;
     exports2.parseMcpJsonRpcRequest = parseMcpJsonRpcRequest;
     exports2.MCP_PROTOCOL_VERSIONS = ["2025-03-26", "2024-11-05"];
     exports2.MCP_UPSTREAM_TRANSPORTS = [
@@ -4573,7 +4573,7 @@ var require_mcp = __commonJS({
       }
       return out;
     }
-    function parseMcpUpstreamCreateInput(raw) {
+    function parseMcpUpstreamCreateInput2(raw) {
       if (!isPlainObject(raw)) {
         throw new McpProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61", -32602);
       }
@@ -4606,7 +4606,7 @@ var require_mcp = __commonJS({
         secretHeaders
       };
     }
-    function parseMcpUpstreamUpdateInput(raw) {
+    function parseMcpUpstreamUpdateInput2(raw) {
       if (!isPlainObject(raw)) {
         throw new McpProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61", -32602);
       }
@@ -4640,7 +4640,7 @@ var require_mcp = __commonJS({
       }
       return out;
     }
-    function parseMcpProfileCreateInput(raw) {
+    function parseMcpProfileCreateInput2(raw) {
       if (!isPlainObject(raw)) {
         throw new McpProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61", -32602);
       }
@@ -4672,7 +4672,7 @@ var require_mcp = __commonJS({
         bindings
       };
     }
-    function parseMcpProfileUpdateInput(raw) {
+    function parseMcpProfileUpdateInput2(raw) {
       if (!isPlainObject(raw)) {
         throw new McpProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61", -32602);
       }
@@ -5962,6 +5962,21 @@ var init_agents = __esm({
 // ../sdk/dist/mcp.js
 function createMcpApi(client) {
   return {
+    /** 向指定 Profile 发起单次 MCP JSON-RPC 2.0 POST 调用。 */
+    rpc: (profileSlug, body, signal) => client.request("POST", `/api/mcp/${encodeURIComponent(profileSlug)}`, body, signal),
+    /** 发起 MCP JSON-RPC 请求并解包 result，遇到 JSON-RPC error 时抛出错误。 */
+    async callRpc(profileSlug, method, params, id = 1, signal) {
+      const res = await client.request("POST", `/api/mcp/${encodeURIComponent(profileSlug)}`, {
+        jsonrpc: "2.0",
+        id,
+        method,
+        ...params !== void 0 ? { params } : {}
+      }, signal);
+      if (res.error) {
+        throw new Error(`MCP RPC error (${res.error.code}): ${res.error.message}`);
+      }
+      return res.result;
+    },
     upstreams: {
       list: (options, signal) => {
         const params = new URLSearchParams();
@@ -16351,7 +16366,7 @@ var init_completions_command = __esm({
       terminal: ["shells", "list", "close", "attach"],
       frp: ["instances", "mappings", "mapping"],
       storage: ["status"],
-      mcp: ["stdio", "upstreams", "profiles"],
+      mcp: ["stdio", "catalog", "search", "describe", "call", "upstreams", "profiles", "audit"],
       release: ["status", "wait", "upload", "retry"],
       completions: ["bash", "powershell"]
     };
@@ -17066,15 +17081,220 @@ function hasHelp7(argv) {
 function mcpUsage() {
   return [
     "\u7528\u6CD5:",
-    "  vcpdeck mcp stdio [--profile=<slug>] [--env=<name>] [--server=<url> --token=<token>]",
-    "  vcpdeck mcp upstreams list [--env=<name>] [--json]",
-    "  vcpdeck mcp upstreams sync <idOrSlug> [--env=<name>] [--json]",
-    "  vcpdeck mcp profiles list [--env=<name>] [--json]",
+    "  \u7F51\u5173\u6D88\u8D39\u4E0E stdio \u6865\u63A5:",
+    "    vcpdeck mcp stdio [--profile=<slug>] [--env=<name>] [--server=<url> --token=<token>]",
+    "    vcpdeck mcp catalog [--profile=<slug>] [--upstream=<slug>] [--offset=<n>] [--limit=<n>] [--env=<name>] [--json]",
+    "    vcpdeck mcp search <query> [--profile=<slug>] [--upstream=<slug>] [--limit=<n>] [--schema|--no-schema] [--env=<name>] [--json]",
+    "    vcpdeck mcp describe <toolName...> [--profile=<slug>] [--env=<name>] [--json]",
+    "    vcpdeck mcp call <toolName> [--args-json=<json> | --args-file=<path> | --args-stdin] [--profile=<slug>] [--env=<name>] [--json]",
     "",
-    "\u8BF4\u660E:",
-    "  stdio \u6A21\u5F0F\u4F1A\u628A stdin \u7684 NDJSON MCP \u6D88\u606F\u8F6C\u53D1\u5230 /api/mcp/<profile>\uFF0C",
-    "  \u54CD\u5E94\u4E25\u683C\u6309\u884C\u5199\u56DE stdout\uFF1B\u6240\u6709\u9519\u8BEF\u4E0E\u8BCA\u65AD\u63D0\u793A\u53EA\u8F93\u51FA\u5230 stderr\u3002"
+    "  \u4E0A\u6E38\u670D\u52A1\u7BA1\u7406:",
+    "    vcpdeck mcp upstreams list [--env=<name>] [--json]",
+    "    vcpdeck mcp upstreams add --slug=<slug> --name=<name> --transport=streamable-http|sse --url=<url> [--description=<text>] [--timeout=<ms>] [--disabled] [--public-header=<K:V>]... [--secret-headers-file=<path> | --secret-headers-stdin] [--sync] [--env=<name>] [--json]",
+    "    vcpdeck mcp upstreams update <idOrSlug> [--name=<name>] [--description=<text>] [--transport=streamable-http|sse] [--url=<url>] [--timeout=<ms>] [--enable|--disable] [--public-header=<K:V>]... [--secret-headers-file=<path> | --secret-headers-stdin | --clear-secrets] [--env=<name>] [--json]",
+    "    vcpdeck mcp upstreams delete <idOrSlug> [--env=<name>] [--json]",
+    "    vcpdeck mcp upstreams sync <idOrSlug> [--env=<name>] [--json]",
+    "    vcpdeck mcp upstreams tools <idOrSlug> [--query=<text>] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
+    "",
+    "  \u7F51\u5173\u5305\uFF08Profile\uFF09\u7BA1\u7406:",
+    "    vcpdeck mcp profiles list [--env=<name>] [--json]",
+    "    vcpdeck mcp profiles create --slug=<slug> --name=<name> [--description=<text>] [--mode=lazy-meta|eager] [--pinned=<a,b>] [--max-output-bytes=<n>] [--disabled] [--bind=<upstream[:allow1,allow2][:deny1,deny2]>]... [--bindings-file=<path>] [--env=<name>] [--json]",
+    "    vcpdeck mcp profiles update <idOrSlug> [--name=<name>] [--description=<text>] [--mode=lazy-meta|eager] [--pinned=<a,b>] [--max-output-bytes=<n>] [--enable|--disable] [--bind=<upstream[:allow1,allow2][:deny1,deny2]>]... [--bindings-file=<path>] [--env=<name>] [--json]",
+    "    vcpdeck mcp profiles delete <idOrSlug> [--env=<name>] [--json]",
+    "    vcpdeck mcp profiles preview <idOrSlug> [--env=<name>] [--json]",
+    "",
+    "  \u5BA1\u8BA1\u67E5\u8BE2:",
+    "    vcpdeck mcp audit [--profile=<slug>] [--upstream=<slug>] [--status=ok|error|denied] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
+    "",
+    "\u5B89\u5168\u8BF4\u660E:",
+    "  \u654F\u611F\u8BA4\u8BC1 Headers \u53EA\u5141\u8BB8\u7ECF --secret-headers-file \u6216 --secret-headers-stdin\uFF08\u975E TTY \u91CD\u5B9A\u5411\uFF09\u4F20\u5165\uFF0C",
+    "  \u7981\u6B62\u5199\u5165\u547D\u4EE4\u884C\u53C2\u6570\uFF1B\u652F\u6301 JSON \u5BF9\u8C61\u6216\u6BCF\u884C 'Key: Value' \u683C\u5F0F\u3002"
   ].join("\n");
+}
+function envOption(options) {
+  return stringOption(options, "env") ?? stringOption(options, "environment");
+}
+async function getAuthenticatedClient(options, context) {
+  if (context.client)
+    return context.client;
+  const env = await resolveEnvironment({
+    environment: envOption(options),
+    paths: context.paths,
+    processEnv: context.processEnv
+  });
+  return createAuthenticatedClient(env);
+}
+async function readStreamLimited(stream, limit = MAX_INPUT_BYTES) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of stream) {
+    const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+    total += buf.length;
+    if (total > limit) {
+      throw new Error(`\u8F93\u5165\u5185\u5BB9\u8D85\u8FC7 ${limit} \u5B57\u8282\u4E0A\u9650`);
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+function parseHeadersText(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed)
+    return {};
+  if (trimmed.startsWith("{")) {
+    const parsed = JSON.parse(trimmed);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      throw new Error("Headers JSON \u5FC5\u987B\u662F\u952E\u503C\u5BF9\u8C61");
+    }
+    const out2 = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v !== "string") {
+        throw new Error(`Header ${k} \u7684\u503C\u5FC5\u987B\u662F\u5B57\u7B26\u4E32`);
+      }
+      out2[k] = v;
+    }
+    return out2;
+  }
+  const out = {};
+  for (const line of trimmed.split(/\r?\n/)) {
+    const item = line.trim();
+    if (!item || item.startsWith("#"))
+      continue;
+    const idx = item.indexOf(":");
+    if (idx <= 0) {
+      throw new Error(`Header \u683C\u5F0F\u65E0\u6548\uFF08\u9700\u8981 Key: Value\uFF09: ${item}`);
+    }
+    const key = item.slice(0, idx).trim();
+    const value2 = item.slice(idx + 1).trim();
+    if (!key || !value2) {
+      throw new Error(`Header \u952E\u6216\u503C\u4E0D\u80FD\u4E3A\u7A7A: ${item}`);
+    }
+    out[key] = value2;
+  }
+  return out;
+}
+function parsePublicHeaderFlags(values) {
+  if (!values || values.length === 0)
+    return {};
+  const out = {};
+  for (const raw of values) {
+    const idx = raw.indexOf(":");
+    if (idx <= 0) {
+      throw new Error(`--public-header \u683C\u5F0F\u65E0\u6548\uFF08\u9700\u8981 Key:Value\uFF09: ${raw}`);
+    }
+    out[raw.slice(0, idx).trim()] = raw.slice(idx + 1).trim();
+  }
+  return out;
+}
+async function readSecretHeadersFromOptions(options, context) {
+  const clear = options["clear-secrets"] === true;
+  const file = stringOption(options, "secret-headers-file");
+  const fromStdin = options["secret-headers-stdin"] === true;
+  const selectedCount = [clear, Boolean(file), fromStdin].filter(Boolean).length;
+  if (selectedCount > 1) {
+    throw new Error("--secret-headers-file\u3001--secret-headers-stdin \u4E0E --clear-secrets \u4E0D\u80FD\u540C\u65F6\u4F7F\u7528");
+  }
+  if (clear)
+    return null;
+  if (file) {
+    const raw = await (0, import_promises7.readFile)(file, "utf8");
+    return parseHeadersText(raw);
+  }
+  if (fromStdin) {
+    const isTTY = context.stdinIsTTY ?? process.stdin.isTTY === true;
+    if (isTTY) {
+      throw new Error("--secret-headers-stdin \u62D2\u7EDD\u7EC8\u7AEF\u4EA4\u4E92\u8F93\u5165\uFF1B\u8BF7\u4ECE\u53D7\u9650\u672C\u5730\u6587\u4EF6\u91CD\u5B9A\u5411\u4F20\u5165");
+    }
+    const stdin = context.stdin ?? process.stdin;
+    const raw = await readStreamLimited(stdin);
+    const headers = parseHeadersText(raw);
+    if (Object.keys(headers).length === 0) {
+      throw new Error("stdin \u672A\u63D0\u4F9B\u4EFB\u4F55\u654F\u611F Header");
+    }
+    return headers;
+  }
+  return void 0;
+}
+function parseIntArg(raw, name) {
+  if (raw === void 0)
+    return void 0;
+  const n = Number.parseInt(raw, 10);
+  if (!Number.isInteger(n)) {
+    throw new Error(`--${name} \u5FC5\u987B\u662F\u6574\u6570`);
+  }
+  return n;
+}
+function splitCommaList(raw) {
+  return raw.split(",").map((s) => s.trim()).filter((s) => s.length > 0);
+}
+async function listAllUpstreams(client) {
+  const page = await client.mcp.upstreams.list({ page: 1, pageSize: 100 });
+  return page.data;
+}
+async function listAllProfiles(client) {
+  const page = await client.mcp.profiles.list({ page: 1, pageSize: 100 });
+  return page.data;
+}
+async function resolveUpstreamByRef(client, idOrSlug) {
+  const all = await listAllUpstreams(client);
+  const matched = all.find((u) => u.id === idOrSlug || u.slug === idOrSlug);
+  if (!matched) {
+    throw new Error(`\u672A\u627E\u5230\u4E0A\u6E38\u670D\u52A1: ${idOrSlug}`);
+  }
+  return matched;
+}
+async function resolveProfileByRef(client, idOrSlug) {
+  const all = await listAllProfiles(client);
+  const matched = all.find((p) => p.id === idOrSlug || p.slug === idOrSlug);
+  if (!matched) {
+    throw new Error(`\u672A\u627E\u5230\u7F51\u5173\u5305 Profile: ${idOrSlug}`);
+  }
+  return matched;
+}
+async function resolveBindings(client, bindFlags, bindingsFile) {
+  if (bindFlags && bindFlags.length > 0 && bindingsFile) {
+    throw new Error("--bind \u4E0E --bindings-file \u4E0D\u80FD\u540C\u65F6\u4F7F\u7528");
+  }
+  if (!bindFlags?.length && !bindingsFile)
+    return void 0;
+  const upstreams = await listAllUpstreams(client);
+  const findUpstreamId = (ref) => {
+    const hit = upstreams.find((u) => u.id === ref || u.slug === ref);
+    if (!hit)
+      throw new Error(`\u7ED1\u5B9A\u5F15\u7528\u4E86\u672A\u77E5\u4E0A\u6E38: ${ref}`);
+    return hit.id;
+  };
+  if (bindingsFile) {
+    const raw = JSON.parse(await (0, import_promises7.readFile)(bindingsFile, "utf8"));
+    if (!Array.isArray(raw)) {
+      throw new Error("--bindings-file \u5185\u5BB9\u5FC5\u987B\u662F JSON \u6570\u7EC4");
+    }
+    return raw.map((item) => {
+      if (typeof item !== "object" || item === null) {
+        throw new Error("bindings \u5143\u7D20\u5FC5\u987B\u662F\u5BF9\u8C61");
+      }
+      const rec = item;
+      const ref = typeof rec.upstreamId === "string" ? rec.upstreamId : typeof rec.upstreamSlug === "string" ? rec.upstreamSlug : "";
+      if (!ref)
+        throw new Error("bindings \u5143\u7D20\u7F3A\u5C11 upstreamId \u6216 upstreamSlug");
+      return {
+        upstreamId: findUpstreamId(ref),
+        ...rec.allowTools ? { allowTools: rec.allowTools } : {},
+        ...rec.denyTools ? { denyTools: rec.denyTools } : {}
+      };
+    });
+  }
+  return (bindFlags ?? []).map((spec) => {
+    const [ref, allowRaw, denyRaw, ...extra] = spec.split(":");
+    if (!ref || extra.length > 0) {
+      throw new Error(`--bind \u683C\u5F0F\u65E0\u6548: ${spec}\uFF08\u671F\u671B upstream[:allow1,allow2][:deny1,deny2]\uFF09`);
+    }
+    return {
+      upstreamId: findUpstreamId(ref.trim()),
+      allowTools: allowRaw ? splitCommaList(allowRaw) : [],
+      denyTools: denyRaw ? splitCommaList(denyRaw) : []
+    };
+  });
 }
 async function resolveStdioTarget(options, context) {
   const processEnv = context.processEnv ?? process.env;
@@ -17090,7 +17310,7 @@ async function resolveStdioTarget(options, context) {
     };
   }
   const env = await resolveEnvironment({
-    environment: stringOption(options, "env"),
+    environment: envOption(options),
     paths: context.paths,
     processEnv
   });
@@ -17119,7 +17339,7 @@ async function resolveStdioTarget(options, context) {
 }
 async function runMcpStdioBridge(argv, context = {}) {
   const parsed = parseCommandArgs(argv, {
-    value: ["profile", "env", "server", "token"]
+    value: ["profile", "env", "environment", "server", "token"]
   });
   if (parsed.positionals.length > 0) {
     throw new Error(`mcp stdio \u4E0D\u63A5\u53D7\u4F4D\u7F6E\u53C2\u6570: ${parsed.positionals[0]}`);
@@ -17196,8 +17416,7 @@ async function runMcpStdioBridge(argv, context = {}) {
         return;
       }
       if (bodyText.trim().length > 0) {
-        const parsedRes = JSON.parse(bodyText);
-        writeLine(parsedRes);
+        writeLine(JSON.parse(bodyText));
       }
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
@@ -17232,104 +17451,520 @@ async function runMcpStdioBridge(argv, context = {}) {
     });
   });
 }
+async function callGatewayTool(client, profile, name, args) {
+  const result = await client.mcp.callRpc(profile, "tools/call", { name, arguments: args });
+  const text = (result.content ?? []).map((c) => c.text).join("\n");
+  return { text, isError: result.isError === true };
+}
+async function runCatalogCommand(argv, context, log) {
+  const parsed = parseCommandArgs(argv, {
+    value: ["profile", "upstream", "offset", "limit", "env", "environment"],
+    boolean: ["json"]
+  });
+  const profile = stringOption(parsed.options, "profile") ?? import_shared11.MCP_DEFAULT_PROFILE_SLUG;
+  const upstream = stringOption(parsed.options, "upstream");
+  const offset = parseIntArg(stringOption(parsed.options, "offset"), "offset");
+  const limit = parseIntArg(stringOption(parsed.options, "limit"), "limit");
+  const client = await getAuthenticatedClient(parsed.options, context);
+  const res = await callGatewayTool(client, profile, "mcp_list_catalog", {
+    ...upstream ? { upstream } : {},
+    ...offset !== void 0 ? { offset } : {},
+    ...limit !== void 0 ? { limit } : {}
+  });
+  if (res.isError)
+    throw new Error(res.text);
+  log(res.text);
+}
+async function runSearchCommand(argv, context, log) {
+  const parsed = parseCommandArgs(argv, {
+    value: ["profile", "upstream", "limit", "env", "environment"],
+    boolean: ["schema", "no-schema", "json"]
+  });
+  const query = parsed.positionals.join(" ").trim();
+  if (!query)
+    throw new Error("\u8BF7\u63D0\u4F9B\u68C0\u7D22\u5173\u952E\u8BCD\uFF0C\u4F8B\u5982: vcpdeck mcp search machines");
+  const profile = stringOption(parsed.options, "profile") ?? import_shared11.MCP_DEFAULT_PROFILE_SLUG;
+  const upstream = stringOption(parsed.options, "upstream");
+  const limit = parseIntArg(stringOption(parsed.options, "limit"), "limit");
+  if (parsed.options.schema === true && parsed.options["no-schema"] === true) {
+    throw new Error("--schema \u4E0E --no-schema \u4E0D\u80FD\u540C\u65F6\u4F7F\u7528");
+  }
+  const includeSchema = parsed.options.schema === true ? true : parsed.options["no-schema"] === true ? false : void 0;
+  const client = await getAuthenticatedClient(parsed.options, context);
+  const res = await callGatewayTool(client, profile, "mcp_search_tools", {
+    query,
+    ...upstream ? { upstream } : {},
+    ...limit !== void 0 ? { limit } : {},
+    ...includeSchema !== void 0 ? { includeSchema } : {}
+  });
+  if (res.isError)
+    throw new Error(res.text);
+  log(res.text);
+}
+async function runDescribeCommand(argv, context, log) {
+  const parsed = parseCommandArgs(argv, {
+    value: ["profile", "env", "environment"],
+    boolean: ["json"]
+  });
+  const names = parsed.positionals.map((s) => s.trim()).filter(Boolean);
+  if (names.length === 0) {
+    throw new Error("\u8BF7\u81F3\u5C11\u6307\u5B9A\u4E00\u4E2A\u5DE5\u5177\u540D\uFF0C\u4F8B\u5982: vcpdeck mcp describe vcpdeck__run_command");
+  }
+  const profile = stringOption(parsed.options, "profile") ?? import_shared11.MCP_DEFAULT_PROFILE_SLUG;
+  const client = await getAuthenticatedClient(parsed.options, context);
+  const res = await callGatewayTool(client, profile, "mcp_describe_tools", {
+    names
+  });
+  if (res.isError)
+    throw new Error(res.text);
+  log(res.text);
+}
+async function runCallCommand(argv, context, log) {
+  const parsed = parseCommandArgs(argv, {
+    value: ["profile", "args-json", "args-file", "env", "environment"],
+    boolean: ["args-stdin", "json"]
+  });
+  const toolName = parsed.positionals[0]?.trim();
+  if (!toolName) {
+    throw new Error("\u8BF7\u6307\u5B9A\u8981\u8C03\u7528\u7684\u66B4\u9732\u5DE5\u5177\u540D\uFF0C\u4F8B\u5982: vcpdeck mcp call vcpdeck__list_machines");
+  }
+  const argsJson = stringOption(parsed.options, "args-json");
+  const argsFile = stringOption(parsed.options, "args-file");
+  const argsStdin = parsed.options["args-stdin"] === true;
+  if ([Boolean(argsJson), Boolean(argsFile), argsStdin].filter(Boolean).length > 1) {
+    throw new Error("--args-json\u3001--args-file \u4E0E --args-stdin \u4E0D\u80FD\u540C\u65F6\u4F7F\u7528");
+  }
+  let rawArgs = "{}";
+  if (argsJson !== void 0) {
+    rawArgs = argsJson;
+  } else if (argsFile !== void 0) {
+    rawArgs = await (0, import_promises7.readFile)(argsFile, "utf8");
+  } else if (argsStdin) {
+    rawArgs = (await readStreamLimited(context.stdin ?? process.stdin)).trim() || "{}";
+  }
+  const parsedArgs = JSON.parse(rawArgs);
+  if (typeof parsedArgs !== "object" || parsedArgs === null || Array.isArray(parsedArgs)) {
+    throw new Error("\u5DE5\u5177\u53C2\u6570\u5FC5\u987B\u662F JSON \u5BF9\u8C61");
+  }
+  const profile = stringOption(parsed.options, "profile") ?? import_shared11.MCP_DEFAULT_PROFILE_SLUG;
+  const client = await getAuthenticatedClient(parsed.options, context);
+  const res = await callGatewayTool(client, profile, "mcp_call_tool", {
+    name: toolName,
+    arguments: parsedArgs
+  });
+  if (res.isError)
+    throw new Error(res.text);
+  if (parsed.options.json === true) {
+    try {
+      log(JSON.stringify(JSON.parse(res.text), null, 2));
+      return;
+    } catch {
+    }
+  }
+  log(res.text);
+}
+async function runUpstreamsCommand(action, rest, context, log) {
+  if (action === "list") {
+    const parsed = parseCommandArgs(rest, {
+      value: ["env", "environment"],
+      boolean: ["json"]
+    });
+    const client = await getAuthenticatedClient(parsed.options, context);
+    const items = await listAllUpstreams(client);
+    if (parsed.options.json === true) {
+      log(JSON.stringify(items, null, 2));
+      return;
+    }
+    log(formatTable3(items.map((u) => ({
+      slug: u.slug,
+      name: u.name,
+      transport: u.transport,
+      status: u.enabled ? u.healthStatus : "disabled",
+      tools: String(u.toolCount),
+      url: u.url ?? "builtin://vcpdeck"
+    })), ["slug", "name", "transport", "status", "tools", "url"]));
+    return;
+  }
+  if (action === "add") {
+    const parsed = parseCommandArgs(rest, {
+      value: [
+        "slug",
+        "name",
+        "description",
+        "transport",
+        "url",
+        "timeout",
+        "secret-headers-file",
+        "env",
+        "environment"
+      ],
+      boolean: ["disabled", "secret-headers-stdin", "sync", "json"],
+      multiValue: ["public-header"]
+    });
+    const secretHeaders = await readSecretHeadersFromOptions(parsed.options, context);
+    const input = (0, import_shared11.parseMcpUpstreamCreateInput)({
+      slug: stringOption(parsed.options, "slug"),
+      name: stringOption(parsed.options, "name"),
+      ...stringOption(parsed.options, "description") !== void 0 ? { description: stringOption(parsed.options, "description") } : {},
+      transport: stringOption(parsed.options, "transport"),
+      url: stringOption(parsed.options, "url"),
+      ...stringOption(parsed.options, "timeout") !== void 0 ? { timeoutMs: parseIntArg(stringOption(parsed.options, "timeout"), "timeout") } : {},
+      enabled: parsed.options.disabled !== true,
+      publicHeaders: parsePublicHeaderFlags(parsed.multi["public-header"]),
+      ...secretHeaders && secretHeaders !== null ? { secretHeaders } : {}
+    });
+    const client = await getAuthenticatedClient(parsed.options, context);
+    const created = await client.mcp.upstreams.create(input);
+    const syncRes = parsed.options.sync === true ? await client.mcp.upstreams.sync(created.id) : void 0;
+    if (parsed.options.json === true) {
+      log(JSON.stringify(syncRes ? { upstream: created, sync: syncRes } : created, null, 2));
+      return;
+    }
+    log(`\u5DF2\u6DFB\u52A0\u4E0A\u6E38 ${created.slug} (${created.id})${syncRes ? `\uFF0C\u5DF2\u540C\u6B65 ${syncRes.toolCount} \u4E2A\u5DE5\u5177` : ""}`);
+    return;
+  }
+  if (action === "update") {
+    const parsed = parseCommandArgs(rest, {
+      value: [
+        "name",
+        "description",
+        "transport",
+        "url",
+        "timeout",
+        "secret-headers-file",
+        "env",
+        "environment"
+      ],
+      boolean: [
+        "enable",
+        "disable",
+        "secret-headers-stdin",
+        "clear-secrets",
+        "json"
+      ],
+      multiValue: ["public-header"]
+    });
+    const targetRef = parsed.positionals[0];
+    if (!targetRef)
+      throw new Error("\u8BF7\u6307\u5B9A\u4E0A\u6E38 id \u6216 slug");
+    if (parsed.options.enable === true && parsed.options.disable === true) {
+      throw new Error("--enable \u4E0E --disable \u4E0D\u80FD\u540C\u65F6\u4F7F\u7528");
+    }
+    const secretHeaders = await readSecretHeadersFromOptions(parsed.options, context);
+    const publicHeaders = parsed.multi["public-header"]?.length ? parsePublicHeaderFlags(parsed.multi["public-header"]) : void 0;
+    const patch = (0, import_shared11.parseMcpUpstreamUpdateInput)({
+      ...stringOption(parsed.options, "name") !== void 0 ? { name: stringOption(parsed.options, "name") } : {},
+      ...stringOption(parsed.options, "description") !== void 0 ? { description: stringOption(parsed.options, "description") } : {},
+      ...stringOption(parsed.options, "transport") !== void 0 ? {
+        transport: stringOption(parsed.options, "transport")
+      } : {},
+      ...stringOption(parsed.options, "url") !== void 0 ? { url: stringOption(parsed.options, "url") } : {},
+      ...stringOption(parsed.options, "timeout") !== void 0 ? { timeoutMs: parseIntArg(stringOption(parsed.options, "timeout"), "timeout") } : {},
+      ...parsed.options.enable === true ? { enabled: true } : parsed.options.disable === true ? { enabled: false } : {},
+      ...publicHeaders ? { publicHeaders } : {},
+      ...secretHeaders !== void 0 ? { secretHeaders } : {}
+    });
+    const client = await getAuthenticatedClient(parsed.options, context);
+    const target = await resolveUpstreamByRef(client, targetRef);
+    const updated = await client.mcp.upstreams.update(target.id, patch);
+    if (parsed.options.json === true) {
+      log(JSON.stringify(updated, null, 2));
+      return;
+    }
+    log(`\u5DF2\u66F4\u65B0\u4E0A\u6E38 ${updated.slug} (${updated.id})`);
+    return;
+  }
+  if (action === "delete") {
+    const parsed = parseCommandArgs(rest, {
+      value: ["env", "environment"],
+      boolean: ["json"]
+    });
+    const targetRef = parsed.positionals[0];
+    if (!targetRef)
+      throw new Error("\u8BF7\u6307\u5B9A\u4E0A\u6E38 id \u6216 slug");
+    const client = await getAuthenticatedClient(parsed.options, context);
+    const target = await resolveUpstreamByRef(client, targetRef);
+    const res = await client.mcp.upstreams.delete(target.id);
+    if (parsed.options.json === true) {
+      log(JSON.stringify(res, null, 2));
+      return;
+    }
+    log(`\u5DF2\u5220\u9664\u4E0A\u6E38 ${target.slug} (${target.id})`);
+    return;
+  }
+  if (action === "sync") {
+    const parsed = parseCommandArgs(rest, {
+      value: ["env", "environment"],
+      boolean: ["json"]
+    });
+    const target = parsed.positionals[0];
+    if (!target)
+      throw new Error("\u8BF7\u6307\u5B9A\u4E0A\u6E38 id \u6216 slug");
+    const client = await getAuthenticatedClient(parsed.options, context);
+    const res = await client.mcp.upstreams.sync(target);
+    if (parsed.options.json === true) {
+      log(JSON.stringify(res, null, 2));
+      return;
+    }
+    log(`\u540C\u6B65\u5B8C\u6210: ${res.upstreamSlug}\uFF08\u603B ${res.toolCount} \u4E2A\u5DE5\u5177\uFF0C\u65B0\u589E ${res.added}\uFF0C\u66F4\u65B0 ${res.updated}\uFF0C\u79FB\u9664 ${res.removed}\uFF09`);
+    return;
+  }
+  if (action === "tools") {
+    const parsed = parseCommandArgs(rest, {
+      value: ["query", "page", "page-size", "env", "environment"],
+      boolean: ["json"]
+    });
+    const targetRef = parsed.positionals[0];
+    if (!targetRef)
+      throw new Error("\u8BF7\u6307\u5B9A\u4E0A\u6E38 id \u6216 slug");
+    const client = await getAuthenticatedClient(parsed.options, context);
+    const target = await resolveUpstreamByRef(client, targetRef);
+    const page = await client.mcp.upstreams.listTools(target.id, {
+      query: stringOption(parsed.options, "query"),
+      page: parseIntArg(stringOption(parsed.options, "page"), "page"),
+      pageSize: parseIntArg(stringOption(parsed.options, "page-size"), "page-size")
+    });
+    if (parsed.options.json === true) {
+      log(JSON.stringify(page, null, 2));
+      return;
+    }
+    log(formatTable3(page.data.map((t) => ({
+      exposed: t.exposedName,
+      risk: t.riskLevel,
+      summary: t.summary
+    })), ["exposed", "risk", "summary"]));
+    return;
+  }
+  throw new Error(mcpUsage());
+}
+async function runProfilesCommand(action, rest, context, log) {
+  if (action === "list") {
+    const parsed = parseCommandArgs(rest, {
+      value: ["env", "environment"],
+      boolean: ["json"]
+    });
+    const client = await getAuthenticatedClient(parsed.options, context);
+    const items = await listAllProfiles(client);
+    if (parsed.options.json === true) {
+      log(JSON.stringify(items, null, 2));
+      return;
+    }
+    log(formatTable3(items.map((p) => ({
+      slug: p.slug,
+      name: p.name,
+      mode: p.exposureMode,
+      tools: String(p.resolvedToolCount),
+      status: p.enabled ? "enabled" : "disabled",
+      endpoint: `/api/mcp/${p.slug}`
+    })), ["slug", "name", "mode", "tools", "status", "endpoint"]));
+    return;
+  }
+  if (action === "create") {
+    const parsed = parseCommandArgs(rest, {
+      value: [
+        "slug",
+        "name",
+        "description",
+        "mode",
+        "pinned",
+        "max-output-bytes",
+        "bindings-file",
+        "env",
+        "environment"
+      ],
+      boolean: ["disabled", "json"],
+      multiValue: ["bind"]
+    });
+    const client = await getAuthenticatedClient(parsed.options, context);
+    const bindings = await resolveBindings(client, parsed.multi.bind, stringOption(parsed.options, "bindings-file"));
+    const pinnedRaw = stringOption(parsed.options, "pinned");
+    const input = (0, import_shared11.parseMcpProfileCreateInput)({
+      slug: stringOption(parsed.options, "slug"),
+      name: stringOption(parsed.options, "name"),
+      ...stringOption(parsed.options, "description") !== void 0 ? { description: stringOption(parsed.options, "description") } : {},
+      ...stringOption(parsed.options, "mode") !== void 0 ? { exposureMode: stringOption(parsed.options, "mode") } : {},
+      ...pinnedRaw !== void 0 ? { pinnedTools: splitCommaList(pinnedRaw) } : {},
+      ...stringOption(parsed.options, "max-output-bytes") !== void 0 ? {
+        maxOutputBytes: parseIntArg(stringOption(parsed.options, "max-output-bytes"), "max-output-bytes")
+      } : {},
+      enabled: parsed.options.disabled !== true,
+      ...bindings ? { bindings } : {}
+    });
+    const created = await client.mcp.profiles.create(input);
+    if (parsed.options.json === true) {
+      log(JSON.stringify(created, null, 2));
+      return;
+    }
+    log(`\u5DF2\u521B\u5EFA\u7F51\u5173\u5305 ${created.slug} (${created.id})\uFF0C\u7AEF\u70B9 /api/mcp/${created.slug}\uFF0C\u5DF2\u805A\u5408 ${created.resolvedToolCount} \u4E2A\u5DE5\u5177`);
+    return;
+  }
+  if (action === "update") {
+    const parsed = parseCommandArgs(rest, {
+      value: [
+        "name",
+        "description",
+        "mode",
+        "pinned",
+        "max-output-bytes",
+        "bindings-file",
+        "env",
+        "environment"
+      ],
+      boolean: ["enable", "disable", "json"],
+      multiValue: ["bind"]
+    });
+    const targetRef = parsed.positionals[0];
+    if (!targetRef)
+      throw new Error("\u8BF7\u6307\u5B9A Profile id \u6216 slug");
+    if (parsed.options.enable === true && parsed.options.disable === true) {
+      throw new Error("--enable \u4E0E --disable \u4E0D\u80FD\u540C\u65F6\u4F7F\u7528");
+    }
+    const client = await getAuthenticatedClient(parsed.options, context);
+    const target = await resolveProfileByRef(client, targetRef);
+    const bindings = await resolveBindings(client, parsed.multi.bind, stringOption(parsed.options, "bindings-file"));
+    const pinnedRaw = stringOption(parsed.options, "pinned");
+    const patch = (0, import_shared11.parseMcpProfileUpdateInput)({
+      ...stringOption(parsed.options, "name") !== void 0 ? { name: stringOption(parsed.options, "name") } : {},
+      ...stringOption(parsed.options, "description") !== void 0 ? { description: stringOption(parsed.options, "description") } : {},
+      ...stringOption(parsed.options, "mode") !== void 0 ? { exposureMode: stringOption(parsed.options, "mode") } : {},
+      ...pinnedRaw !== void 0 ? { pinnedTools: splitCommaList(pinnedRaw) } : {},
+      ...stringOption(parsed.options, "max-output-bytes") !== void 0 ? {
+        maxOutputBytes: parseIntArg(stringOption(parsed.options, "max-output-bytes"), "max-output-bytes")
+      } : {},
+      ...parsed.options.enable === true ? { enabled: true } : parsed.options.disable === true ? { enabled: false } : {},
+      ...bindings ? { bindings } : {}
+    });
+    const updated = await client.mcp.profiles.update(target.id, patch);
+    if (parsed.options.json === true) {
+      log(JSON.stringify(updated, null, 2));
+      return;
+    }
+    log(`\u5DF2\u66F4\u65B0\u7F51\u5173\u5305 ${updated.slug} (${updated.id})\uFF0C\u5DF2\u805A\u5408 ${updated.resolvedToolCount} \u4E2A\u5DE5\u5177`);
+    return;
+  }
+  if (action === "delete") {
+    const parsed = parseCommandArgs(rest, {
+      value: ["env", "environment"],
+      boolean: ["json"]
+    });
+    const targetRef = parsed.positionals[0];
+    if (!targetRef)
+      throw new Error("\u8BF7\u6307\u5B9A Profile id \u6216 slug");
+    const client = await getAuthenticatedClient(parsed.options, context);
+    const target = await resolveProfileByRef(client, targetRef);
+    const res = await client.mcp.profiles.delete(target.id);
+    if (parsed.options.json === true) {
+      log(JSON.stringify(res, null, 2));
+      return;
+    }
+    log(`\u5DF2\u5220\u9664\u7F51\u5173\u5305 ${target.slug} (${target.id})`);
+    return;
+  }
+  if (action === "preview") {
+    const parsed = parseCommandArgs(rest, {
+      value: ["env", "environment"],
+      boolean: ["json"]
+    });
+    const targetRef = parsed.positionals[0];
+    if (!targetRef)
+      throw new Error("\u8BF7\u6307\u5B9A Profile id \u6216 slug");
+    const client = await getAuthenticatedClient(parsed.options, context);
+    const target = await resolveProfileByRef(client, targetRef);
+    const preview = await client.mcp.profiles.resolvedTools(target.id);
+    if (parsed.options.json === true) {
+      log(JSON.stringify(preview, null, 2));
+      return;
+    }
+    log(`\u7F51\u5173\u5305 ${preview.profileSlug} (${preview.exposureMode})\uFF1A\u603B\u805A\u5408 ${preview.totalTools} \u4E2A\u5DE5\u5177\uFF0C\u5217\u8868\u66B4\u9732 ${preview.exposedOnListCount} \u4E2A\uFF0C\u4F30\u7B97 ${preview.estimatedCurrentTokens} Token\uFF08\u5168\u91CF\u7EA6 ${preview.estimatedEagerTokens} Token\uFF09`);
+    if (preview.tools.length > 0) {
+      log(formatTable3(preview.tools.map((t) => ({
+        exposed: t.exposedName,
+        risk: t.riskLevel,
+        summary: t.summary
+      })), ["exposed", "risk", "summary"]));
+    }
+    return;
+  }
+  throw new Error(mcpUsage());
+}
+async function runAuditCommand(argv, context, log) {
+  const parsed = parseCommandArgs(argv, {
+    value: [
+      "profile",
+      "upstream",
+      "status",
+      "page",
+      "page-size",
+      "env",
+      "environment"
+    ],
+    boolean: ["json"]
+  });
+  const statusRaw = stringOption(parsed.options, "status");
+  if (statusRaw && !import_shared11.MCP_AUDIT_STATUSES.includes(statusRaw)) {
+    throw new Error(`--status \u5FC5\u987B\u662F ${import_shared11.MCP_AUDIT_STATUSES.join(" / ")}`);
+  }
+  const client = await getAuthenticatedClient(parsed.options, context);
+  const page = await client.mcp.auditLogs.list({
+    profileSlug: stringOption(parsed.options, "profile"),
+    upstreamSlug: stringOption(parsed.options, "upstream"),
+    status: statusRaw,
+    page: parseIntArg(stringOption(parsed.options, "page"), "page"),
+    pageSize: parseIntArg(stringOption(parsed.options, "page-size"), "page-size")
+  });
+  if (parsed.options.json === true) {
+    log(JSON.stringify(page, null, 2));
+    return;
+  }
+  log(formatTable3(page.data.map((row) => ({
+    at: row.createdAt,
+    profile: row.profileSlug,
+    tool: row.toolName,
+    status: row.status,
+    duration: `${row.durationMs}ms`,
+    bytes: `${row.outputBytes}${row.truncated ? "+" : ""}`
+  })), ["at", "profile", "tool", "status", "duration", "bytes"]));
+}
 async function runMcpCommand(subcommand, argv, context = {}) {
   const log = context.log ?? console.log;
   if (!subcommand || subcommand === "--help" || subcommand === "-h" || hasHelp7(argv)) {
     log(mcpUsage());
     return;
   }
-  if (subcommand === "stdio") {
-    await runMcpStdioBridge(argv, context);
-    return;
-  }
-  if (subcommand === "upstreams") {
-    const [action, ...rest] = argv;
-    if (action === "list") {
-      const parsed = parseCommandArgs(rest, {
-        value: ["env"],
-        boolean: ["json"]
-      });
-      const env = await resolveEnvironment({
-        environment: stringOption(parsed.options, "env"),
-        paths: context.paths,
-        processEnv: context.processEnv
-      });
-      const client = await createAuthenticatedClient(env);
-      const page = await client.mcp.upstreams.list({ page: 1, pageSize: 100 });
-      if (parsed.options.json === true) {
-        log(JSON.stringify(page.data, null, 2));
-        return;
-      }
-      log(formatTable3(page.data.map((u) => ({
-        slug: u.slug,
-        name: u.name,
-        transport: u.transport,
-        status: u.enabled ? u.healthStatus : "disabled",
-        tools: String(u.toolCount),
-        url: u.url ?? "builtin://vcpdeck"
-      })), ["slug", "name", "transport", "status", "tools", "url"]));
+  switch (subcommand) {
+    case "stdio":
+      await runMcpStdioBridge(argv, context);
       return;
-    }
-    if (action === "sync") {
-      const parsed = parseCommandArgs(rest, {
-        value: ["env"],
-        boolean: ["json"]
-      });
-      const target = parsed.positionals[0];
-      if (!target)
-        throw new Error("\u8BF7\u6307\u5B9A\u4E0A\u6E38 id \u6216 slug");
-      const env = await resolveEnvironment({
-        environment: stringOption(parsed.options, "env"),
-        paths: context.paths,
-        processEnv: context.processEnv
-      });
-      const client = await createAuthenticatedClient(env);
-      const res = await client.mcp.upstreams.sync(target);
-      if (parsed.options.json === true) {
-        log(JSON.stringify(res, null, 2));
-        return;
-      }
-      log(`\u540C\u6B65\u5B8C\u6210: ${res.upstreamSlug}\uFF08\u603B ${res.toolCount} \u4E2A\u5DE5\u5177\uFF0C\u65B0\u589E ${res.added}\uFF0C\u66F4\u65B0 ${res.updated}\uFF0C\u79FB\u9664 ${res.removed}\uFF09`);
+    case "catalog":
+      await runCatalogCommand(argv, context, log);
       return;
-    }
-    throw new Error(mcpUsage());
-  }
-  if (subcommand === "profiles") {
-    const [action, ...rest] = argv;
-    if (action === "list") {
-      const parsed = parseCommandArgs(rest, {
-        value: ["env"],
-        boolean: ["json"]
-      });
-      const env = await resolveEnvironment({
-        environment: stringOption(parsed.options, "env"),
-        paths: context.paths,
-        processEnv: context.processEnv
-      });
-      const client = await createAuthenticatedClient(env);
-      const page = await client.mcp.profiles.list({ page: 1, pageSize: 100 });
-      if (parsed.options.json === true) {
-        log(JSON.stringify(page.data, null, 2));
-        return;
-      }
-      log(formatTable3(page.data.map((p) => ({
-        slug: p.slug,
-        name: p.name,
-        mode: p.exposureMode,
-        tools: String(p.resolvedToolCount),
-        status: p.enabled ? "enabled" : "disabled",
-        endpoint: `/api/mcp/${p.slug}`
-      })), ["slug", "name", "mode", "tools", "status", "endpoint"]));
+    case "search":
+      await runSearchCommand(argv, context, log);
       return;
-    }
-    throw new Error(mcpUsage());
+    case "describe":
+      await runDescribeCommand(argv, context, log);
+      return;
+    case "call":
+      await runCallCommand(argv, context, log);
+      return;
+    case "upstreams":
+      await runUpstreamsCommand(argv[0], argv.slice(1), context, log);
+      return;
+    case "profiles":
+      await runProfilesCommand(argv[0], argv.slice(1), context, log);
+      return;
+    case "audit":
+      await runAuditCommand(argv, context, log);
+      return;
+    default:
+      throw new Error(mcpUsage());
   }
-  throw new Error(mcpUsage());
 }
-var import_node_readline, import_shared11;
+var import_promises7, import_node_readline, import_shared11, MAX_INPUT_BYTES;
 var init_mcp_command = __esm({
   "dist/mcp-command.js"() {
     "use strict";
+    import_promises7 = require("node:fs/promises");
     import_node_readline = require("node:readline");
     init_dist();
     import_shared11 = __toESM(require_dist(), 1);
@@ -17337,6 +17972,7 @@ var init_mcp_command = __esm({
     init_authenticated_client();
     init_environment();
     init_table();
+    MAX_INPUT_BYTES = 128 * 1024;
   }
 });
 
@@ -19756,9 +20392,10 @@ function helpText() {
     "",
     "MCP \u7F51\u5173\uFF08ADR-0068\uFF09:",
     "  vcpdeck mcp stdio [--profile=<slug>] [--env=<name>] [--server=<url> --token=<token>]",
-    "  vcpdeck mcp upstreams list [--env=<name>] [--json]",
-    "  vcpdeck mcp upstreams sync <idOrSlug> [--env=<name>] [--json]",
-    "  vcpdeck mcp profiles list [--env=<name>] [--json]",
+    "  vcpdeck mcp catalog|search|describe|call [--profile=<slug>] [--env=<name>] [--json]",
+    "  vcpdeck mcp upstreams list|add|update|delete|sync|tools [--env=<name>] [--json]",
+    "  vcpdeck mcp profiles list|create|update|delete|preview [--env=<name>] [--json]",
+    "  vcpdeck mcp audit [--profile=<slug>] [--upstream=<slug>] [--status=ok|error|denied] [--env=<name>] [--json]",
     "",
     "Terminal:",
     "  vcpdeck terminal new <client> [--shell=<id>] [--cols=<n>] [--rows=<n>] [--env=<name>] [--json]",

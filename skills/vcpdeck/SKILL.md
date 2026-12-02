@@ -33,7 +33,7 @@ node "<vcpdeck-cli>" <domain>        # 查看该命令域的完整子命令与�
 | `tailnet` | `keys import\|list\|delete`、`status` / `inspect` / `ensure` | `keys list`/`status`/`inspect` 只读；其余写操作 | 受管 Tailscale 密钥登记与节点入网状态检查/装配 |
 | `features` | `list` / `get` / `add` / `verify` / `update` | `list`/`get` 只读；`add`/`verify`/`update` 写操作或远程验证 | 可复用机器设施目录、调用契约与可用性验证 |
 | `tasks` & `agents` | `tasks send\|get\|list\|cancel\|answer\|events`、`agents list\|create` | 查询只读；`create`/`send`/`cancel`/`answer` 写操作 | A2A v1.0 Agent 登记、任务派发、交互答复与事件流查询 |
-| `mcp` | `stdio` / `upstreams list\|sync` / `profiles list` | `list` 只读；`sync` 写缓存；`stdio` 协议桥接 | 桥接仅支持 stdio 的 MCP 客户端至网关，查询/刷新上游工具快照 |
+| `mcp` | `stdio` / `catalog\|search\|describe\|call` / `upstreams list\|add\|update\|delete\|sync\|tools` / `profiles list\|create\|update\|delete\|preview` / `audit` | `list`/`tools`/`preview`/`catalog`/`search`/`describe`/`audit` 只读；`add`/`update`/`delete`/`sync`/`create`/`call` 写操作 | stdio MCP 协议桥接、CLI 直调网关工具、上游接入同步与网关包裁剪管理 |
 | `release` | `status` / `wait` / `retry` / `upload` | `status`/`wait` 只读；`upload`/`retry` 写操作 | `universal` / 双平台发布包上传、灰度编排与单机补更重试 |
 | `completions` | `bash` / `powershell` | 本地输出 | 生成 Shell 补全脚本 |
 
@@ -78,7 +78,11 @@ node "<vcpdeck-cli>" <domain>        # 查看该命令域的完整子命令与�
 
 ### MCP 网关（ADR-0068）
 - `mcp stdio [--profile=<slug>] [--env=<name> | --server=<url> --token=<token>]`：把标准输入/输出的 NDJSON MCP 消息桥接到 Server `/api/mcp/<profile>`；仅限配置为第三方 MCP 客户端入口，**不要由 Agent 在普通问答中直接当作命令行工具调用**（否则会阻塞等待 stdin）。
-- `mcp upstreams list` / `mcp profiles list`：只读查看网关上游与打包 Profile 状态；`mcp upstreams sync <idOrSlug>` 触发一次上游工具目录同步（改变远端状态缓存，需经用户确认）。
+- **直调网关能力**：支持通过 `mcp catalog [--profile=<slug>]` → `mcp search <query>` → `mcp describe <tool...>` → `mcp call <tool> [--args-json=<json> | --args-file=<path> | --args-stdin]` 直接检索并调用已挂在网关内的工具（默认 `--profile=default`）；调用写操作工具仍须先取得用户确认。
+- **管理上游与网关包**：
+  - `mcp upstreams list|tools|add|update|delete|sync`：支持按 `id` 或 `slug` 寻址；传入敏感认证 Header 时**必须**用 `--secret-headers-file=<path>` 或 `--secret-headers-stdin`（从受限本地文件重定向，拒绝 TTY），禁止写入命令行参数；
+  - `mcp profiles list|preview|create|update|delete`：支持 `--bind=<upstream[:allow1,allow2][:deny1,deny2]>` 或 `--bindings-file=<path>` 组合与裁剪工具，写操作前需确认；
+  - `mcp audit`：只读查询调用元数据审计。
 
 ### Release 与自更新（ADR-0067 `universal` 默认布局）
 1. **打包**（在 VCPDeck 仓库根目录）：`pnpm release --version=x.y.z`（需预先设置 `VCPDECK_RELEASE_PRIVATE_KEY_PATH` 或 `PEM`）。默认产出单一通用包 `dist-release/vcpdeck-x.y.z-universal.zip`（约 19 MB）与同基线增量包 `vcpdeck-x.y.z-universal-delta-<from>.zip`（约 3 MB；`--layout=platform` 仅作应急回退）。

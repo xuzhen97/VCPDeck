@@ -1,6 +1,155 @@
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
-import { runMcpStdioBridge } from "./mcp-command.js";
+import type { VcpDeckClient } from "@vcpdeck/sdk";
+import { runMcpCommand, runMcpStdioBridge } from "./mcp-command.js";
+
+function makeMockClient() {
+	const upstreamItem = {
+		id: "up-1",
+		slug: "siyuan",
+		name: "思源笔记",
+		description: "",
+		transport: "streamable-http",
+		enabled: true,
+		url: "https://siyuan.example.com/mcp",
+		timeoutMs: 30000,
+		publicHeaders: {},
+		hasSecrets: true,
+		secretHeaderNames: ["Authorization"],
+		healthStatus: "healthy",
+		lastSyncedAt: null,
+		lastErrorCode: null,
+		lastErrorMessage: null,
+		toolCount: 2,
+		createdAt: "2026-12-01T00:00:00.000Z",
+		updatedAt: "2026-12-01T00:00:00.000Z",
+	};
+
+	const profileItem = {
+		id: "prof-1",
+		slug: "notes",
+		name: "笔记包",
+		description: "",
+		exposureMode: "lazy-meta",
+		pinnedTools: [],
+		maxOutputBytes: 16384,
+		enabled: true,
+		bindings: [],
+		resolvedToolCount: 2,
+		createdAt: "2026-12-01T00:00:00.000Z",
+		updatedAt: "2026-12-01T00:00:00.000Z",
+	};
+
+	return {
+		mcp: {
+			callRpc: vi.fn(async (_profile: string, _method: string, params: any) => ({
+				content: [{ type: "text", text: JSON.stringify({ called: params.name, args: params.arguments }) }],
+			})),
+			upstreams: {
+				list: vi.fn(async () => ({
+					data: [upstreamItem],
+					total: 1,
+					page: 1,
+					pageSize: 100,
+					totalPages: 1,
+				})),
+				create: vi.fn(async (input: any) => ({ ...upstreamItem, ...input, id: "up-new" })),
+				update: vi.fn(async (_id: string, input: any) => ({ ...upstreamItem, ...input })),
+				delete: vi.fn(async (id: string) => ({ id, deleted: true })),
+				sync: vi.fn(async () => ({
+					upstreamId: "up-new",
+					upstreamSlug: "siyuan",
+					toolCount: 3,
+					added: 3,
+					updated: 0,
+					removed: 0,
+					syncedAt: "2026-12-01T00:00:00.000Z",
+				})),
+				listTools: vi.fn(async () => ({
+					data: [
+						{
+							id: "t1",
+							upstreamId: "up-1",
+							upstreamSlug: "siyuan",
+							rawName: "search",
+							exposedName: "siyuan__search",
+							summary: "检索笔记",
+							description: "检索笔记",
+							compactedSchema: { type: "object" },
+							riskLevel: "read",
+							schemaHash: "h1",
+							updatedAt: "2026-12-01T00:00:00.000Z",
+						},
+					],
+					total: 1,
+					page: 1,
+					pageSize: 50,
+					totalPages: 1,
+				})),
+			},
+			profiles: {
+				list: vi.fn(async () => ({
+					data: [profileItem],
+					total: 1,
+					page: 1,
+					pageSize: 100,
+					totalPages: 1,
+				})),
+				create: vi.fn(async (input: any) => ({ ...profileItem, ...input, id: "prof-new" })),
+				update: vi.fn(async (_id: string, input: any) => ({ ...profileItem, ...input })),
+				delete: vi.fn(async (id: string) => ({ id, deleted: true })),
+				resolvedTools: vi.fn(async () => ({
+					profileId: "prof-1",
+					profileSlug: "notes",
+					exposureMode: "lazy-meta",
+					totalTools: 1,
+					exposedOnListCount: 4,
+					estimatedEagerTokens: 200,
+					estimatedCurrentTokens: 900,
+					tools: [
+						{
+							id: "t1",
+							upstreamId: "up-1",
+							upstreamSlug: "siyuan",
+							rawName: "search",
+							exposedName: "siyuan__search",
+							summary: "检索笔记",
+							description: "检索笔记",
+							compactedSchema: { type: "object" },
+							riskLevel: "read",
+							schemaHash: "h1",
+							updatedAt: "2026-12-01T00:00:00.000Z",
+						},
+					],
+				})),
+			},
+			auditLogs: {
+				list: vi.fn(async () => ({
+					data: [
+						{
+							id: 1,
+							profileSlug: "default",
+							upstreamSlug: "vcpdeck",
+							toolName: "vcpdeck__list_machines",
+							identityId: "id-1",
+							actorName: "admin",
+							status: "ok",
+							errorCode: null,
+							durationMs: 12,
+							outputBytes: 512,
+							truncated: false,
+							createdAt: "2026-12-01T00:00:00.000Z",
+						},
+					],
+					total: 1,
+					page: 1,
+					pageSize: 20,
+					totalPages: 1,
+				})),
+			},
+		},
+	} as unknown as VcpDeckClient;
+}
 
 describe("vcpdeck mcp stdio bridge", () => {
 	it("forwards NDJSON lines to Streamable HTTP, preserves session headers, and deletes session on EOF", async () => {
@@ -48,7 +197,7 @@ describe("vcpdeck mcp stdio bridge", () => {
 
 		const runPromise = runMcpStdioBridge(
 			["--server=http://127.0.0.1:3001", "--token=tok-123", "--profile=default"],
-			{ stdin, stdout, error: stderr, fetch: fetchMock as any },
+			{ stdin, stdout, error: stderr, fetch: fetchMock as unknown as typeof globalThis.fetch },
 		);
 
 		stdin.write('{"jsonrpc":"2.0","id":1,"method":"initialize"}\n');
@@ -71,5 +220,153 @@ describe("vcpdeck mcp stdio bridge", () => {
 		expect(calls[3]?.method).toBe("DELETE");
 		expect(calls[3]?.headers["Mcp-Session-Id"]).toBe("sess-cli-1");
 		expect(stderr).not.toHaveBeenCalled();
+	});
+});
+
+describe("vcpdeck mcp management and consumption commands", () => {
+	it("supports catalog, search, describe, and call against gateway profile", async () => {
+		const client = makeMockClient();
+		const logs: string[] = [];
+		const log = (m: string) => logs.push(m);
+
+		await runMcpCommand("catalog", ["--upstream=vcpdeck"], { client, log });
+		await runMcpCommand("search", ["machines", "--schema"], { client, log });
+		await runMcpCommand("describe", ["vcpdeck__list_machines"], { client, log });
+		await runMcpCommand(
+			"call",
+			["vcpdeck__list_machines", '--args-json={"onlineOnly":true}', "--json"],
+			{ client, log },
+		);
+
+		const callRpc = (client as any).mcp.callRpc as ReturnType<typeof vi.fn>;
+		expect(callRpc).toHaveBeenNthCalledWith(1, "default", "tools/call", {
+			name: "mcp_list_catalog",
+			arguments: { upstream: "vcpdeck" },
+		});
+		expect(callRpc).toHaveBeenNthCalledWith(2, "default", "tools/call", {
+			name: "mcp_search_tools",
+			arguments: { query: "machines", includeSchema: true },
+		});
+		expect(callRpc).toHaveBeenNthCalledWith(3, "default", "tools/call", {
+			name: "mcp_describe_tools",
+			arguments: { names: ["vcpdeck__list_machines"] },
+		});
+		expect(callRpc).toHaveBeenNthCalledWith(4, "default", "tools/call", {
+			name: "mcp_call_tool",
+			arguments: { name: "vcpdeck__list_machines", arguments: { onlineOnly: true } },
+		});
+	});
+
+	it("manages upstreams via slug/id, reads secret headers from stdin safely, and rejects TTY", async () => {
+		const client = makeMockClient();
+		const logs: string[] = [];
+		const log = (m: string) => logs.push(m);
+
+		await expect(
+			runMcpCommand(
+				"upstreams",
+				[
+					"add",
+					"--slug=notes",
+					"--name=Notes",
+					"--transport=streamable-http",
+					"--url=https://notes.example.com/mcp",
+					"--secret-headers-stdin",
+				],
+				{ client, log, stdinIsTTY: true },
+			),
+		).rejects.toThrow(/拒绝终端交互输入/);
+
+		const stdin = new PassThrough();
+		stdin.end("Authorization: Bearer top-secret\n");
+		await runMcpCommand(
+			"upstreams",
+			[
+				"add",
+				"--slug=notes",
+				"--name=Notes",
+				"--transport=streamable-http",
+				"--url=https://notes.example.com/mcp",
+				"--secret-headers-stdin",
+				"--sync",
+			],
+			{ client, log, stdin, stdinIsTTY: false },
+		);
+
+		expect((client as any).mcp.upstreams.create).toHaveBeenCalledWith(
+			expect.objectContaining({
+				slug: "notes",
+				secretHeaders: { Authorization: "Bearer top-secret" },
+			}),
+		);
+		expect((client as any).mcp.upstreams.sync).toHaveBeenCalledWith("up-new");
+
+		await runMcpCommand("upstreams", ["update", "siyuan", "--disable", "--clear-secrets"], {
+			client,
+			log,
+		});
+		expect((client as any).mcp.upstreams.update).toHaveBeenCalledWith("up-1", {
+			enabled: false,
+			secretHeaders: null,
+		});
+
+		await runMcpCommand("upstreams", ["tools", "siyuan"], { client, log });
+		expect(logs.at(-1)).toContain("siyuan__search");
+
+		await runMcpCommand("upstreams", ["delete", "siyuan"], { client, log });
+		expect((client as any).mcp.upstreams.delete).toHaveBeenCalledWith("up-1");
+	});
+
+	it("creates/updates/previews/deletes profiles with --bind glob rules and lists audit logs", async () => {
+		const client = makeMockClient();
+		const logs: string[] = [];
+		const log = (m: string) => logs.push(m);
+
+		await runMcpCommand(
+			"profiles",
+			[
+				"create",
+				"--slug=readonly",
+				"--name=只读包",
+				"--mode=lazy-meta",
+				"--bind=siyuan:search*,list_*:*delete*",
+			],
+			{ client, log },
+		);
+		expect((client as any).mcp.profiles.create).toHaveBeenCalledWith(
+			expect.objectContaining({
+				slug: "readonly",
+				bindings: [
+					{
+						upstreamId: "up-1",
+						allowTools: ["search*", "list_*"],
+						denyTools: ["*delete*"],
+					},
+				],
+			}),
+		);
+
+		await runMcpCommand("profiles", ["preview", "notes"], { client, log });
+		expect(logs.join("\n")).toContain("siyuan__search");
+
+		await runMcpCommand("profiles", ["update", "notes", "--mode=eager"], {
+			client,
+			log,
+		});
+		expect((client as any).mcp.profiles.update).toHaveBeenCalledWith("prof-1", {
+			exposureMode: "eager",
+		});
+
+		await runMcpCommand("profiles", ["delete", "notes"], { client, log });
+		expect((client as any).mcp.profiles.delete).toHaveBeenCalledWith("prof-1");
+
+		await runMcpCommand("audit", ["--profile=default", "--status=ok"], {
+			client,
+			log,
+		});
+		expect((client as any).mcp.auditLogs.list).toHaveBeenCalledWith(
+			expect.objectContaining({ profileSlug: "default", status: "ok" }),
+		);
+		expect(logs.at(-1)).toContain("vcpdeck__list_machines");
 	});
 });

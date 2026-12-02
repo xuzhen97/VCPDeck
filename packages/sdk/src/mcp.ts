@@ -1,6 +1,8 @@
 import type {
 	McpAuditLogInfo,
 	McpAuditStatus,
+	McpJsonRpcRequest,
+	McpJsonRpcResponse,
 	McpProfileCreateInput,
 	McpProfileInfo,
 	McpProfileUpdateInput,
@@ -14,9 +16,47 @@ import type {
 } from "@vcpdeck/shared";
 import type { VcpDeckClient } from "./client.js";
 
-/** 创建 MCP 网关管理 REST API。 */
+/** 创建 MCP 网关管理及协议调用 REST API。 */
 export function createMcpApi(client: Pick<VcpDeckClient, "request">) {
 	return {
+		/** 向指定 Profile 发起单次 MCP JSON-RPC 2.0 POST 调用。 */
+		rpc: (
+			profileSlug: string,
+			body: McpJsonRpcRequest,
+			signal?: AbortSignal,
+		) =>
+			client.request<McpJsonRpcResponse>(
+				"POST",
+				`/api/mcp/${encodeURIComponent(profileSlug)}`,
+				body,
+				signal,
+			),
+		/** 发起 MCP JSON-RPC 请求并解包 result，遇到 JSON-RPC error 时抛出错误。 */
+		async callRpc<T = unknown>(
+			profileSlug: string,
+			method: string,
+			params?: Record<string, unknown>,
+			id: string | number = 1,
+			signal?: AbortSignal,
+		): Promise<T> {
+			const res = await client.request<McpJsonRpcResponse>(
+				"POST",
+				`/api/mcp/${encodeURIComponent(profileSlug)}`,
+				{
+					jsonrpc: "2.0",
+					id,
+					method,
+					...(params !== undefined ? { params } : {}),
+				} satisfies McpJsonRpcRequest,
+				signal,
+			);
+			if (res.error) {
+				throw new Error(
+					`MCP RPC error (${res.error.code}): ${res.error.message}`,
+				);
+			}
+			return res.result as T;
+		},
 		upstreams: {
 			list: (
 				options?: { page?: number; pageSize?: number },

@@ -2,6 +2,14 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
+## [Unreleased]
+
+### Added
+
+- **补齐 `vcpdeck mcp` CLI 全套管理与调用命令（SDK/CLI/Skill）**：
+  - `@vcpdeck/sdk` 新增 `client.mcp.rpc` / `client.mcp.callRpc`，直接对接 `/api/mcp/:profile`。
+  - `@vcpdeck/cli` 新增网关消费命令 `mcp catalog | search | describe | call`、上游管理命令 `mcp upstreams add | update | delete | tools`（敏感 Headers 仅经 `--secret-headers-file` 或非 TTY `--secret-headers-stdin` 传入）、网关包管理命令 `mcp profiles create | update | delete | preview`（支持 `--bind=upstream[:allow][:deny]` 与 `--bindings-file`）及审计查询 `mcp audit`；同步更新 `helpText`、Shell 补全、`skills/vcpdeck/SKILL.md` 与单文件 `skills/vcpdeck/vcpdeck.cjs`。
+
 ## [0.27.0] - 2026-12-01
 
 ### Added
