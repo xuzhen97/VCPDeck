@@ -122,7 +122,11 @@ function formatSize(bytes: number): string {
 	return `${(bytes / 1024).toFixed(1)} KB`;
 }
 
-function summarizeClients(states: Record<string, ReleaseClientEntry>): string {
+function summarizeClients(
+	states: Record<string, ReleaseClientEntry>,
+	scope?: ReleaseInfo["scope"],
+): string {
+	if (scope === "server-only") return "仅 Server（跳过）";
 	const entries = Object.entries(states);
 	if (entries.length === 0) return "尚未开始";
 	const counts = { done: 0, failed: 0, updating: 0, pending: 0 };
@@ -216,6 +220,11 @@ export function ReleasesPage() {
 						<p className="font-mono text-xl font-semibold">
 							{statusResource.data?.serverVersion ?? "—"}
 						</p>
+						{installerResource.data?.serverLauncherVersion && (
+							<p className="mt-1 font-mono text-xs text-muted-foreground">
+								Launcher {installerResource.data.serverLauncherVersion}
+							</p>
+						)}
 					</CardContent>
 				</Card>
 				<Card>
@@ -266,6 +275,7 @@ export function ReleasesPage() {
 				windowsUninstallCommand={windowsUninstallCommand}
 				onToggle={setInstallerEnabled}
 			/>
+			<LauncherInventoryCard config={installerResource.data} />
 			<ReleaseCleanupCard api={sdk.releases} />
 			<Card>
 				<CardHeader>
@@ -303,7 +313,12 @@ export function ReleasesPage() {
 											}}
 										>
 											<td className="whitespace-nowrap px-4 py-3 font-mono font-medium">
-												{release.version}
+												<div className="flex items-center gap-2">
+													<span>{release.version}</span>
+													{release.scope === "server-only" && (
+														<StatusChip label="仅 Server" tone="neutral" />
+													)}
+												</div>
 											</td>
 											<td className="whitespace-nowrap px-4 py-3">
 												<StatusChip
@@ -330,7 +345,7 @@ export function ReleasesPage() {
 												{release.createdByName ?? "—"}
 											</td>
 											<td className="px-4 py-3 text-muted-foreground">
-												{summarizeClients(release.clientStates)}
+												{summarizeClients(release.clientStates, release.scope)}
 											</td>
 											<td className="whitespace-nowrap px-4 py-3 text-muted-foreground">
 												{formatTime(release.createdAt)}
@@ -380,6 +395,142 @@ export function ReleasesPage() {
 				{selected && <ReleaseDetails release={selected} />}
 			</Drawer>
 		</div>
+	);
+}
+
+/**
+ * 节点 Launcher 版本盘点卡（含离线机器最后一次在线上报的持久化版本号）。
+ */
+function LauncherInventoryCard({
+	config,
+}: {
+	config: ClientInstallerConfigInfo | undefined;
+}) {
+	const [filter, setFilter] = useState<"all" | "offline" | "needs_attention">(
+		"all",
+	);
+	const launchers = config?.launchers;
+	if (!launchers || launchers.length === 0) return null;
+
+	const targetLauncher = config?.serverLauncherVersion ?? config?.serverVersion;
+	const offlineCount = launchers.filter((item) => !item.online).length;
+	const reportedCount = launchers.filter(
+		(item) => item.launcherVersion !== null,
+	).length;
+	const needsAttention = (item: (typeof launchers)[number]) =>
+		item.launcherVersion === null ||
+		(Boolean(targetLauncher) && item.launcherVersion !== targetLauncher);
+	const attentionCount = launchers.filter(needsAttention).length;
+
+	const visible = launchers.filter((item) => {
+		if (filter === "offline") return !item.online;
+		if (filter === "needs_attention") return needsAttention(item);
+		return true;
+	});
+
+	return (
+		<Card>
+			<CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+				<div>
+					<CardTitle>节点 Launcher 版本（含离线）</CardTitle>
+					<p className="mt-1 text-sm text-muted-foreground">
+						共 {launchers.length} 台 · 离线 {offlineCount} 台 · 已上报版本{" "}
+						{reportedCount} 台 · 未上报或非最新 {attentionCount} 台
+					</p>
+				</div>
+				<div className="flex flex-wrap gap-2">
+					<Button
+						size="sm"
+						variant={filter === "all" ? "secondary" : "outline"}
+						onClick={() => setFilter("all")}
+					>
+						全部（{launchers.length}）
+					</Button>
+					<Button
+						size="sm"
+						variant={filter === "offline" ? "secondary" : "outline"}
+						onClick={() => setFilter("offline")}
+					>
+						仅离线（{offlineCount}）
+					</Button>
+					<Button
+						size="sm"
+						variant={filter === "needs_attention" ? "secondary" : "outline"}
+						onClick={() => setFilter("needs_attention")}
+					>
+						待关注（{attentionCount}）
+					</Button>
+				</div>
+			</CardHeader>
+			<CardContent>
+				{visible.length === 0 ? (
+					<p className="text-sm text-muted-foreground">当前筛选条件下无节点</p>
+				) : (
+					<div className="overflow-x-auto">
+						<table className="w-full text-left text-xs">
+							<thead className="border-b border-border/60 text-muted-foreground">
+								<tr>
+									<th className="py-2 pr-3 font-medium">机器</th>
+									<th className="py-2 pr-3 font-medium">状态</th>
+									<th className="py-2 pr-3 font-medium">系统</th>
+									<th className="py-2 pr-3 font-medium">Client 版本</th>
+									<th className="py-2 pr-3 font-medium">Launcher 版本</th>
+									<th className="py-2 font-medium">最后心跳</th>
+								</tr>
+							</thead>
+							<tbody className="divide-y divide-border/50">
+								{visible.map((entry) => {
+									const hasUniversal =
+										entry.launcherFeatures.includes("universal-layout");
+									return (
+										<tr key={entry.clientId}>
+											<td className="py-2 pr-3 font-medium">{entry.name}</td>
+											<td className="py-2 pr-3">
+												<StatusChip
+													label={entry.online ? "在线" : "离线"}
+													tone={entry.online ? "success" : "neutral"}
+												/>
+											</td>
+											<td className="py-2 pr-3 text-muted-foreground">
+												{entry.os}
+											</td>
+											<td className="py-2 pr-3 font-mono">
+												{entry.clientVersion}
+											</td>
+											<td className="py-2 pr-3 font-mono">
+												{entry.launcherVersion ? (
+													<StatusChip
+														label={entry.launcherVersion}
+														tone={
+															targetLauncher &&
+															entry.launcherVersion === targetLauncher
+																? "success"
+																: "warning"
+														}
+													/>
+												) : (
+													<StatusChip
+														label={
+															hasUniversal
+																? "未上报（≥ 0.25.0）"
+																: "未上报（旧版）"
+														}
+														tone="neutral"
+													/>
+												)}
+											</td>
+											<td className="py-2 text-muted-foreground">
+												{formatTime(entry.lastHeartbeatAt)}
+											</td>
+										</tr>
+									);
+								})}
+							</tbody>
+						</table>
+					</div>
+				)}
+			</CardContent>
+		</Card>
 	);
 }
 
@@ -575,6 +726,12 @@ function ReleaseDetails({ release }: { release: ReleaseInfo }) {
 					label={releaseStatusLabel(release.status)}
 					tone={releaseStatusTone(release.status)}
 				/>
+				<StatusChip
+					label={
+						release.scope === "server-only" ? "仅 Server" : "全量（Server + Client）"
+					}
+					tone="neutral"
+				/>
 				<span className="text-sm text-muted-foreground">
 					{releaseSizeSummary(release)}
 				</span>
@@ -656,7 +813,11 @@ function ReleaseDetails({ release }: { release: ReleaseInfo }) {
 			)}
 			<div>
 				<p className="text-sm font-medium">客户端更新明细</p>
-				{clients.length === 0 ? (
+				{release.scope === "server-only" ? (
+					<p className="mt-1 text-sm text-muted-foreground">
+						本次发版为 server-only 作用域，仅更新 Server，跳过 Client 更新
+					</p>
+				) : clients.length === 0 ? (
 					<p className="mt-1 text-sm text-muted-foreground">尚未开始</p>
 				) : (
 					<div className="mt-2 overflow-x-auto rounded-md border border-border/60">

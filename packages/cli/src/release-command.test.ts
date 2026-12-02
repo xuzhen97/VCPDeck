@@ -1467,5 +1467,44 @@ describe("release command", () => {
 				expectedFromVersions: ["1.2.2"],
 			});
 		});
+
+		it("支持 --scope=server-only 并拒绝在旧 Server 上静默降级为全量", async () => {
+			const f = await uploadSessionsFixture(["vcpdeck-1.2.3-universal.zip"]);
+			await runReleaseCommand(
+				"upload",
+				[...f.zipPaths, "--scope=server-only"],
+				{
+					paths: f.state.paths,
+					processEnv: f.state.processEnv,
+					log: () => undefined,
+				},
+			);
+			expect(f.sessions[0].scope).toBe("server-only");
+
+			const { port } = await listen((request, response) => {
+				response.setHeader("content-type", "application/json");
+				if (request.url === "/api/releases/uploads") {
+					response.statusCode = 400;
+					response.end(
+						JSON.stringify({
+							message:
+								"body 必须且只能包含 version/platform/sha256/size（可附 artifactKind/fromVersion/expectedFromVersions/notes）",
+						}),
+					);
+					return;
+				}
+				response.end(JSON.stringify({ release: release("uploaded") }));
+			});
+			const oldState = await fixture(port);
+			const zip = join(oldState.root, "vcpdeck-1.2.3-universal.zip");
+			await writeFile(zip, "full");
+			await expect(
+				runReleaseCommand("upload", [zip, "--scope=server-only"], {
+					paths: oldState.paths,
+					processEnv: oldState.processEnv,
+					log: () => undefined,
+				}),
+			).rejects.toThrow("不支持 --scope=server-only");
+		});
 	});
 });

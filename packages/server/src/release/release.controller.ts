@@ -41,9 +41,11 @@ import {
 	isReleaseArchiveAvailable,
 	isReleasePlatform,
 	parseReleaseNotes,
+	parseReleaseScope,
 	type ActorContext,
 	type ReleaseDeltaCandidate,
 	type ReleasePlatform,
+	type ReleaseScope,
 } from "@vcpdeck/shared";
 
 const VERSION_RE = /^\d+\.\d+\.\d+$/;
@@ -120,6 +122,7 @@ const RELEASE_ERROR_STATUS: Record<string, number> = {
 	RELEASE_DIRECT_UPLOAD_REQUIRED: 409,
 	RELEASE_CLIENT_NOT_FOUND: 404,
 	RELEASE_RETRY_NOT_ALLOWED: 409,
+	RELEASE_SCOPE_CONFLICT: 409,
 	LAUNCHER_UPGRADE_REQUIRED: 403,
 	RELEASE_ARTIFACTS_INCOMPLETE: 409,
 };
@@ -394,6 +397,7 @@ export class ReleaseController {
 		@Query("sha256") sha256?: string,
 		@Actor() actor?: ActorContext,
 		@Query("notes") rawNotes?: string,
+		@Query("scope") rawScope?: string,
 	) {
 		if (!version || !VERSION_RE.test(version)) {
 			throw new BadRequestException("版本号格式应为 x.y.z");
@@ -412,6 +416,14 @@ export class ReleaseController {
 		} catch (error) {
 			throw new BadRequestException(
 				error instanceof Error ? error.message : "notes 参数非法",
+			);
+		}
+		let scope: ReleaseScope | undefined;
+		try {
+			scope = parseReleaseScope(rawScope);
+		} catch (error) {
+			throw new BadRequestException(
+				error instanceof Error ? error.message : "scope 参数非法",
 			);
 		}
 		const backend = await this.storage.getBackendConfig();
@@ -438,7 +450,17 @@ export class ReleaseController {
 			}
 			const fileName = `vcpdeck-${version}-${platform}.zip`;
 			const size = (await stat(tempPath)).size;
-				const existing = await this.service.findByVersionWithStorage(version);
+			const existing = await this.service.findByVersionWithStorage(version);
+			if (
+				existing &&
+				scope !== undefined &&
+				(existing.scope ?? "all") !== scope
+			) {
+				throw new ReleaseError(
+					"RELEASE_SCOPE_CONFLICT",
+					`release ${version} 作用域为 ${existing.scope ?? "all"}，与请求的 ${scope} 冲突`,
+				);
+			}
 			if (existing?.archives[platform]) {
 				throw new ReleaseError(
 					"RELEASE_ARCHIVE_EXISTS",
@@ -467,6 +489,7 @@ export class ReleaseController {
 				: await this.service.create({
 						version,
 						archives: { [platform]: archive },
+						...(scope !== undefined ? { scope } : {}),
 						...(notes !== undefined ? { notes } : {}),
 						createdByName: actor?.displayName,
 						createdVia: actor?.source,

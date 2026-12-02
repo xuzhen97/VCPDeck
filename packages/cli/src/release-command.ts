@@ -9,10 +9,12 @@ import {
 	ReleaseClientState,
 	ReleaseStatus,
 	parseReleaseNotes,
+	parseReleaseScope,
 	selectLatestCatchUpTarget,
 	type ReleaseArtifactKind,
 	type ReleaseInfo,
 	type ReleasePlatform,
+	type ReleaseScope,
 } from "@vcpdeck/shared";
 import { createAuthenticatedClient } from "./authenticated-client.js";
 import { resolveClientId } from "./client-resolver.js";
@@ -84,7 +86,7 @@ function releaseUsage(): string {
 		"  vcpdeck release status <version> [--env=<name>]",
 		"  vcpdeck release wait <version> [--env=<name>] [--timeout=<seconds>]",
 		"  vcpdeck release retry <client> [--version=<version>] [--env=<name>] [--json]",
-		"  vcpdeck release upload <universal.zip | win-x64.zip linux-x64.zip> [--notes=<text> | --notes-file=<path>] [--env=<name>] [--wait] [--timeout=<seconds>]",
+		"  vcpdeck release upload <universal.zip | win-x64.zip linux-x64.zip> [--scope=all|server-only] [--notes=<text> | --notes-file=<path>] [--env=<name>] [--wait] [--timeout=<seconds>]",
 		"  兼容直连: 添加 --server=<url> [--username=<name> --password=<value>]",
 	].join("\n");
 }
@@ -160,6 +162,7 @@ async function runUploadCommand(
 			"username",
 			"password",
 			"timeout",
+			"scope",
 			"notes",
 			"notes-file",
 		],
@@ -171,6 +174,7 @@ async function runUploadCommand(
 		throw new Error("--timeout 仅与 --wait 一起使用");
 	}
 	const version = platformOfFile(positionals[0]).version;
+	const scope = parseReleaseScope(stringOption(options, "scope"));
 	const log = context.log ?? console.log;
 	const notes = await resolveUploadNotes(
 		version,
@@ -185,6 +189,7 @@ async function runUploadCommand(
 		log,
 		context,
 		notes,
+		scope,
 	);
 	if (options.wait) {
 		await waitForRelease(
@@ -350,6 +355,7 @@ async function uploadRelease(
 	log: (message: string) => void,
 	context: ReleaseCommandContext,
 	notes?: string,
+	scope?: ReleaseScope,
 ): Promise<VcpDeckClient> {
 	log(formatEnvironmentSummary(environment));
 	const client = await createAuthenticatedClient(environment);
@@ -380,8 +386,12 @@ async function uploadRelease(
 	const fullItems = ordered.filter(
 		({ archive }) => uploadOrderRank(archive) === 2,
 	);
+	const scopeOption = scope === "server-only" ? { scope } : {};
 	for (const { zipPath, archive } of muslItems) {
-		await uploadOne(client, zipPath, log, context, archive);
+		await uploadOne(client, zipPath, log, context, {
+			...archive,
+			...scopeOption,
+		});
 	}
 	if (deltaItems.length > 0) {
 		let deltaIndex = 0;
@@ -390,7 +400,10 @@ async function uploadRelease(
 			async () => {
 				while (nextDeltaIndexAvailable()) {
 					const { zipPath, archive } = deltaItems[deltaIndex++];
-					await uploadOne(client, zipPath, log, context, archive);
+					await uploadOne(client, zipPath, log, context, {
+						...archive,
+						...scopeOption,
+					});
 				}
 			},
 		);
@@ -406,6 +419,7 @@ async function uploadRelease(
 			...archive,
 			expectedFromVersions: isFirstFull ? expectedFromVersions : undefined,
 			...(notes ? { notes } : {}),
+			...scopeOption,
 		});
 	}
 	log("[vcpdeck] 上传完成（构件齐备后服务端自动开始更新）");
@@ -493,12 +507,16 @@ function formatReleaseSummary(
 	clientNames: Map<string, string> = new Map(),
 ): string {
 	const counts = countClientStates(release);
+	const isServerOnly = release.scope === "server-only";
 	const lines = [
 		`版本: ${release.version}`,
 		`Server: ${serverVersion}`,
 		`Release: ${release.status}`,
+		...(isServerOnly ? ["作用域: server-only（仅更新 Server，跳过 Client）"] : []),
 		...(release.notes ? [`说明: ${release.notes}`] : []),
-		`客户端: 成功 ${counts.done} · 失败 ${counts.failed} · 进行中 ${counts.updating} · 待更新 ${counts.pending}`,
+		isServerOnly
+			? "客户端: 已跳过（server-only）"
+			: `客户端: 成功 ${counts.done} · 失败 ${counts.failed} · 进行中 ${counts.updating} · 待更新 ${counts.pending}`,
 	];
 	const entries = Object.entries(release.clientStates).sort(([a], [b]) =>
 		a.localeCompare(b),
@@ -709,6 +727,7 @@ function sha256File(path: string): Promise<string> {
 type ArchiveUpload = ReturnType<typeof platformOfFile> & {
 	expectedFromVersions?: string[];
 	notes?: string;
+	scope?: ReleaseScope;
 };
 
 /**
@@ -729,6 +748,7 @@ async function uploadOne(
 		fromVersion,
 		expectedFromVersions,
 		notes,
+		scope,
 	} = archive;
 	const sha256 = await sha256File(zipPath);
 	const { size } = await stat(zipPath);
@@ -747,6 +767,7 @@ async function uploadOne(
 			fromVersion,
 			expectedFromVersions,
 			...(notes ? { notes } : {}),
+			...(scope === "server-only" ? { scope } : {}),
 		});
 	} catch (error) {
 		if (!(error instanceof VcpDeckApiError)) throw error;
@@ -757,6 +778,12 @@ async function uploadOne(
 			(error.status === 400 &&
 				error.message.includes("version/platform/sha256/size"));
 		if (!olderServer) throw error;
+		// 安全保护：显式要求 server-only 时，绝不静默降级为旧 Server 的全量更新。
+		if (scope === "server-only") {
+			throw new Error(
+				"目标 Server 版本过旧，不支持 --scope=server-only；请先升级 Server 或去掉 --scope=server-only",
+			);
+		}
 		// 旧 Server 只有一个「版本 + 平台」构件位，增量包传过去会覆盖全量包，
 		// 因此直接跳过；全量包照常上传，旧 Server 走全量更新。
 		if (artifactKind === "delta") {
@@ -826,7 +853,7 @@ async function uploadOne(
 		return session.release;
 	}
 	if (session.mode === "server") {
-		return legacyUpload(client, zipPath, version, platform, sha256, notes);
+		return legacyUpload(client, zipPath, version, platform, sha256, notes, scope);
 	}
 	if (session.mode !== "direct") {
 		throw new Error("Server 返回未知 Release 上传模式");
@@ -856,12 +883,14 @@ async function legacyUpload(
 	platform: ReleasePlatform,
 	sha256: string,
 	notes?: string,
+	scope?: ReleaseScope,
 ): Promise<ReleaseInfo> {
 	const { release } = await client.releases.upload({
 		version,
 		platform,
 		sha256,
 		...(notes ? { notes } : {}),
+		...(scope === "server-only" ? { scope } : {}),
 		archive: createReadStream(zipPath) as unknown as BodyInit,
 		duplex: "half",
 	});

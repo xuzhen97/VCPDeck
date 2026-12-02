@@ -60,6 +60,8 @@ export interface UpdaterDeps {
 	ensureArtifactDeps?: (version: string) => Promise<void>;
 	/** 准备完成与停旧进程前都要验证目标（签名/完整性/平台/role/runtime）。 */
 	validatePreparedTarget?: (version: string) => Promise<void>;
+	/** 可选结构化日志回调（写入滚动日志文件，便于 Windows 排障）。 */
+	log?: (msg: string) => void;
 }
 
 const DEFAULT_PROBE_RETRIES = 3;
@@ -138,6 +140,28 @@ interface PrepareAttempt {
 export class Updater {
 	constructor(private readonly deps: UpdaterDeps) {}
 
+	private log(msg: string, level: "log" | "warn" = "log"): void {
+		if (this.deps.log) {
+			this.deps.log(msg);
+		} else if (level === "warn") {
+			console.warn(`[launcher] ${msg}`);
+		} else {
+			console.log(`[launcher] ${msg}`);
+		}
+	}
+
+	private wrapPhaseError(
+		err: unknown,
+		fallbackCode: ReleaseCode,
+		fallbackMessage: string,
+	): Error {
+		const raw = (err as { code?: unknown })?.code;
+		if (typeof raw === "string" && RELEASE_CODES.has(raw)) {
+			return err instanceof Error ? err : new PrepareError(raw as ReleaseCode, fallbackMessage);
+		}
+		return new PrepareError(fallbackCode, fallbackMessage);
+	}
+
 	/**
 	 * 第一阶段：准备新版本（完整版本目录幂等跳过）。
 	 *
@@ -186,8 +210,9 @@ export class Updater {
 			} catch (err) {
 				if (!(err instanceof DeltaAssembleFailure)) throw err;
 				// 只记稳定错误码，不带路径或清单内容，便于事后判断降级原因
-				console.warn(
-					`[launcher] 增量组装失败（${err.code}），降级全量: ${candidate.fromVersion} → ${input.version}`,
+				this.log(
+					`增量组装失败（${err.code}），降级全量: ${candidate.fromVersion} → ${input.version}`,
+					"warn",
 				);
 				await this.deps.versions.removeVersion(input.version);
 				await this.prepareOnce({
@@ -205,7 +230,7 @@ export class Updater {
 				sha256: input.sha256,
 			});
 		}
-		console.log(`[launcher] prepare ${input.version} 总耗时: ${secs(startedAt)}`);
+		this.log(`prepare ${input.version} 总耗时: ${secs(startedAt)}`);
 		await this.deps.validatePreparedTarget?.(input.version);
 	}
 
@@ -223,20 +248,41 @@ export class Updater {
 		const targetDir = this.deps.versions.versionDir(opts.version);
 		try {
 			let phaseStart = Date.now();
-			await this.deps.downloadZip(opts.url, zipPath);
+			try {
+				await this.deps.downloadZip(opts.url, zipPath);
+			} catch (err) {
+				throw this.wrapPhaseError(
+					err,
+					ReleaseArtifactErrorCode.DOWNLOAD_FAILED,
+					`更新包下载失败: ${opts.version}`,
+				);
+			}
 			const sizeMB = await fileSizeMB(zipPath);
-			console.log(
-				`[launcher] prepare ${opts.version} 下载完成: ${secs(phaseStart)}${sizeMB ? `，${sizeMB}MB` : ""}`,
+			this.log(
+				`prepare ${opts.version} 下载完成: ${secs(phaseStart)}${sizeMB ? `，${sizeMB}MB` : ""}`,
 			);
 
 			phaseStart = Date.now();
 			const ok = await this.deps.verifySha256(zipPath, opts.sha256);
-			if (!ok) throw new Error(`sha256 校验失败: ${opts.version}`);
-			console.log(`[launcher] prepare ${opts.version} 校验通过: ${secs(phaseStart)}`);
+			if (!ok) {
+				throw new PrepareError(
+					ReleaseArtifactErrorCode.SHA256_MISMATCH,
+					`sha256 校验失败: ${opts.version}`,
+				);
+			}
+			this.log(`prepare ${opts.version} 校验通过: ${secs(phaseStart)}`);
 
 			phaseStart = Date.now();
-			await this.deps.extractZip(zipPath, extractedDir);
-			console.log(`[launcher] prepare ${opts.version} 解压完成: ${secs(phaseStart)}`);
+			try {
+				await this.deps.extractZip(zipPath, extractedDir);
+			} catch (err) {
+				throw this.wrapPhaseError(
+					err,
+					ReleaseArtifactErrorCode.EXTRACT_FAILED,
+					`更新包解压失败: ${opts.version}`,
+				);
+			}
+			this.log(`prepare ${opts.version} 解压完成: ${secs(phaseStart)}`);
 
 			const manifestName =
 				opts.kind === "delta" ? "delta.json" : "manifest.json";
@@ -353,7 +399,15 @@ export class Updater {
 				writeFileSync(join(targetDir, "manifest.json.sig"), signature);
 			}
 			// 放在 DeltaAssembleFailure catch 之外：依赖安装失败不触发降级 full（full 依赖相同）。
-			await this.deps.ensureArtifactDeps?.(opts.version);
+			try {
+				await this.deps.ensureArtifactDeps?.(opts.version);
+			} catch (err) {
+				throw this.wrapPhaseError(
+					err,
+					ReleaseArtifactErrorCode.DEPS_INSTALL_FAILED,
+					`目标依赖准备失败: ${opts.version}`,
+				);
+			}
 		} finally {
 			await rm(zipPath, { force: true }).catch(() => undefined);
 			await rm(extractedDir, { recursive: true, force: true }).catch(

@@ -19,6 +19,7 @@ import { promisify } from "node:util";
 import type { AddressInfo } from "node:net";
 import {
 	LAUNCHER_FEATURES,
+	VERSION,
 	type LauncherPrepareStatus,
 	type ReleaseDeltaCandidate,
 } from "@vcpdeck/shared";
@@ -159,7 +160,7 @@ export async function createControlServer(
 				return;
 			}
 			if (req.method === "GET" && req.url === "/capabilities") {
-				respond(res, 200, { features: [...LAUNCHER_FEATURES] });
+				respond(res, 200, { version: VERSION, features: [...LAUNCHER_FEATURES] });
 				return;
 			}
 			if (req.method === "POST" && req.url === "/apply") {

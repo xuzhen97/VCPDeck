@@ -1761,8 +1761,14 @@ async function main(): Promise<void> {
 		const uploadTargets = [...results.map((r) => r.name), ...deltaPaths]
 			.map((path) => basename(path))
 			.join(" ");
+		const serverOnlyHint = detectServerOnlyHint(ROOT);
+		if (serverOnlyHint) {
+			console.log(
+				`[pack-release] 提示：相对 ${serverOnlyHint} 未检测到 Client/Launcher/Shared 代码变更，上传时可加 --scope=server-only 仅更新 Server。`,
+			);
+		}
 		console.log(
-			`[pack-release] 使用 CLI 上传：vcpdeck release upload ${uploadTargets} [--env=<name>] --wait --timeout=1800（Alibaba 直传 Provider；Local 由 CLI 协商 Server raw stream）`,
+			`[pack-release] 使用 CLI 上传：vcpdeck release upload ${uploadTargets}${serverOnlyHint ? " [--scope=server-only]" : ""} [--env=<name>] --wait --timeout=1800（Alibaba 直传 Provider；Local 由 CLI 协商 Server raw stream）`,
 		);
 		console.log(
 			`[pack-release] 安装/卸载脚本与 zip 平级: ${join(ROOT, args.output, "install.cjs / uninstall.cjs")}`,
@@ -1775,6 +1781,50 @@ async function main(): Promise<void> {
 		throw error;
 	} finally {
 		rmSync(stagingDir, { recursive: true, force: true });
+	}
+}
+
+/**
+ * 只读检测相对上一个 Git Tag 是否未修改 Client / Launcher / Shared 业务代码。
+ * 仅用于提示操作者可选 `--scope=server-only`，不自动静默决策。
+ */
+export function detectServerOnlyHint(repoRoot: string): string | null {
+	try {
+		const prevTag = execFileSync("git", ["describe", "--tags", "--abbrev=0"], {
+			cwd: repoRoot,
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "ignore"],
+		}).trim();
+		if (!prevTag) return null;
+		const diffRaw = execFileSync(
+			"git",
+			["diff", "--name-only", `${prevTag}..HEAD`],
+			{
+				cwd: repoRoot,
+				encoding: "utf8",
+				stdio: ["ignore", "pipe", "ignore"],
+			},
+		);
+		const changed = diffRaw
+			.split(/\r?\n/)
+			.map((line) => line.trim())
+			.filter(Boolean);
+		if (changed.length === 0) return null;
+		const touchesClientSide = changed.some((file) => {
+			if (file.startsWith("packages/client/")) return true;
+			if (file.startsWith("packages/launcher/")) return true;
+			if (
+				file.startsWith("packages/shared/") &&
+				file !== "packages/shared/src/version.ts" &&
+				file !== "packages/shared/package.json"
+			) {
+				return true;
+			}
+			return false;
+		});
+		return touchesClientSide ? null : prevTag;
+	} catch {
+		return null;
 	}
 }
 

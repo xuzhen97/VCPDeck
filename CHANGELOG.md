@@ -2,6 +2,24 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
+## [Unreleased]
+
+### Added
+
+- **发版作用域 `scope: all | server-only`（[ADR-0069](docs/adr/0069-release-scope-server-only.md)）**：
+  - `Release` / `ReleaseUploadSession` 新增 `scope` 字段（默认 `all`）；纯 Frontend/Server 发版可通过 `vcpdeck release upload --scope=server-only` 显式声明仅更新 Server：Server 探活版本一致后直接进入 `done` 并跳过全量 Client 推送，拒绝 `retryClient`，且 `isCatchUpTarget` 排除 `server-only` 使离线补更与 `OUTDATED` 保持锚定在最近一次 `all` 版本。
+  - CLI 对不支持 `--scope=server-only` 的旧 Server fail closed 拒绝（不静默降级为全量）；`pack-release` 在未检测到 Client/Launcher/Shared 变更时提示可选 `--scope=server-only`；驾驶台发版列表与详情抽屉同步展示「仅 Server」标识与跳过说明。
+- **节点 Launcher 版本上报与离线持久化追踪**：
+  - Launcher 启动子进程时新增注入 `VCPDECK_LAUNCHER_VERSION`，同时 `GET /capabilities` 返回 `{ version, features }`；Client 注册时严格校验并上报 `launcherVersion`，Server 通过 `Client.capabilityDetails` JSON 持久化保留（零数据库迁移，节点离线后仍保留最后上报版本）。
+  - `GET /api/client-installer/config` 新增 `serverLauncherVersion` 与全量节点 `launchers` 清单（含离线机器）；驾驶台「发版」页新增「节点 Launcher 版本（含离线）」盘点卡（支持全部 / 仅离线 / 待关注筛选），CLI `vcpdeck clients list` 新增 `LAUNCHER` 列。
+
+### Fixed
+
+- **修复 Launcher 准备与下载链路 3 项稳定性/排障缺陷**：
+  - 拆分 `prepare` 阶段稳定错误码（新增 `DOWNLOAD_FAILED`、`SHA256_MISMATCH`、`EXTRACT_FAILED`），不再把下载/校验/解压/依赖失败一概掩码成 `ASSEMBLE_FAILED`；同时新增 `<appDir>/launcher.log` 1 MiB 滚动日志，补齐 Windows 计划任务无持久化标准输出的排障盲区。
+  - 修复 `shouldAcceptDelta` 仅以 `<appDir>/runtime` 存在即禁用增量的误判（Windows 安装器也会创建 `runtime/node`），改为仅对 Linux musl 运行时禁用 delta，让 Windows 节点正常使用约 3 MB 增量包。
+  - 将 `downloadWithRetry` 的响应体 `pipeline` 传流纳入最多 3 次重试范围（传输流中断或 HTTP `429/500/502/503/504` 自动清理残片并重试；本地磁盘错误仍不重试），并将单次尝试超时收敛至 5 分钟。
+
 ## [0.27.2] - 2026-12-02
 
 ### Added

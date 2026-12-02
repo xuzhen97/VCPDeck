@@ -242,7 +242,7 @@ describe("Updater", () => {
 			expect(deps.downloadZip).not.toHaveBeenCalled();
 		});
 
-		it("sha256 不匹配 → 抛错且不解压", async () => {
+		it("sha256 不匹配 → 抛 SHA256_MISMATCH 且不解压", async () => {
 			const deps = makeDeps();
 			deps.verifySha256.mockResolvedValue(false);
 			const updater = new Updater(deps as unknown as UpdaterDeps);
@@ -253,9 +253,35 @@ describe("Updater", () => {
 					sha256: "a".repeat(64),
 					version: "1.2.1",
 				}),
-			).rejects.toThrow("sha256");
+			).rejects.toMatchObject({
+				code: "SHA256_MISMATCH",
+				message: expect.stringContaining("sha256"),
+			});
 
 			expect(deps.extractZip).not.toHaveBeenCalled();
+		});
+
+		it("下载/解压未带协议错误码时分别归类为 DOWNLOAD_FAILED / EXTRACT_FAILED", async () => {
+			const downloadDeps = makeDeps();
+			downloadDeps.downloadZip.mockRejectedValue(new Error("socket hang up"));
+			await expect(
+				new Updater(downloadDeps as unknown as UpdaterDeps).prepare({
+					url: "http://x",
+					sha256: "a".repeat(64),
+					version: "1.2.1",
+				}),
+			).rejects.toMatchObject({ code: "DOWNLOAD_FAILED" });
+
+			const extractDeps = makeDeps();
+			extractDeps.verifySha256.mockResolvedValue(true);
+			extractDeps.extractZip.mockRejectedValue(new Error("tar exited 1"));
+			await expect(
+				new Updater(extractDeps as unknown as UpdaterDeps).prepare({
+					url: "http://x",
+					sha256: "a".repeat(64),
+					version: "1.2.1",
+				}),
+			).rejects.toMatchObject({ code: "EXTRACT_FAILED" });
 		});
 
 		it("候选基线可用 → 用候选 url/sha256 下载 delta 包，硬链接共享基线文件", async () => {

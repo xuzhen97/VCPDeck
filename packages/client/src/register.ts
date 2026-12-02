@@ -17,6 +17,7 @@ import {
 	TAILNET_PROTOCOL_VERSION,
 	VERSION,
 	parseLauncherFeatures,
+	parseLauncherVersion,
 } from "@vcpdeck/shared";
 import { isFrpAvailable } from "./frpc-daemon.js";
 import type { RuntimeSecurityInfo } from "./privileged-capability.js";
@@ -132,6 +133,14 @@ export function getRegisterInfo(
 			.filter((s) => (LAUNCHER_FEATURES as readonly string[]).includes(s));
 		if (known.length > 0) {
 			register.launcherFeatures = parseLauncherFeatures(known);
+		}
+	}
+	const rawLauncherVersion = env.VCPDECK_LAUNCHER_VERSION;
+	if (rawLauncherVersion) {
+		try {
+			register.launcherVersion = parseLauncherVersion(rawLauncherVersion);
+		} catch {
+			// 非法环境变量值忽略，不阻塞 Client 注册。
 		}
 	}
 	return register;

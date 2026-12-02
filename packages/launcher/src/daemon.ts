@@ -6,14 +6,18 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+	appendFileSync,
 	createReadStream,
 	createWriteStream,
 	existsSync,
+	mkdirSync,
 	readFileSync,
+	renameSync,
 	rmSync,
+	statSync,
 	writeFileSync,
 } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -21,6 +25,7 @@ import { promisify } from "node:util";
 import {
 	LAUNCHER_FEATURES,
 	ReleaseArtifactErrorCode,
+	VERSION,
 	parseMuslReleaseTarget,
 	parseReleaseArtifactDeps,
 	parseReleaseFileEntry,
@@ -85,7 +90,74 @@ const STABLE_WINDOW_MS = 30_000;
 const CLIENT_PROBE_STABLE_MS = 3000;
 const DOWNLOAD_ATTEMPTS = 3;
 const DOWNLOAD_RETRY_DELAYS_MS = [500, 1000];
+const DOWNLOAD_TIMEOUT_MS = 300_000;
 const RETENTION_STARTUP_DELAY_MS = STABLE_WINDOW_MS;
+const LAUNCHER_LOG_MAX_BYTES = 1024 * 1024;
+
+const LOCAL_FS_ERROR_CODES = new Set([
+	"ENOENT",
+	"EACCES",
+	"EPERM",
+	"ENOSPC",
+	"EROFS",
+	"EISDIR",
+	"ENOTDIR",
+	"EMFILE",
+	"ENFILE",
+]);
+
+function isLocalDiskError(error: unknown): boolean {
+	const code = (error as { code?: unknown })?.code;
+	return typeof code === "string" && LOCAL_FS_ERROR_CODES.has(code);
+}
+
+/** 创建带体积上限的滚动日志器，同时输出到控制台和 `<appDir>/launcher.log`。 */
+export function createLauncherLogger(
+	appDir: string,
+	options: { maxBytes?: number; mirrorConsole?: boolean } = {},
+): (msg: string) => void {
+	const maxBytes = options.maxBytes ?? LAUNCHER_LOG_MAX_BYTES;
+	const mirrorConsole = options.mirrorConsole !== false;
+	const logPath = join(appDir, "launcher.log");
+	const backupPath = join(appDir, "launcher.log.1");
+	return (msg: string) => {
+		if (mirrorConsole) {
+			console.log(`[launcher] ${msg}`);
+		}
+		try {
+			mkdirSync(appDir, { recursive: true });
+			if (existsSync(logPath)) {
+				const size = statSync(logPath).size;
+				if (size >= maxBytes) {
+					rmSync(backupPath, { force: true });
+					renameSync(logPath, backupPath);
+				}
+			}
+			appendFileSync(
+				logPath,
+				`${new Date().toISOString()} [launcher] ${msg}\n`,
+				"utf8",
+			);
+		} catch {
+			// 日志落盘为 best-effort，不得影响守护进程正常运行。
+		}
+	};
+}
+
+/**
+ * 本机是否允许消费增量包（delta）。
+ * 仅 Linux musl（或存在 musl 私有 runtime 缓存）因跨 libc 禁用 delta；
+ * Windows 安装器也会创建 `<appDir>/runtime/node`，不得误判为 musl。
+ */
+export function shouldAcceptDelta(
+	appDir: string,
+	platform: NodeJS.Platform = process.platform,
+	isMusl: boolean = localRuntimeIsMusl(platform),
+): boolean {
+	if (platform !== "linux") return true;
+	if (isMusl) return false;
+	return !existsSync(join(appDir, "runtime"));
+}
 
 const KNOWN_RELEASE_CODES = new Set<string>(
 	Object.values(ReleaseArtifactErrorCode),
@@ -100,7 +172,13 @@ function safePrepareErrorCode(err: unknown): string {
 }
 
 function isTransientDownloadStatus(status: number): boolean {
-	return status === 502 || status === 503 || status === 504;
+	return (
+		status === 429 ||
+		status === 500 ||
+		status === 502 ||
+		status === 503 ||
+		status === 504
+	);
 }
 
 /** 读取版本目录下的 manifest.json；缺失/损坏返回 null */
@@ -353,7 +431,7 @@ function validateUpdateUrl(url: string): string {
 	return parsed.toString();
 }
 
-/** 下载更新包，瞬时网络失败和 502/503/504 最多重试三次。 */
+/** 下载更新包，瞬时网络/流中断和 429/500/502/503/504 最多重试三次；本地磁盘错误不重试。 */
 export async function downloadWithRetry(
 	url: string,
 	destPath: string,
@@ -367,19 +445,23 @@ export async function downloadWithRetry(
 		let res: Response;
 		try {
 			res = await fetchImpl(fullUrl, {
-				signal: AbortSignal.timeout(900_000),
+				signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
 			});
 		} catch (error) {
 			lastError = error;
 			if (attempt >= DOWNLOAD_ATTEMPTS - 1) {
-				throw new Error("下载失败: 网络错误");
+				throw Object.assign(new Error("下载失败: 网络错误"), {
+					code: ReleaseArtifactErrorCode.DOWNLOAD_FAILED,
+				});
 			}
 			await sleepImpl(DOWNLOAD_RETRY_DELAYS_MS[attempt] ?? 1000);
 			continue;
 		}
 
 		if (!res.ok) {
-			const error = new Error(`下载失败: HTTP ${res.status}`);
+			const error = Object.assign(new Error(`下载失败: HTTP ${res.status}`), {
+				code: ReleaseArtifactErrorCode.DOWNLOAD_FAILED,
+			});
 			if (!isTransientDownloadStatus(res.status)) throw error;
 			lastError = error;
 			if (attempt >= DOWNLOAD_ATTEMPTS - 1) throw error;
@@ -387,11 +469,30 @@ export async function downloadWithRetry(
 			continue;
 		}
 
-		// 响应已成功后，写盘/流处理错误是本地或数据面错误，不重试。
-		await pipeline(res.body as never, createWriteStream(destPath));
-		return;
+		try {
+			await pipeline(res.body as never, createWriteStream(destPath));
+			return;
+		} catch (error) {
+			await rm(destPath, { force: true }).catch(() => undefined);
+			if (isLocalDiskError(error)) {
+				throw Object.assign(
+					error instanceof Error ? error : new Error("下载写盘失败"),
+					{ code: ReleaseArtifactErrorCode.DOWNLOAD_FAILED },
+				);
+			}
+			lastError = error;
+			if (attempt >= DOWNLOAD_ATTEMPTS - 1) {
+				throw Object.assign(new Error("下载失败: 传输流中断"), {
+					code: ReleaseArtifactErrorCode.DOWNLOAD_FAILED,
+				});
+			}
+			await sleepImpl(DOWNLOAD_RETRY_DELAYS_MS[attempt] ?? 1000);
+		}
 	}
-	throw lastError instanceof Error ? lastError : new Error("下载失败: 网络错误");
+	throw Object.assign(
+		lastError instanceof Error ? lastError : new Error("下载失败: 网络错误"),
+		{ code: ReleaseArtifactErrorCode.DOWNLOAD_FAILED },
+	);
 }
 
 export class Daemon {
@@ -424,7 +525,7 @@ export class Daemon {
 		this.appDir = config.appDir;
 		this.artifact = config.artifact;
 		this.probeUrl = config.probeUrl ?? "http://127.0.0.1:3001/api/status";
-		this.log = config.log ?? ((msg) => console.log(`[launcher] ${msg}`));
+		this.log = config.log ?? createLauncherLogger(this.appDir);
 		this.versions = new VersionStore({
 			appsDir: join(this.appDir, "apps"),
 		});
@@ -566,6 +667,7 @@ export class Daemon {
 			windowsHide: true,
 			env: {
 				...process.env,
+				VCPDECK_LAUNCHER_VERSION: VERSION,
 				VCPDECK_LAUNCHER_FEATURES: LAUNCHER_FEATURES.join(","),
 				VCPDECK_LAUNCHER_PORT: port ? String(port) : undefined,
 				VCPDECK_LAUNCHER_TOKEN: token,
@@ -860,12 +962,13 @@ export class Daemon {
 				this.updating = false;
 			},
 			probe: (version) => this.probe(version),
-			// musl 私有运行时缓存已存在说明本机是 musl 安装：跨 libc 不接受 delta。
-			acceptsDelta: () => !existsSync(join(this.appDir, "runtime")),
+			// 仅 Linux musl（或 musl 私有 runtime 缓存）禁用 delta，避免误伤 Windows runtime/node。
+			acceptsDelta: () => shouldAcceptDelta(this.appDir),
 			ensureArtifactDeps: (version) => this.ensureDepsForVersion(version),
 			validatePreparedTarget: (version) => this.validatePreparedTarget(version),
 			onSuccessfulApply: (version, previous) =>
 				this.onSuccessfulApply(version, previous),
+			log: this.log,
 		});
 	}
 }

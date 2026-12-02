@@ -7,6 +7,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { mkdir } from "node:fs/promises";
+import { ReleaseArtifactErrorCode } from "@vcpdeck/shared";
 
 const isWin = process.platform === "win32";
 
@@ -57,6 +58,9 @@ export async function extractArchive(
 			);
 		}
 	} catch (e) {
-		throw new Error(`解压失败: ${e instanceof Error ? e.message : String(e)}`);
+		throw Object.assign(
+			new Error(`解压失败: ${e instanceof Error ? e.message : String(e)}`),
+			{ code: ReleaseArtifactErrorCode.EXTRACT_FAILED },
+		);
 	}
 }

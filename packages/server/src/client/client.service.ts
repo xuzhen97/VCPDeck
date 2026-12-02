@@ -9,6 +9,7 @@ import {
 	parseMachineInstallation,
 	parseGitSshCapability,
 	parseLauncherFeatures,
+	parseLauncherVersion,
 	parsePrivilegedCapabilityStatus,
 	parseReleasePlatform,
 	parseTailnetCapability,
@@ -77,6 +78,9 @@ export class ClientService {
     }
     if (dto.launcherFeatures !== undefined) {
       storedDetails.launcherFeatures = dto.launcherFeatures;
+    }
+    if (dto.launcherVersion !== undefined) {
+      storedDetails.launcherVersion = dto.launcherVersion;
     }
     if (dto.installation !== undefined) {
       storedDetails.installation = dto.installation;
@@ -335,6 +339,7 @@ export class ClientService {
       installation,
       releasePlatform,
       launcherFeatures,
+      launcherVersion,
     } = this.parseStoredDetails(c.capabilityDetails);
     const info: ClientInfo = {
       clientId: c.id,
@@ -360,6 +365,9 @@ export class ClientService {
     }
     if (launcherFeatures !== null) {
       info.launcherFeatures = launcherFeatures;
+    }
+    if (launcherVersion !== null) {
+      info.launcherVersion = launcherVersion;
     }
     const annotations = this.parseStoredAnnotations(c.annotations);
     if (annotations !== null) {
@@ -403,6 +411,8 @@ export class ClientService {
     releasePlatform: ReleasePlatform | null;
     /** 已持久化的 Launcher 特性列表；旧记录未上报时为 null */
     launcherFeatures: LauncherFeature[] | null;
+    /** 已持久化的 Launcher 版本（离线保留）；旧记录未上报时为 null */
+    launcherVersion: string | null;
   } {
     const result: {
       details: {
@@ -417,11 +427,13 @@ export class ClientService {
       installation: MachineInstallationStatus | null;
       releasePlatform: ReleasePlatform | null;
       launcherFeatures: LauncherFeature[] | null;
+      launcherVersion: string | null;
     } = {
       details: {},
       installation: null,
       releasePlatform: null,
       launcherFeatures: null,
+      launcherVersion: null,
     };
     let raw: unknown;
     try {
@@ -491,6 +503,13 @@ export class ClientService {
         result.launcherFeatures = parseLauncherFeatures(record.launcherFeatures);
       } catch {
         // launcherFeatures 损坏：省略，按未上报处理。
+      }
+    }
+    if (record.launcherVersion !== undefined) {
+      try {
+        result.launcherVersion = parseLauncherVersion(record.launcherVersion);
+      } catch {
+        // launcherVersion 损坏：省略，按未上报处理。
       }
     }
     if (record.installation !== undefined) {

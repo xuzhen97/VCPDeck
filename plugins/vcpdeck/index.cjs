@@ -444,7 +444,9 @@ var require_update = __commonJS({
   "../shared/dist/update.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
-    exports2.RELEASE_NOTES_MAX_LENGTH = exports2.ReleaseRetryErrorCode = exports2.ReleaseUploadErrorCode = exports2.ReleaseClientState = exports2.ReleaseStatus = exports2.LAUNCHER_FEATURES = exports2.ReleaseArtifactErrorCode = exports2.MIN_UPDATE_PLAN_LAUNCHER_VERSION = exports2.CONTROL_PROTOCOL_VERSION = void 0;
+    exports2.RELEASE_NOTES_MAX_LENGTH = exports2.RELEASE_SCOPES = exports2.ReleaseRetryErrorCode = exports2.ReleaseUploadErrorCode = exports2.ReleaseClientState = exports2.ReleaseStatus = exports2.LAUNCHER_FEATURES = exports2.ReleaseArtifactErrorCode = exports2.MIN_UPDATE_PLAN_LAUNCHER_VERSION = exports2.CONTROL_PROTOCOL_VERSION = void 0;
+    exports2.parseReleaseScope = parseReleaseScope;
+    exports2.resolveReleaseScope = resolveReleaseScope;
     exports2.parseReleaseNotes = parseReleaseNotes;
     exports2.parseReleaseUploadCreateInput = parseReleaseUploadCreateInput;
     exports2.parseReleaseUploadPartRefresh = parseReleaseUploadPartRefresh;
@@ -455,6 +457,7 @@ var require_update = __commonJS({
     exports2.parseReleaseDeltaManifest = parseReleaseDeltaManifest;
     exports2.parseReleaseArtifactDeps = parseReleaseArtifactDeps;
     exports2.parseLauncherFeatures = parseLauncherFeatures;
+    exports2.parseLauncherVersion = parseLauncherVersion;
     exports2.isReleaseArchiveAvailable = isReleaseArchiveAvailable;
     exports2.hasAllReleaseArchives = hasAllReleaseArchives;
     exports2.isCatchUpTarget = isCatchUpTarget;
@@ -471,7 +474,10 @@ var require_update = __commonJS({
       DELTA_BASELINE_UNAVAILABLE: "DELTA_BASELINE_UNAVAILABLE",
       ASSEMBLE_FAILED: "ASSEMBLE_FAILED",
       RELEASE_ARTIFACTS_INCOMPLETE: "RELEASE_ARTIFACTS_INCOMPLETE",
-      DEPS_INSTALL_FAILED: "DEPS_INSTALL_FAILED"
+      DEPS_INSTALL_FAILED: "DEPS_INSTALL_FAILED",
+      DOWNLOAD_FAILED: "DOWNLOAD_FAILED",
+      SHA256_MISMATCH: "SHA256_MISMATCH",
+      EXTRACT_FAILED: "EXTRACT_FAILED"
     };
     exports2.LAUNCHER_FEATURES = ["universal-layout", "deps-cache"];
     var ReleaseStatus;
@@ -502,6 +508,24 @@ var require_update = __commonJS({
       CLIENT_NOT_FOUND: "RELEASE_CLIENT_NOT_FOUND",
       RETRY_NOT_ALLOWED: "RELEASE_RETRY_NOT_ALLOWED"
     };
+    exports2.RELEASE_SCOPES = ["all", "server-only"];
+    function parseReleaseScope(value) {
+      if (value === void 0 || value === null)
+        return void 0;
+      if (typeof value !== "string") {
+        throw new Error("scope \u5E94\u4E3A all \u6216 server-only");
+      }
+      const trimmed = value.trim();
+      if (!trimmed)
+        return void 0;
+      if (trimmed !== "all" && trimmed !== "server-only") {
+        throw new Error("scope \u5E94\u4E3A all \u6216 server-only");
+      }
+      return trimmed;
+    }
+    function resolveReleaseScope(release) {
+      return release.scope === "server-only" ? "server-only" : "all";
+    }
     exports2.RELEASE_NOTES_MAX_LENGTH = 2e3;
     function parseReleaseNotes(value) {
       if (value === void 0 || value === null)
@@ -518,7 +542,7 @@ var require_update = __commonJS({
       return trimmed;
     }
     function parseReleaseUploadCreateInput(value) {
-      const shapeError = "body \u5FC5\u987B\u4E14\u53EA\u80FD\u5305\u542B version/platform/sha256/size\uFF08\u53EF\u9644 artifactKind/fromVersion/expectedFromVersions/notes\uFF09";
+      const shapeError = "body \u5FC5\u987B\u4E14\u53EA\u80FD\u5305\u542B version/platform/sha256/size\uFF08\u53EF\u9644 artifactKind/fromVersion/expectedFromVersions/notes/scope\uFF09";
       const requiredKeys = [
         "version",
         "platform",
@@ -530,7 +554,8 @@ var require_update = __commonJS({
         "artifactKind",
         "fromVersion",
         "expectedFromVersions",
-        "notes"
+        "notes",
+        "scope"
       ];
       if (!isRecord3(value) || Object.keys(value).some((key) => !allowedKeys.includes(key)) || requiredKeys.some((key) => !Object.keys(value).includes(key))) {
         throw new Error(shapeError);
@@ -579,6 +604,12 @@ var require_update = __commonJS({
         const notes = parseReleaseNotes(value.notes);
         if (notes !== void 0) {
           result.notes = notes;
+        }
+      }
+      if (value.scope !== void 0) {
+        const scope = parseReleaseScope(value.scope);
+        if (scope !== void 0) {
+          result.scope = scope;
         }
       }
       return result;
@@ -762,6 +793,17 @@ var require_update = __commonJS({
       }
       return out;
     }
+    var LAUNCHER_VERSION_RE = /^\d+\.\d+\.\d+$/;
+    function parseLauncherVersion(value) {
+      if (typeof value !== "string") {
+        throw new Error("launcherVersion \u5E94\u4E3A x.y.z \u5B57\u7B26\u4E32");
+      }
+      const trimmed = value.trim();
+      if (!LAUNCHER_VERSION_RE.test(trimmed)) {
+        throw new Error("launcherVersion \u683C\u5F0F\u5E94\u4E3A x.y.z");
+      }
+      return trimmed;
+    }
     function isReleaseArchiveAvailable(archive) {
       return Boolean(archive && (archive.availability === void 0 || archive.availability === "available"));
     }
@@ -780,6 +822,9 @@ var require_update = __commonJS({
       return release_target_js_1.REQUIRED_RELEASE_PLATFORMS.every((platform) => isArchiveComplete(archives[platform]));
     }
     function isCatchUpTarget(release) {
+      if (release.scope === "server-only") {
+        return false;
+      }
       if (release.status !== ReleaseStatus.UPDATING_CLIENTS && release.status !== ReleaseStatus.DONE) {
         return false;
       }
@@ -2626,6 +2671,9 @@ var require_machine_register = __commonJS({
       }
       if (value.launcherFeatures !== void 0) {
         result.launcherFeatures = (0, update_js_1.parseLauncherFeatures)(value.launcherFeatures);
+      }
+      if (value.launcherVersion !== void 0) {
+        result.launcherVersion = (0, update_js_1.parseLauncherVersion)(value.launcherVersion);
       }
       if (value.installation !== void 0) {
         result.installation = parseMachineInstallation(value.installation);
@@ -5636,6 +5684,8 @@ function createReleasesApi(client) {
       });
       if (input.notes)
         params.set("notes", input.notes);
+      if (input.scope)
+        params.set("scope", input.scope);
       const result = await client.requestRaw("POST", `/api/releases/upload?${params.toString()}`, {
         body: input.archive,
         headers: {

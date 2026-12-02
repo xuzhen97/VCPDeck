@@ -452,7 +452,9 @@ var require_update = __commonJS({
   "../shared/dist/update.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
-    exports2.RELEASE_NOTES_MAX_LENGTH = exports2.ReleaseRetryErrorCode = exports2.ReleaseUploadErrorCode = exports2.ReleaseClientState = exports2.ReleaseStatus = exports2.LAUNCHER_FEATURES = exports2.ReleaseArtifactErrorCode = exports2.MIN_UPDATE_PLAN_LAUNCHER_VERSION = exports2.CONTROL_PROTOCOL_VERSION = void 0;
+    exports2.RELEASE_NOTES_MAX_LENGTH = exports2.RELEASE_SCOPES = exports2.ReleaseRetryErrorCode = exports2.ReleaseUploadErrorCode = exports2.ReleaseClientState = exports2.ReleaseStatus = exports2.LAUNCHER_FEATURES = exports2.ReleaseArtifactErrorCode = exports2.MIN_UPDATE_PLAN_LAUNCHER_VERSION = exports2.CONTROL_PROTOCOL_VERSION = void 0;
+    exports2.parseReleaseScope = parseReleaseScope2;
+    exports2.resolveReleaseScope = resolveReleaseScope;
     exports2.parseReleaseNotes = parseReleaseNotes2;
     exports2.parseReleaseUploadCreateInput = parseReleaseUploadCreateInput;
     exports2.parseReleaseUploadPartRefresh = parseReleaseUploadPartRefresh;
@@ -463,6 +465,7 @@ var require_update = __commonJS({
     exports2.parseReleaseDeltaManifest = parseReleaseDeltaManifest;
     exports2.parseReleaseArtifactDeps = parseReleaseArtifactDeps;
     exports2.parseLauncherFeatures = parseLauncherFeatures;
+    exports2.parseLauncherVersion = parseLauncherVersion;
     exports2.isReleaseArchiveAvailable = isReleaseArchiveAvailable;
     exports2.hasAllReleaseArchives = hasAllReleaseArchives;
     exports2.isCatchUpTarget = isCatchUpTarget;
@@ -479,7 +482,10 @@ var require_update = __commonJS({
       DELTA_BASELINE_UNAVAILABLE: "DELTA_BASELINE_UNAVAILABLE",
       ASSEMBLE_FAILED: "ASSEMBLE_FAILED",
       RELEASE_ARTIFACTS_INCOMPLETE: "RELEASE_ARTIFACTS_INCOMPLETE",
-      DEPS_INSTALL_FAILED: "DEPS_INSTALL_FAILED"
+      DEPS_INSTALL_FAILED: "DEPS_INSTALL_FAILED",
+      DOWNLOAD_FAILED: "DOWNLOAD_FAILED",
+      SHA256_MISMATCH: "SHA256_MISMATCH",
+      EXTRACT_FAILED: "EXTRACT_FAILED"
     };
     exports2.LAUNCHER_FEATURES = ["universal-layout", "deps-cache"];
     var ReleaseStatus2;
@@ -510,6 +516,24 @@ var require_update = __commonJS({
       CLIENT_NOT_FOUND: "RELEASE_CLIENT_NOT_FOUND",
       RETRY_NOT_ALLOWED: "RELEASE_RETRY_NOT_ALLOWED"
     };
+    exports2.RELEASE_SCOPES = ["all", "server-only"];
+    function parseReleaseScope2(value2) {
+      if (value2 === void 0 || value2 === null)
+        return void 0;
+      if (typeof value2 !== "string") {
+        throw new Error("scope \u5E94\u4E3A all \u6216 server-only");
+      }
+      const trimmed = value2.trim();
+      if (!trimmed)
+        return void 0;
+      if (trimmed !== "all" && trimmed !== "server-only") {
+        throw new Error("scope \u5E94\u4E3A all \u6216 server-only");
+      }
+      return trimmed;
+    }
+    function resolveReleaseScope(release) {
+      return release.scope === "server-only" ? "server-only" : "all";
+    }
     exports2.RELEASE_NOTES_MAX_LENGTH = 2e3;
     function parseReleaseNotes2(value2) {
       if (value2 === void 0 || value2 === null)
@@ -526,7 +550,7 @@ var require_update = __commonJS({
       return trimmed;
     }
     function parseReleaseUploadCreateInput(value2) {
-      const shapeError = "body \u5FC5\u987B\u4E14\u53EA\u80FD\u5305\u542B version/platform/sha256/size\uFF08\u53EF\u9644 artifactKind/fromVersion/expectedFromVersions/notes\uFF09";
+      const shapeError = "body \u5FC5\u987B\u4E14\u53EA\u80FD\u5305\u542B version/platform/sha256/size\uFF08\u53EF\u9644 artifactKind/fromVersion/expectedFromVersions/notes/scope\uFF09";
       const requiredKeys = [
         "version",
         "platform",
@@ -538,7 +562,8 @@ var require_update = __commonJS({
         "artifactKind",
         "fromVersion",
         "expectedFromVersions",
-        "notes"
+        "notes",
+        "scope"
       ];
       if (!isRecord3(value2) || Object.keys(value2).some((key) => !allowedKeys.includes(key)) || requiredKeys.some((key) => !Object.keys(value2).includes(key))) {
         throw new Error(shapeError);
@@ -587,6 +612,12 @@ var require_update = __commonJS({
         const notes = parseReleaseNotes2(value2.notes);
         if (notes !== void 0) {
           result.notes = notes;
+        }
+      }
+      if (value2.scope !== void 0) {
+        const scope = parseReleaseScope2(value2.scope);
+        if (scope !== void 0) {
+          result.scope = scope;
         }
       }
       return result;
@@ -770,6 +801,17 @@ var require_update = __commonJS({
       }
       return out;
     }
+    var LAUNCHER_VERSION_RE = /^\d+\.\d+\.\d+$/;
+    function parseLauncherVersion(value2) {
+      if (typeof value2 !== "string") {
+        throw new Error("launcherVersion \u5E94\u4E3A x.y.z \u5B57\u7B26\u4E32");
+      }
+      const trimmed = value2.trim();
+      if (!LAUNCHER_VERSION_RE.test(trimmed)) {
+        throw new Error("launcherVersion \u683C\u5F0F\u5E94\u4E3A x.y.z");
+      }
+      return trimmed;
+    }
     function isReleaseArchiveAvailable(archive) {
       return Boolean(archive && (archive.availability === void 0 || archive.availability === "available"));
     }
@@ -788,6 +830,9 @@ var require_update = __commonJS({
       return release_target_js_1.REQUIRED_RELEASE_PLATFORMS.every((platform) => isArchiveComplete(archives[platform]));
     }
     function isCatchUpTarget(release) {
+      if (release.scope === "server-only") {
+        return false;
+      }
       if (release.status !== ReleaseStatus2.UPDATING_CLIENTS && release.status !== ReleaseStatus2.DONE) {
         return false;
       }
@@ -2634,6 +2679,9 @@ var require_machine_register = __commonJS({
       }
       if (value2.launcherFeatures !== void 0) {
         result.launcherFeatures = (0, update_js_1.parseLauncherFeatures)(value2.launcherFeatures);
+      }
+      if (value2.launcherVersion !== void 0) {
+        result.launcherVersion = (0, update_js_1.parseLauncherVersion)(value2.launcherVersion);
       }
       if (value2.installation !== void 0) {
         result.installation = parseMachineInstallation(value2.installation);
@@ -5692,6 +5740,8 @@ function createReleasesApi(client) {
       });
       if (input.notes)
         params.set("notes", input.notes);
+      if (input.scope)
+        params.set("scope", input.scope);
       const result = await client.requestRaw("POST", `/api/releases/upload?${params.toString()}`, {
         body: input.archive,
         headers: {
@@ -19213,6 +19263,7 @@ function formatClientsSummary(clients, targetVersion = null) {
     cpu: formatPercent(client.cpuPercent),
     mem: formatPercent(client.memPercent),
     version: client.clientVersion,
+    launcher: client.launcherVersion ?? "-",
     // 落后判定以服务端上报的 clientVersion 与当前补更目标比对，不做本地推断
     outdated: targetVersion === null ? "\u2014" : client.clientVersion === targetVersion ? "no" : "yes",
     privilege: formatPrivilegeSummary(client),
@@ -19230,6 +19281,7 @@ function formatClientsSummary(clients, targetVersion = null) {
       "cpu",
       "mem",
       "version",
+      "launcher",
       "outdated",
       "privilege",
       "network"
@@ -19303,7 +19355,7 @@ function releaseUsage() {
     "  vcpdeck release status <version> [--env=<name>]",
     "  vcpdeck release wait <version> [--env=<name>] [--timeout=<seconds>]",
     "  vcpdeck release retry <client> [--version=<version>] [--env=<name>] [--json]",
-    "  vcpdeck release upload <universal.zip | win-x64.zip linux-x64.zip> [--notes=<text> | --notes-file=<path>] [--env=<name>] [--wait] [--timeout=<seconds>]",
+    "  vcpdeck release upload <universal.zip | win-x64.zip linux-x64.zip> [--scope=all|server-only] [--notes=<text> | --notes-file=<path>] [--env=<name>] [--wait] [--timeout=<seconds>]",
     "  \u517C\u5BB9\u76F4\u8FDE: \u6DFB\u52A0 --server=<url> [--username=<name> --password=<value>]"
   ].join("\n");
 }
@@ -19360,6 +19412,7 @@ async function runUploadCommand(argv, context) {
       "username",
       "password",
       "timeout",
+      "scope",
       "notes",
       "notes-file"
     ],
@@ -19372,10 +19425,11 @@ async function runUploadCommand(argv, context) {
     throw new Error("--timeout \u4EC5\u4E0E --wait \u4E00\u8D77\u4F7F\u7528");
   }
   const version = platformOfFile(positionals[0]).version;
+  const scope = (0, import_shared7.parseReleaseScope)(stringOption(options, "scope"));
   const log = context.log ?? console.log;
   const notes = await resolveUploadNotes(version, options, context.paths?.cwd ?? process.cwd(), log);
   const environment = await resolveCommandEnvironment(options, context);
-  const client = await uploadRelease(positionals, environment, log, context, notes);
+  const client = await uploadRelease(positionals, environment, log, context, notes, scope);
   if (options.wait) {
     await waitForRelease(client, version, parseTimeoutSeconds(options), log, context);
   } else {
@@ -19488,7 +19542,7 @@ async function resolveCommandEnvironment(options, context) {
     processEnv: context.processEnv
   });
 }
-async function uploadRelease(zipPaths, environment, log, context, notes) {
+async function uploadRelease(zipPaths, environment, log, context, notes, scope) {
   log(formatEnvironmentSummary(environment));
   const client = await createAuthenticatedClient(environment);
   const archives = zipPaths.map(platformOfFile);
@@ -19500,8 +19554,12 @@ async function uploadRelease(zipPaths, environment, log, context, notes) {
   const muslItems = ordered.filter(({ archive }) => uploadOrderRank(archive) === 0);
   const deltaItems = ordered.filter(({ archive }) => uploadOrderRank(archive) === 1);
   const fullItems = ordered.filter(({ archive }) => uploadOrderRank(archive) === 2);
+  const scopeOption = scope === "server-only" ? { scope } : {};
   for (const { zipPath, archive } of muslItems) {
-    await uploadOne(client, zipPath, log, context, archive);
+    await uploadOne(client, zipPath, log, context, {
+      ...archive,
+      ...scopeOption
+    });
   }
   if (deltaItems.length > 0) {
     let nextDeltaIndexAvailable2 = function() {
@@ -19512,7 +19570,10 @@ async function uploadRelease(zipPaths, environment, log, context, notes) {
     const workers = Array.from({ length: Math.min(PRE_FULL_UPLOAD_CONCURRENCY, deltaItems.length) }, async () => {
       while (nextDeltaIndexAvailable2()) {
         const { zipPath, archive } = deltaItems[deltaIndex++];
-        await uploadOne(client, zipPath, log, context, archive);
+        await uploadOne(client, zipPath, log, context, {
+          ...archive,
+          ...scopeOption
+        });
       }
     });
     await Promise.all(workers);
@@ -19524,7 +19585,8 @@ async function uploadRelease(zipPaths, environment, log, context, notes) {
     await uploadOne(client, zipPath, log, context, {
       ...archive,
       expectedFromVersions: isFirstFull ? expectedFromVersions : void 0,
-      ...notes ? { notes } : {}
+      ...notes ? { notes } : {},
+      ...scopeOption
     });
   }
   log("[vcpdeck] \u4E0A\u4F20\u5B8C\u6210\uFF08\u6784\u4EF6\u9F50\u5907\u540E\u670D\u52A1\u7AEF\u81EA\u52A8\u5F00\u59CB\u66F4\u65B0\uFF09");
@@ -19591,12 +19653,14 @@ async function findRelease(client, version, signal) {
 }
 function formatReleaseSummary(release, serverVersion, clientNames = /* @__PURE__ */ new Map()) {
   const counts = countClientStates(release);
+  const isServerOnly = release.scope === "server-only";
   const lines = [
     `\u7248\u672C: ${release.version}`,
     `Server: ${serverVersion}`,
     `Release: ${release.status}`,
+    ...isServerOnly ? ["\u4F5C\u7528\u57DF: server-only\uFF08\u4EC5\u66F4\u65B0 Server\uFF0C\u8DF3\u8FC7 Client\uFF09"] : [],
     ...release.notes ? [`\u8BF4\u660E: ${release.notes}`] : [],
-    `\u5BA2\u6237\u7AEF: \u6210\u529F ${counts.done} \xB7 \u5931\u8D25 ${counts.failed} \xB7 \u8FDB\u884C\u4E2D ${counts.updating} \xB7 \u5F85\u66F4\u65B0 ${counts.pending}`
+    isServerOnly ? "\u5BA2\u6237\u7AEF: \u5DF2\u8DF3\u8FC7\uFF08server-only\uFF09" : `\u5BA2\u6237\u7AEF: \u6210\u529F ${counts.done} \xB7 \u5931\u8D25 ${counts.failed} \xB7 \u8FDB\u884C\u4E2D ${counts.updating} \xB7 \u5F85\u66F4\u65B0 ${counts.pending}`
   ];
   const entries = Object.entries(release.clientStates).sort(([a], [b]) => a.localeCompare(b));
   if (entries.length > 0) {
@@ -19751,7 +19815,7 @@ function sha256File(path) {
   });
 }
 async function uploadOne(client, zipPath, log, context, archive) {
-  const { version, platform, artifactKind, fromVersion, expectedFromVersions, notes } = archive;
+  const { version, platform, artifactKind, fromVersion, expectedFromVersions, notes, scope } = archive;
   const sha256 = await sha256File(zipPath);
   const { size } = await (0, import_promises4.stat)(zipPath);
   log(`[vcpdeck] \u4E0A\u4F20 ${zipPath} (${(size / 1024 / 1024).toFixed(1)} MB, ${platform}, sha256=${sha256.slice(0, 12)}\u2026)`);
@@ -19765,7 +19829,8 @@ async function uploadOne(client, zipPath, log, context, archive) {
       artifactKind,
       fromVersion,
       expectedFromVersions,
-      ...notes ? { notes } : {}
+      ...notes ? { notes } : {},
+      ...scope === "server-only" ? { scope } : {}
     });
   } catch (error) {
     if (!(error instanceof VcpDeckApiError))
@@ -19773,6 +19838,9 @@ async function uploadOne(client, zipPath, log, context, archive) {
     const olderServer = error.status === 404 || error.status === 400 && error.message.includes("version/platform/sha256/size");
     if (!olderServer)
       throw error;
+    if (scope === "server-only") {
+      throw new Error("\u76EE\u6807 Server \u7248\u672C\u8FC7\u65E7\uFF0C\u4E0D\u652F\u6301 --scope=server-only\uFF1B\u8BF7\u5148\u5347\u7EA7 Server \u6216\u53BB\u6389 --scope=server-only");
+    }
     if (artifactKind === "delta") {
       log(`[vcpdeck] \u65E7 Server \u4E0D\u652F\u6301\u589E\u91CF\u6784\u4EF6\uFF0C\u8DF3\u8FC7 ${platform} \u7684 ${fromVersion} \u589E\u91CF\u5305`);
       return null;
@@ -19825,7 +19893,7 @@ async function uploadOne(client, zipPath, log, context, archive) {
     return session.release;
   }
   if (session.mode === "server") {
-    return legacyUpload(client, zipPath, version, platform, sha256, notes);
+    return legacyUpload(client, zipPath, version, platform, sha256, notes, scope);
   }
   if (session.mode !== "direct") {
     throw new Error("Server \u8FD4\u56DE\u672A\u77E5 Release \u4E0A\u4F20\u6A21\u5F0F");
@@ -19834,12 +19902,13 @@ async function uploadOne(client, zipPath, log, context, archive) {
   const { release } = await client.releases.completeUploadSession(session.sessionId, size);
   return release;
 }
-async function legacyUpload(client, zipPath, version, platform, sha256, notes) {
+async function legacyUpload(client, zipPath, version, platform, sha256, notes, scope) {
   const { release } = await client.releases.upload({
     version,
     platform,
     sha256,
     ...notes ? { notes } : {},
+    ...scope === "server-only" ? { scope } : {},
     archive: (0, import_node_fs3.createReadStream)(zipPath),
     duplex: "half"
   });
@@ -20407,7 +20476,7 @@ function helpText() {
     "Release:",
     "  vcpdeck release status <version> [--env=<name>]",
     "  vcpdeck release wait <version> [--env=<name>] [--timeout=<seconds>]",
-    "  vcpdeck release upload <universal.zip | win-x64.zip linux-x64.zip> [--notes=<text> | --notes-file=<path>] [--env=<name>] [--wait] [--timeout=<seconds>]",
+    "  vcpdeck release upload <universal.zip | win-x64.zip linux-x64.zip> [--scope=all|server-only] [--notes=<text> | --notes-file=<path>] [--env=<name>] [--wait] [--timeout=<seconds>]",
     "  \u517C\u5BB9\u76F4\u8FDE: \u6DFB\u52A0 --server=<url> [--username=<name> --password=<value>]",
     "",
     "Shell \u8865\u5168:",

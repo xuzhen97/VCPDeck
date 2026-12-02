@@ -104,6 +104,7 @@ function formatClientsSummary(
 		cpu: formatPercent(client.cpuPercent),
 		mem: formatPercent(client.memPercent),
 		version: client.clientVersion,
+		launcher: client.launcherVersion ?? "-",
 		// 落后判定以服务端上报的 clientVersion 与当前补更目标比对，不做本地推断
 		outdated:
 			targetVersion === null
@@ -129,6 +130,7 @@ function formatClientsSummary(
 			"cpu",
 			"mem",
 			"version",
+			"launcher",
 			"outdated",
 			"privilege",
 			"network",

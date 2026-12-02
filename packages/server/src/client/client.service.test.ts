@@ -797,7 +797,7 @@ describe("ClientService iStoreOS musl/procd 投影（ADR-0065）", () => {
 		expect(status.releasePlatform).toBe("linux-x64-musl");
 	});
 
-	it("register 与 listAll/listOnline 透传并过滤损坏的 launcherFeatures", async () => {
+	it("register 与 listAll/listOnline 透传并过滤损坏的 launcherFeatures 与 launcherVersion（含离线保留）", async () => {
 		const prisma = prismaMock() as never;
 		const service = new ClientService(prisma);
 
@@ -805,6 +805,7 @@ describe("ClientService iStoreOS musl/procd 投影（ADR-0065）", () => {
 			{
 				...registerDto,
 				launcherFeatures: ["universal-layout", "deps-cache"],
+				launcherVersion: "0.28.0",
 			},
 			"socket-lf",
 		);
@@ -817,25 +818,33 @@ describe("ClientService iStoreOS musl/procd 投影（ADR-0065）", () => {
 			callArg?.create?.capabilityDetails ?? "{}",
 		) as Record<string, unknown>;
 		expect(stored.launcherFeatures).toEqual(["universal-layout", "deps-cache"]);
+		expect(stored.launcherVersion).toBe("0.28.0");
 
 		const findMany = vi.fn().mockResolvedValue([
 			{
 				...clientRow,
-				online: true,
+				online: false,
 				capabilityDetails: JSON.stringify({
 					launcherFeatures: ["universal-layout"],
+					launcherVersion: "0.28.0",
 				}),
 			},
 			{
 				...clientRow,
 				id: "c2",
 				online: true,
-				capabilityDetails: JSON.stringify({ launcherFeatures: ["bad-feature"] }),
+				capabilityDetails: JSON.stringify({
+					launcherFeatures: ["bad-feature"],
+					launcherVersion: "invalid",
+				}),
 			},
 		]);
 		const listService = new ClientService(prismaMock({ findMany }) as never);
-		const online = await listService.listOnline();
-		expect(online[0]?.launcherFeatures).toEqual(["universal-layout"]);
-		expect(online[1]?.launcherFeatures).toBeUndefined();
+		const all = await listService.listAll();
+		expect(all[0]?.online).toBe(false);
+		expect(all[0]?.launcherFeatures).toEqual(["universal-layout"]);
+		expect(all[0]?.launcherVersion).toBe("0.28.0");
+		expect(all[1]?.launcherFeatures).toBeUndefined();
+		expect(all[1]?.launcherVersion).toBeUndefined();
 	});
 });

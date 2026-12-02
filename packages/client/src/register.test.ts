@@ -323,9 +323,17 @@ describe("getRegisterInfo", () => {
 	it("环境变量 VCPDECK_LAUNCHER_FEATURES 只上报白名单内的 Launcher 特性", () => {
 		const info = getRegisterInfo(undefined, undefined, {
 			VCPDECK_LAUNCHER_FEATURES: "universal-layout, future-feature, deps-cache, universal-layout",
+			VCPDECK_LAUNCHER_VERSION: "0.28.0",
 		});
 		expect(info.launcherFeatures).toEqual(["universal-layout", "deps-cache"]);
+		expect(info.launcherVersion).toBe("0.28.0");
 		expect(getRegisterInfo(undefined, undefined, {}).launcherFeatures).toBeUndefined();
+		expect(getRegisterInfo(undefined, undefined, {}).launcherVersion).toBeUndefined();
+		expect(
+			getRegisterInfo(undefined, undefined, {
+				VCPDECK_LAUNCHER_VERSION: "bad-ver",
+			}).launcherVersion,
+		).toBeUndefined();
 	});
 
 	it("序列化结果不包含本地路径或凭据", () => {

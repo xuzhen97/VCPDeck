@@ -1,3 +1,4 @@
+import { ReleaseStatus, ReleaseUploadErrorCode } from "@vcpdeck/shared";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ReleaseUploadService } from "./release-upload.service.js";
 
@@ -730,8 +731,47 @@ describe("ReleaseUploadService", () => {
 			expect(f.releases.create).toHaveBeenCalledWith(
 				expect.objectContaining({
 					notes: "新增发版说明\n优化详情显示",
+					scope: "all",
 				}),
 			);
+		});
+
+		it("直传会话透传 server-only scope 并在 reconcileArchives 落库 Release", async () => {
+			const f = fixture();
+			await f.service.createSession({
+				...input,
+				platform: "universal",
+				scope: "server-only",
+			});
+			const sessionId = f.getRow().id as string;
+			await f.service.completeSession(sessionId, 100);
+			expect(f.releases.create).toHaveBeenCalledWith(
+				expect.objectContaining({
+					scope: "server-only",
+				}),
+			);
+		});
+
+		it("同版本已存在不同 scope 的 Release 时拒绝创建会话", async () => {
+			const f = fixture();
+			f.releases.findByVersion.mockResolvedValueOnce({
+				version: input.version,
+				scope: "all",
+				status: ReleaseStatus.UPLOADED,
+				archives: {},
+				clientStates: {},
+				createdAt: "2026-12-02T00:00:00.000Z",
+				updatedAt: "2026-12-02T00:00:00.000Z",
+			});
+			await expect(
+				f.service.createSession({
+					...input,
+					platform: "universal",
+					scope: "server-only",
+				}),
+			).rejects.toMatchObject({
+				code: ReleaseUploadErrorCode.SESSION_CONFLICT,
+			});
 		});
 	});
 });

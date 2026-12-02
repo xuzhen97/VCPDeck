@@ -76,6 +76,9 @@ export const ReleaseArtifactErrorCode = {
 	ASSEMBLE_FAILED: "ASSEMBLE_FAILED",
 	RELEASE_ARTIFACTS_INCOMPLETE: "RELEASE_ARTIFACTS_INCOMPLETE",
 	DEPS_INSTALL_FAILED: "DEPS_INSTALL_FAILED",
+	DOWNLOAD_FAILED: "DOWNLOAD_FAILED",
+	SHA256_MISMATCH: "SHA256_MISMATCH",
+	EXTRACT_FAILED: "EXTRACT_FAILED",
 } as const;
 
 /** 目标机运行依赖交付模式（ADR-0067）。 */
@@ -222,6 +225,33 @@ export const ReleaseRetryErrorCode = {
 	RETRY_NOT_ALLOWED: "RELEASE_RETRY_NOT_ALLOWED",
 } as const;
 
+/** 发版作用域枚举：all（更新 Server 与全部 Client）、server-only（仅更新 Server，跳过 Client）。 */
+export const RELEASE_SCOPES = ["all", "server-only"] as const;
+
+/** 发版作用域（ADR-0069）。 */
+export type ReleaseScope = (typeof RELEASE_SCOPES)[number];
+
+/** 严格解析可选发版作用域；未知值或非字符串抛错，缺省返回 undefined。 */
+export function parseReleaseScope(value: unknown): ReleaseScope | undefined {
+	if (value === undefined || value === null) return undefined;
+	if (typeof value !== "string") {
+		throw new Error("scope 应为 all 或 server-only");
+	}
+	const trimmed = value.trim();
+	if (!trimmed) return undefined;
+	if (trimmed !== "all" && trimmed !== "server-only") {
+		throw new Error("scope 应为 all 或 server-only");
+	}
+	return trimmed;
+}
+
+/** 归一化 Release 作用域（存量记录缺省视为 all）。 */
+export function resolveReleaseScope(
+	release: Pick<ReleaseInfo, "scope">,
+): ReleaseScope {
+	return release.scope === "server-only" ? "server-only" : "all";
+}
+
 /** 发版说明最大字符数（同时兼顾直传 JSON 与 legacy 查询串限制）。 */
 export const RELEASE_NOTES_MAX_LENGTH = 2_000;
 
@@ -253,6 +283,8 @@ export interface ReleaseUploadCreateInput {
 	expectedFromVersions?: string[];
 	/** 发版说明（本次发版变更内容摘要；可选） */
 	notes?: string;
+	/** 发版作用域（默认 all；server-only 仅更新 Server 并跳过 Client，ADR-0069） */
+	scope?: ReleaseScope;
 }
 
 /** 外部 Provider 的单个直传分片。 */
@@ -278,7 +310,7 @@ export function parseReleaseUploadCreateInput(
 	value: unknown,
 ): ReleaseUploadCreateInput {
 	const shapeError =
-		"body 必须且只能包含 version/platform/sha256/size（可附 artifactKind/fromVersion/expectedFromVersions/notes）";
+		"body 必须且只能包含 version/platform/sha256/size（可附 artifactKind/fromVersion/expectedFromVersions/notes/scope）";
 	const requiredKeys: readonly string[] = [
 		"version",
 		"platform",
@@ -291,6 +323,7 @@ export function parseReleaseUploadCreateInput(
 		"fromVersion",
 		"expectedFromVersions",
 		"notes",
+		"scope",
 	];
 	if (
 		!isRecord(value) ||
@@ -369,6 +402,12 @@ export function parseReleaseUploadCreateInput(
 		const notes = parseReleaseNotes(value.notes);
 		if (notes !== undefined) {
 			result.notes = notes;
+		}
+	}
+	if (value.scope !== undefined) {
+		const scope = parseReleaseScope(value.scope);
+		if (scope !== undefined) {
+			result.scope = scope;
 		}
 	}
 	return result;
@@ -649,6 +688,20 @@ export function parseLauncherFeatures(value: unknown): LauncherFeature[] {
 	return out;
 }
 
+const LAUNCHER_VERSION_RE = /^\d+\.\d+\.\d+$/;
+
+/** 严格解析 Launcher 语义化版本号（x.y.z）；非法值或非字符串抛错。 */
+export function parseLauncherVersion(value: unknown): string {
+	if (typeof value !== "string") {
+		throw new Error("launcherVersion 应为 x.y.z 字符串");
+	}
+	const trimmed = value.trim();
+	if (!LAUNCHER_VERSION_RE.test(trimmed)) {
+		throw new Error("launcherVersion 格式应为 x.y.z");
+	}
+	return trimmed;
+}
+
 /** 可用发布构件（旧记录允许缺失 availability）。 */
 export type ReleaseArchiveAvailableInfo = ReleaseArchiveBase & {
 	/** 旧 Release JSON 缺失该字段时按 available 兼容解析。 */
@@ -752,6 +805,9 @@ export function hasAllReleaseArchives(release: ReleaseInfo): boolean {
  * 这是 Server 与 CLI 共用的唯一判定，避免两端各自复制规则产生偏差。
  */
 export function isCatchUpTarget(release: ReleaseInfo): boolean {
+	if (release.scope === "server-only") {
+		return false;
+	}
 	if (
 		release.status !== ReleaseStatus.UPDATING_CLIENTS &&
 		release.status !== ReleaseStatus.DONE
@@ -843,6 +899,8 @@ export interface ReleaseInfo {
 	/** 平台 -> 构件信息（上传两个平台后完整；缺失平台的目标机无法更新） */
 	archives: Partial<Record<ReleasePlatform, ReleaseArchiveInfo>>;
 	status: ReleaseStatus;
+	/** 发版作用域（all：更新 Server 与 Client；server-only：仅更新 Server，缺省按 all） */
+	scope?: ReleaseScope;
 	/** 发版说明（本次发版变更内容摘要；可为空） */
 	notes?: string | null;
 	errorMessage?: string | null;

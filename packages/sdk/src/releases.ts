@@ -4,6 +4,7 @@ import type {
 	ReleaseCleanupRunResult,
 	ReleaseInfo,
 	ReleasePlatform,
+	ReleaseScope,
 	ReleaseUploadCreateInput,
 	ReleaseUploadPart,
 	ReleaseUploadSession,
@@ -23,6 +24,7 @@ export interface ReleaseUploadInput {
 	sha256: string;
 	archive: BodyInit;
 	notes?: string;
+	scope?: ReleaseScope;
 	contentType?: string;
 	/** Node.js Readable 等流式 body 需要设置为 half。 */
 	duplex?: "half";
@@ -100,6 +102,7 @@ export function createReleasesApi(
 				sha256: input.sha256,
 			});
 			if (input.notes) params.set("notes", input.notes);
+			if (input.scope) params.set("scope", input.scope);
 			const result = await client.requestRaw<{ release: ReleaseInfo }>(
 				"POST",
 				`/api/releases/upload?${params.toString()}`,

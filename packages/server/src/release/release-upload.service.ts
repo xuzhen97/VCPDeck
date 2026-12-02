@@ -109,6 +109,8 @@ type ReleaseUploadSessionRow = {
 	fromVersion: string;
 	/** 该版本声明应齐备的 delta 基线集合，JSON 数组文本；仅首个 full 会话写入。 */
 	expectedFromVersions: string;
+	/** 发版作用域（all | server-only，暂存并落库 Release）。 */
+	scope?: string | null;
 	/** 发版说明（暂存，reconcileArchives 落库 Release）。 */
 	notes?: string | null;
 	sha256: string;
@@ -147,6 +149,7 @@ type ReleaseUploadSessionDelegate = {
 			artifactKind: string;
 			fromVersion: string;
 			expectedFromVersions: string;
+			scope: string;
 			notes: string | null;
 			sha256: string;
 			size: number;
@@ -219,7 +222,14 @@ export class ReleaseUploadService {
 
 		const backend = await this.storage.getBackendConfig();
 		if (backend.kind !== "alibaba") return { mode: "server" };
+		const scope = input.scope ?? "all";
 		const existingRelease = await this.releases.findByVersion(input.version);
+		if (existingRelease && (existingRelease.scope ?? "all") !== scope) {
+			throw new ReleaseUploadError(
+				ReleaseUploadErrorCode.SESSION_CONFLICT,
+				`release ${input.version} 作用域为 ${existingRelease.scope ?? "all"}，与请求的 ${scope} 冲突`,
+			);
+		}
 		const existingArchive = existingRelease?.archives[platform];
 		// 全量会话按平台整体判重；增量会话只与同平台同一基线版本判重，
 		// 否则已登记的同平台 full 会把后续 delta 会话全部挡住。
@@ -265,11 +275,12 @@ export class ReleaseUploadService {
 			if (
 				existing.sha256 !== input.sha256 ||
 				existing.size !== input.size ||
-				existing.provider !== "alibaba"
+				existing.provider !== "alibaba" ||
+				(existing.scope ?? "all") !== scope
 			) {
 				throw new ReleaseUploadError(
 					ReleaseUploadErrorCode.SESSION_CONFLICT,
-					"同版本平台已有不同构件的上传会话",
+					"同版本平台已有不同构件或作用域的上传会话",
 				);
 			}
 			if (
@@ -308,6 +319,7 @@ export class ReleaseUploadService {
 				artifactKind,
 				fromVersion,
 				expectedFromVersions: JSON.stringify(input.expectedFromVersions ?? []),
+				scope,
 				notes: input.notes ?? null,
 				sha256: input.sha256,
 				size: input.size,
@@ -457,6 +469,11 @@ export class ReleaseUploadService {
 			ready.find((session) => typeof session.notes === "string" && session.notes)?.notes ??
 			row.notes ??
 			undefined;
+		const scope =
+			ready.some((session) => session.scope === "server-only") ||
+			row.scope === "server-only"
+				? ("server-only" as const)
+				: ("all" as const);
 		const archives: Record<string, ServerReleaseArchiveInfo> = {};
 		for (const platform of RELEASE_PLATFORMS) {
 			const full = ready.find(
@@ -513,6 +530,7 @@ export class ReleaseUploadService {
 		return this.releases.create({
 			version: row.version,
 			archives,
+			scope,
 			...(notes ? { notes } : {}),
 			createdByName: row.createdByName ?? undefined,
 			createdVia: row.createdVia ?? undefined,

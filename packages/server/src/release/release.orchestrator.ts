@@ -275,6 +275,17 @@ export class ReleaseOrchestrator {
 				);
 				return;
 			}
+			if (active.scope === "server-only") {
+				await this.releases.transitionStatus(
+					active.version,
+					ReleaseStatus.DONE,
+				);
+				console.log(
+					`[release] ${active.version} 为 server-only 发版，已跳过客户端更新阶段`,
+				);
+				void this.cleanup?.runAutomatic("release_done");
+				return;
+			}
 			await this.releases.transitionStatus(
 				active.version,
 				ReleaseStatus.UPDATING_CLIENTS,
@@ -339,6 +350,12 @@ export class ReleaseOrchestrator {
 			throw new ReleaseError(
 				ReleaseRetryErrorCode.NOT_FOUND,
 				`release ${version} 不存在`,
+			);
+		}
+		if (release.scope === "server-only") {
+			throw new ReleaseError(
+				ReleaseRetryErrorCode.RETRY_NOT_ALLOWED,
+				`release ${version} 为 server-only 作用域，不更新客户端`,
 			);
 		}
 		const entry = release.clientStates[clientId];

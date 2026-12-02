@@ -144,7 +144,8 @@ linux frp 裸 ELF 在打包时从 `.gz` 包装内存解压注入 zip（开发机
 stateDiagram-v2
     [*] --> uploaded: 上传并登记（按平台，两平台齐备才可进入更新）
     uploaded --> updating_server: 编排开始
-    updating_server --> updating_clients: 新 Server 版本匹配并恢复
+    updating_server --> updating_clients: 新 Server 版本匹配并恢复（scope=all）
+    updating_server --> done: 新 Server 版本匹配并恢复（scope=server-only，跳过 Client）
     updating_clients --> done: 在线 Client 阶段结束
     uploaded --> failed: 启动编排失败
     updating_server --> failed: prepare/drain/apply/版本恢复失败
@@ -163,7 +164,7 @@ pending → updating → done | failed
 
 当前语义：
 
-- Server 更新成功后才进入 Client 阶段；
+- Server 更新成功后才进入 Client 阶段；若 Release 显式声明 `scope=server-only`（ADR-0069），Server 探活版本一致后直接进入 `done`、跳过全部 Client 推送并拒绝 `retryClient`，同时不纳入 `isCatchUpTarget` / `OUTDATED` 补更基线；
 - 在线 Client 按在线列表串行更新，每台等待重连、明确失败或超时；
 - Client 阶段期间以旧版本注册的 Client 进入内存去重补更集合；每批更新完成后重新读取在线列表，并在阶段结束前补偿处理新增或遗漏的旧版本 Client；
 - 单台 Client 失败不会阻止后续 Client，Release 最终仍可为 `done`；
@@ -221,7 +222,7 @@ sequenceDiagram
 
 Server/Client 在 `/apply` 返回后不再把「本进程未被接管」立即落库/上报失败：连接被 Launcher 掐断与进程存活无法可靠区分，终局以新进程重启后的版本对账与 Client 重连注册为准；明确的 Launcher HTTP 错误仍会标记失败。
 
-下载入口统一为 `GET /api/releases/:version/file?platform=`（ADR-0019）：Local 后端直接 `sendFile`；外部存储后端由 Server 持凭证换取临时直链并 **302** 到直链（目标机 `fetch` 自动跟随，字节流直连存储不占 Server 带宽）；直链短时缓存、过期重新换取，短 TTL 不暴露给目标机与协议。archive 进入 `deleting` 后下载返回清理中的稳定错误，进入 `cleaned` 后返回正文已清理错误；两种状态均不会再参与编排、安装或补更。Server 换取 Alibaba 直链遇到网络错误或 HTTP `500/502/503/504` 时最多尝试 3 次；Launcher 从该更新入口下载时，遇到网络错误或 HTTP `502/503/504` 也最多尝试 3 次，每次重新请求更新入口以换取新的临时直链。确定性 `4xx`、URL 校验、SHA-256、解压、切换和探活失败不重试，系统没有无限后台重试。
+下载入口统一为 `GET /api/releases/:version/file?platform=`（ADR-0019）：Local 后端直接 `sendFile`；外部存储后端由 Server 持凭证换取临时直链并 **302** 到直链（目标机 `fetch` 自动跟随，字节流直连存储不占 Server 带宽）；直链短时缓存、过期重新换取，短 TTL 不暴露给目标机与协议。archive 进入 `deleting` 后下载返回清理中的稳定错误，进入 `cleaned` 后返回正文已清理错误；两种状态均不会再参与编排、安装或补更。Server 换取 Alibaba 直链遇到网络错误或 HTTP `500/502/503/504` 时最多尝试 3 次；Launcher 从该更新入口下载时，遇到建连网络错误、响应体传输流中断或 HTTP `429/500/502/503/504` 也最多尝试 3 次（每次清理残片后重新请求更新入口换取新的临时直链；本地磁盘错误不重试）。确定性 `4xx`、URL 校验、SHA-256、解压、切换和探活失败不重试，系统没有无限后台重试。Launcher `prepare` 失败按阶段返回独立稳定错误码（`DOWNLOAD_FAILED` / `SHA256_MISMATCH` / `EXTRACT_FAILED` / `DEPS_INSTALL_FAILED` / `ASSEMBLE_FAILED` 等），同时将受控滚动日志落盘到 `<appDir>/launcher.log`（1 MiB 轮转，便于无 journalctl 的 Windows 节点排障）；delta 准入仅对 Linux musl 运行时禁用，避免 Windows `<appDir>/runtime/node` 误跳过增量包。Launcher 启动子进程时注入 `VCPDECK_LAUNCHER_VERSION` 并在 `GET /capabilities` 回报自身版本；Client 注册上报后由 Server 持久化在 `Client.capabilityDetails` JSON 中（离线节点保留最后上报值），供驾驶台「发版」页和 CLI 盘点需要人工升级 Launcher 的节点。
 
 `GET /api/releases/:version/update?platform=&launcher=` 是 ADR-0063 规划的 JSON 更新计划端点，返回 `{url, sha256, size, candidates?}`；当前 Launcher 尚未调用它，属预留入口。该端点只返回计划、绝不 302，`launcher` 必须为 `x.y.z` 且不低于 `MIN_UPDATE_PLAN_LAUNCHER_VERSION`（当前 `0.23.6`，即首个能解析 v2 清单、验签并组装增量的 Launcher）；门槛比较的是 Launcher 自身三段版本，与控制协议号 `CONTROL_PROTOCOL_VERSION` 无关，archive 内可选的 `launcherMinVersion` 再做逐段比较（打包侧当前统一写 `0.0.0`），不满足一律稳定返回 `LAUNCHER_UPGRADE_REQUIRED`；平台构件尚未齐备时返回 `RELEASE_ARTIFACTS_INCOMPLETE`。`candidates` 仅在登记了 delta 时出现，条目为 `{fromVersion, url, sha256, size}`，其 `url` 指回同一 `/file` 入口并带 `fromVersion`。Server 把同样的候选随 `UpdateRequest` 下发给 Client；Client 逐项校验后把相对 `url` 解析为完整地址并随 `/prepare` 转交 Launcher，由 Launcher 按本地 `apps/` 中实际存在的基线自择、都不存在则退回 full。Server 更新自身时同样把本机平台登记的候选随 `/prepare` 下发（此前只给全量 `url`，服务端每次都要下载整包），Launcher 的自选基线与失败降级逻辑与服务端下发给 Client 的路径完全一致。计划响应、`UpdateRequest` 与 `/prepare` 都不携带 Provider key、Token 或完整 archive。**当前没有任何代码请求 `/update`**；后续需决定接线还是删除该端点。
 

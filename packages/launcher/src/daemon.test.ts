@@ -2,8 +2,13 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Daemon, type VersionRetentionLike } from "./daemon.js";
-import { downloadWithRetry } from "./daemon.js";
+import {
+	Daemon,
+	createLauncherLogger,
+	downloadWithRetry,
+	shouldAcceptDelta,
+	type VersionRetentionLike,
+} from "./daemon.js";
 
 const tempDirs: string[] = [];
 
@@ -207,8 +212,70 @@ describe("downloadWithRetry", () => {
 				fetchImpl,
 				async () => {},
 			),
-		).rejects.toThrow();
+		).rejects.toMatchObject({ code: "DOWNLOAD_FAILED" });
 		expect(fetchImpl).toHaveBeenCalledTimes(1);
+	});
+
+	it("响应体传流中途中断时清理残片并重试成功", async () => {
+		const brokenStream = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(new TextEncoder().encode("partial-"));
+				controller.error(new Error("premature close"));
+			},
+		});
+		const fetchImpl = vi
+			.fn()
+			.mockResolvedValueOnce(new Response(brokenStream, { status: 200 }))
+			.mockResolvedValueOnce(new Response("complete-zip", { status: 200 }));
+		const dest = await tempZipPath();
+
+		await downloadWithRetry(
+			"http://server/api/releases/1.2.1/file",
+			dest,
+			fetchImpl,
+			async () => {},
+		);
+
+		expect(fetchImpl).toHaveBeenCalledTimes(2);
+		expect(await readFile(dest, "utf8")).toBe("complete-zip");
+	});
+});
+
+describe("shouldAcceptDelta 与 createLauncherLogger", () => {
+	afterEach(async () => {
+		await Promise.all(
+			tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
+		);
+	});
+
+	it("Windows 即使存在 runtime/node 也允许接收 delta，仅 Linux musl/runtime 禁用", async () => {
+		const { mkdirSync } = await import("node:fs");
+		const dir = await mkdtemp(join(tmpdir(), "launcher-delta-"));
+		tempDirs.push(dir);
+		mkdirSync(join(dir, "runtime", "node"), { recursive: true });
+
+		expect(shouldAcceptDelta(dir, "win32", false)).toBe(true);
+		expect(shouldAcceptDelta(dir, "linux", false)).toBe(false);
+		expect(shouldAcceptDelta(dir, "linux", true)).toBe(false);
+
+		const cleanLinuxDir = await mkdtemp(join(tmpdir(), "launcher-delta-linux-"));
+		tempDirs.push(cleanLinuxDir);
+		expect(shouldAcceptDelta(cleanLinuxDir, "linux", false)).toBe(true);
+		expect(shouldAcceptDelta(cleanLinuxDir, "linux", true)).toBe(false);
+	});
+
+	it("createLauncherLogger 写入 launcher.log 并在超限时滚动到 launcher.log.1", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "launcher-log-"));
+		tempDirs.push(dir);
+		const log = createLauncherLogger(dir, { maxBytes: 80, mirrorConsole: false });
+
+		log("first-line-" + "x".repeat(60));
+		log("second-line");
+
+		const current = await readFile(join(dir, "launcher.log"), "utf8");
+		const rotated = await readFile(join(dir, "launcher.log.1"), "utf8");
+		expect(rotated).toContain("first-line-");
+		expect(current).toContain("second-line");
 	});
 });
 

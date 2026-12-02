@@ -7,9 +7,11 @@ import {
 	VERSION,
 	getClientInstallationCompliance,
 	isReleaseArchiveAvailable,
+	parseLauncherVersion,
 	type ActorContext,
 	type ClientInstallationComplianceReason,
 	type ClientInfo,
+	type ClientLauncherInventoryEntry,
 	type ReleaseArchiveAvailableInfo,
 	type ReleaseInfo,
 	type ReleasePlatform,
@@ -37,6 +39,7 @@ export interface ClientInstallerConfigInfo {
 	updatedByName: string | null;
 	updatedVia: string | null;
 	serverVersion: string;
+	serverLauncherVersion?: string | null;
 	releaseReady: boolean;
 	platforms: Record<ClientInstallerPlatform, { available: boolean; reasonCode?: string }>;
 	/** 系统级部署迁移汇总（ADR-0027）：全部 Client（含离线）按最后有效摘要判定，独立于业务版本 */
@@ -51,6 +54,42 @@ export interface ClientInstallerConfigInfo {
 			reason: ClientInstallationComplianceReason;
 		}>;
 	};
+	/** 全部已注册节点（含离线）的 Launcher 版本与在线状态清单 */
+	launchers?: ClientLauncherInventoryEntry[];
+}
+
+/** 读取 Server 本机 Launcher 注入的版本号；缺失或格式非法返回 null。 */
+function readServerLauncherVersion(
+	env: NodeJS.ProcessEnv = process.env,
+): string | null {
+	const raw = env.VCPDECK_LAUNCHER_VERSION;
+	if (!raw) return null;
+	try {
+		return parseLauncherVersion(raw);
+	} catch {
+		return null;
+	}
+}
+
+/** 汇总全部节点（含离线）的持久化 Launcher 版本，供发版页运维盘点。 */
+function buildLauncherInventory(
+	clients: ClientInfo[],
+): ClientLauncherInventoryEntry[] {
+	return [...clients]
+		.map((client) => ({
+			clientId: client.clientId,
+			name: client.name,
+			os: client.os,
+			online: client.online,
+			clientVersion: client.clientVersion,
+			launcherVersion: client.launcherVersion ?? null,
+			launcherFeatures: client.launcherFeatures ?? [],
+			lastHeartbeatAt: client.lastHeartbeatAt,
+		}))
+		.sort(
+			(a, b) =>
+				Number(b.online) - Number(a.online) || a.name.localeCompare(b.name),
+		);
 }
 
 /** 由最后有效注册摘要计算迁移汇总；只暴露稳定原因，不泄漏 capability 原文。 */
@@ -169,6 +208,7 @@ export class ClientInstallerService {
 			updatedByName: config.updatedByName,
 			updatedVia: config.updatedVia,
 			serverVersion: VERSION,
+			serverLauncherVersion: readServerLauncherVersion(),
 			releaseReady,
 			platforms: {
 				"win-x64": this.platformStatus(
@@ -185,6 +225,7 @@ export class ClientInstallerService {
 				),
 			},
 			migration: buildMigrationSummary(allClients),
+			launchers: buildLauncherInventory(allClients),
 		};
 	}
 

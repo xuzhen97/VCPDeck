@@ -346,4 +346,103 @@ describe("ReleasesPage", () => {
 		expect(screen.queryByText("client_a")).not.toBeInTheDocument();
 		expect(screen.queryByText("client_b")).not.toBeInTheDocument();
 	});
+
+	it("server-only 发版在列表和详情抽屉展示仅 Server 标识与跳过提示", async () => {
+		const user = userEvent.setup();
+		const client = makeClient([
+			release({
+				version: "1.2.2",
+				scope: "server-only",
+				clientStates: {},
+			}),
+		]);
+		render(
+			<MemoryRouter>
+				<SdkProvider client={client}>
+					<AuthProvider>
+						<ReleasesPage />
+					</AuthProvider>
+				</SdkProvider>
+			</MemoryRouter>,
+		);
+
+		expect(await screen.findByText("仅 Server（跳过）")).toBeVisible();
+		await user.click(screen.getByText("1.2.2"));
+		expect(
+			screen.getByText("本次发版为 server-only 作用域，仅更新 Server，跳过 Client 更新"),
+		).toBeVisible();
+	});
+
+	it("展示节点 Launcher 版本盘点（含离线机器）并支持仅离线与待关注筛选", async () => {
+		const user = userEvent.setup();
+		const client = makeClient([release()]);
+		client.clientInstaller.getConfig = vi.fn(async () => ({
+			enabled: false,
+			updatedAt: null,
+			updatedByName: null,
+			updatedVia: null,
+			serverVersion: "1.2.1",
+			serverLauncherVersion: "1.2.1",
+			releaseReady: true,
+			platforms: {
+				"win-x64": { available: true },
+				"linux-x64": { available: true },
+				"linux-x64-musl": { available: true },
+			},
+			migration: migration(),
+			launchers: [
+				{
+					clientId: "c-online",
+					name: "node-up-to-date",
+					os: "linux 6.8",
+					online: true,
+					clientVersion: "1.2.1",
+					launcherVersion: "1.2.1",
+					launcherFeatures: ["universal-layout" as const, "deps-cache" as const],
+					lastHeartbeatAt: "2026-12-02T05:00:00.000Z",
+				},
+				{
+					clientId: "c-offline",
+					name: "node-offline-old",
+					os: "win32 10.0",
+					online: false,
+					clientVersion: "1.2.0",
+					launcherVersion: "0.26.5",
+					launcherFeatures: ["universal-layout" as const],
+					lastHeartbeatAt: "2026-12-01T05:00:00.000Z",
+				},
+				{
+					clientId: "c-legacy",
+					name: "node-unreported",
+					os: "win32 10.0",
+					online: false,
+					clientVersion: "1.2.0",
+					launcherVersion: null,
+					launcherFeatures: ["universal-layout" as const],
+					lastHeartbeatAt: "2026-12-01T01:00:00.000Z",
+				},
+			],
+		}));
+		render(
+			<MemoryRouter>
+				<SdkProvider client={client}>
+					<AuthProvider>
+						<ReleasesPage />
+					</AuthProvider>
+				</SdkProvider>
+			</MemoryRouter>,
+		);
+
+		expect(await screen.findByText("节点 Launcher 版本（含离线）")).toBeVisible();
+		expect(screen.getByText("Launcher 1.2.1")).toBeVisible();
+		expect(screen.getByText("node-up-to-date")).toBeVisible();
+		expect(screen.getByText("node-offline-old")).toBeVisible();
+		expect(screen.getByText("0.26.5")).toBeVisible();
+		expect(screen.getByText("未上报（≥ 0.25.0）")).toBeVisible();
+
+		await user.click(screen.getByRole("button", { name: "仅离线（2）" }));
+		expect(screen.queryByText("node-up-to-date")).not.toBeInTheDocument();
+		expect(screen.getByText("node-offline-old")).toBeVisible();
+		expect(screen.getByText("node-unreported")).toBeVisible();
+	});
 });

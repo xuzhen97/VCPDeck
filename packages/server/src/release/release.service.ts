@@ -14,6 +14,7 @@ import {
 	type ReleaseFailureKind,
 	type ReleaseInfo,
 	type ReleasePlatform,
+	type ReleaseScope,
 	isCatchUpTarget,
 	type ReleaseArchiveAvailableInfo,
 	type ReleaseArchiveDeletingInfo,
@@ -82,6 +83,8 @@ export interface CreateReleaseInput {
 	version: string;
 	/** 平台 -> 构件信息（首次上传至少含一个平台，另一个平台经 addArchive 补充） */
 	archives: Record<string, ServerReleaseArchiveInfo>;
+	/** 发版作用域（默认 all；server-only 仅更新 Server，跳过 Client） */
+	scope?: ReleaseScope;
 	/** 发版说明（本次发版变更内容摘要；可选） */
 	notes?: string | null;
 	/** 上传者（由 AuthGuard 注入） */
@@ -125,6 +128,7 @@ interface ReleaseDbRow {
 	version: string;
 	archives: string;
 	status: string;
+	scope?: string | null;
 	notes?: string | null;
 	errorMessage: string | null;
 	createdByName: string | null;
@@ -348,6 +352,7 @@ export function toReleaseInfo(row: ReleaseDbRow): ReleaseInfo {
 		version: row.version,
 		archives,
 		status: row.status as ReleaseStatus,
+		scope: row.scope === "server-only" ? "server-only" : "all",
 		notes: row.notes ?? null,
 		errorMessage: row.errorMessage,
 		createdByName: row.createdByName,
@@ -391,6 +396,7 @@ export class ReleaseService {
 					),
 				),
 				status: "uploaded",
+				scope: input.scope ?? "all",
 				clientStates: "{}",
 				notes: input.notes ?? null,
 				createdByName: input.createdByName ?? null,
@@ -608,7 +614,11 @@ export class ReleaseService {
 			throw new ReleaseError("RELEASE_NOT_FOUND", `release ${version} 不存在`);
 		}
 		const allowed = ALLOWED_TRANSITIONS[current.status as ReleaseStatus] ?? [];
-		if (!allowed.includes(to)) {
+		const allowServerOnlyDone =
+			current.status === ReleaseStatus.UPDATING_SERVER &&
+			to === ReleaseStatus.DONE &&
+			(current as ReleaseDbRow).scope === "server-only";
+		if (!allowed.includes(to) && !allowServerOnlyDone) {
 			throw new ReleaseError(
 				"RELEASE_INVALID_TRANSITION",
 				`不允许从 ${current.status} 流转到 ${to}`,

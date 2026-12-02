@@ -182,6 +182,7 @@ model Release {
   version      String   @unique
   archives     String   @default("{}") // 平台 -> { sha256, size, fileName }（JSON）
   status       String   @default("uploaded") // uploaded | updating_server | updating_clients | done | failed
+  scope        String   @default("all")      // all | server-only（ADR-0069）
   clientStates String   @default("{}")        // clientId -> { state, reason?, at }（JSON，审计用）
   notes        String?  // 发版说明（本次发版变更内容摘要）
   errorMessage String?
@@ -208,6 +209,7 @@ model ReleaseUploadSession {
   artifactKind        String   @default("full")
   fromVersion         String   @default("")
   expectedFromVersions String  @default("[]")
+  scope               String   @default("all") // all | server-only（ADR-0069）
   notes               String?  // 发版说明（暂存，reconcileArchives 落库 Release）
   sha256              String
   size                Int

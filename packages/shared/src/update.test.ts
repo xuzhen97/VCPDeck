@@ -271,12 +271,46 @@ describe("Release 补更目标判定", () => {
 			version: "0.19.2",
 			createdAt: "2026-10-13T00:00:00.000Z",
 		});
-		expect(selectLatestCatchUpTarget([older, newer])?.version).toBe("0.19.2");
+		const serverOnly = release({
+			version: "0.19.3",
+			scope: "server-only",
+			createdAt: "2026-10-14T00:00:00.000Z",
+		});
+		expect(isCatchUpTarget(serverOnly)).toBe(false);
+		expect(selectLatestCatchUpTarget([older, newer, serverOnly])?.version).toBe(
+			"0.19.2",
+		);
 		expect(selectLatestCatchUpTarget([newer, older])?.version).toBe("0.19.2");
+		expect(selectLatestCatchUpTarget([serverOnly])).toBeNull();
 		expect(selectLatestCatchUpTarget([])).toBeNull();
 		expect(
 			selectLatestCatchUpTarget([release({ status: ReleaseStatus.FAILED })]),
 		).toBeNull();
+	});
+
+	it("parseReleaseScope 与 parseReleaseUploadCreateInput 严格校验 scope", () => {
+		expect(update.parseReleaseScope(undefined)).toBeUndefined();
+		expect(update.parseReleaseScope("all")).toBe("all");
+		expect(update.parseReleaseScope("server-only")).toBe("server-only");
+		expect(() => update.parseReleaseScope("client-only")).toThrow("scope");
+		expect(
+			update.parseReleaseUploadCreateInput({
+				version: "0.28.0",
+				platform: "universal",
+				sha256: "a".repeat(64),
+				size: 100,
+				scope: "server-only",
+			}),
+		).toMatchObject({ scope: "server-only" });
+		expect(() =>
+			update.parseReleaseUploadCreateInput({
+				version: "0.28.0",
+				platform: "universal",
+				sha256: "a".repeat(64),
+				size: 100,
+				scope: "invalid",
+			}),
+		).toThrow("scope");
 	});
 });
 
@@ -426,13 +460,13 @@ describe("清单规范化与 delta 清单解析", () => {
 });
 
 describe("控制协议常量与稳定错误码", () => {
-	it("CONTROL_PROTOCOL_VERSION 为 2 且八个错误码自映射", () => {
+	it("CONTROL_PROTOCOL_VERSION 为 2 且全部错误码自映射", () => {
 		expect(releaseContract.CONTROL_PROTOCOL_VERSION).toBe(2);
 		const codes = releaseContract.ReleaseArtifactErrorCode as Record<
 			string,
 			string
 		>;
-		expect(Object.keys(codes)).toHaveLength(8);
+		expect(Object.keys(codes)).toHaveLength(11);
 		for (const key of [
 			"LAUNCHER_UPGRADE_REQUIRED",
 			"MANIFEST_SIGNATURE_INVALID",
@@ -442,6 +476,9 @@ describe("控制协议常量与稳定错误码", () => {
 			"ASSEMBLE_FAILED",
 			"RELEASE_ARTIFACTS_INCOMPLETE",
 			"DEPS_INSTALL_FAILED",
+			"DOWNLOAD_FAILED",
+			"SHA256_MISMATCH",
+			"EXTRACT_FAILED",
 		]) {
 			expect(codes[key]).toBe(key);
 		}

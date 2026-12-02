@@ -38,6 +38,20 @@ export interface ClientInstallerMigrationSummary {
 	clients: ClientInstallerMigrationEntry[];
 }
 
+/** 节点 Launcher 版本清单条目（含离线机器最后一次上报的持久化版本）。 */
+export interface ClientLauncherInventoryEntry {
+	clientId: string;
+	name: string;
+	os: string;
+	online: boolean;
+	clientVersion: string;
+	/** 最后一次在线上报的 Launcher 版本；未上报（旧 Launcher）为 null */
+	launcherVersion: string | null;
+	/** 最后一次在线上报的 Launcher 特性集合；未上报为空数组 */
+	launcherFeatures: import("./update.js").LauncherFeature[];
+	lastHeartbeatAt: string | null;
+}
+
 /** 认证用户读取的一键安装配置。 */
 export interface ClientInstallerConfigInfo {
 	enabled: boolean;
@@ -45,10 +59,14 @@ export interface ClientInstallerConfigInfo {
 	updatedByName: string | null;
 	updatedVia: string | null;
 	serverVersion: string;
+	/** Server 本机 Launcher 注入的版本号（旧 Launcher 未注入时为 null） */
+	serverLauncherVersion?: string | null;
 	releaseReady: boolean;
 	platforms: Record<ClientInstallerPlatform, ClientInstallerPlatformStatus>;
 	/** 系统级部署迁移汇总（ADR-0027）；独立于业务 Release 版本 */
 	migration: ClientInstallerMigrationSummary;
+	/** 全部已注册节点（含离线）的 Launcher 版本与在线状态清单 */
+	launchers?: ClientLauncherInventoryEntry[];
 }
 
 /** 安装引导器所需的公开、非秘密信息。 */

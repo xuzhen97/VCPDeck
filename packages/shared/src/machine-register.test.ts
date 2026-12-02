@@ -569,15 +569,25 @@ describe("iStoreOS musl/procd 契约（ADR-0065）", () => {
 		).toThrow();
 	});
 
-	it("注册消息可选上报 launcherFeatures，缺省兼容旧端且拒绝未知特性", () => {
+	it("注册消息可选上报 launcherFeatures 与 launcherVersion，缺省兼容旧端且拒绝非法值", () => {
 		const parsed = parseMachineRegister(
-			validRegister({ launcherFeatures: ["universal-layout", "deps-cache"] }),
+			validRegister({
+				launcherFeatures: ["universal-layout", "deps-cache"],
+				launcherVersion: "0.28.0",
+			}),
 		);
 		expect(parsed.launcherFeatures).toEqual(["universal-layout", "deps-cache"]);
+		expect(parsed.launcherVersion).toBe("0.28.0");
 		expect(parseMachineRegister(validRegister()).launcherFeatures).toBeUndefined();
+		expect(parseMachineRegister(validRegister()).launcherVersion).toBeUndefined();
 		expect(() =>
 			parseMachineRegister(
 				validRegister({ launcherFeatures: ["not-in-whitelist"] as never }),
+			),
+		).toThrow();
+		expect(() =>
+			parseMachineRegister(
+				validRegister({ launcherVersion: "v0.28.0" as never }),
 			),
 		).toThrow();
 	});

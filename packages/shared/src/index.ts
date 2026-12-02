@@ -30,6 +30,7 @@ export type {
 	ClientInstallerPlatform,
 	ClientInstallerPlatformStatus,
 	ClientInstallerPreflight,
+	ClientLauncherInventoryEntry,
 } from "./client-installer.js";
 
 // ── 自更新协议 ──
@@ -470,6 +471,8 @@ export interface ClientInfo {
 	releasePlatform?: ReleasePlatform;
 	/** 可选：Client 本机 Launcher 上报的特性（ADR-0067；旧 Client/Launcher 缺省即未报告） */
 	launcherFeatures?: LauncherFeature[];
+	/** 可选：Client 最后一次在线上报的本机 Launcher 版本（x.y.z；离线持久化保留，旧 Launcher 缺省） */
+	launcherVersion?: string;
 	/** 可选：安装模式摘要（旧 Client 缺省表示未报告，不推断为任何模式） */
 	installation?: MachineInstallationStatus;
 	/** 可选：操作者声明的公网地址与备注（ADR-0055；旧 Server 缺省即未补充） */

@@ -94,9 +94,11 @@ node "<vcpdeck-cli>" <domain>        # 查看该命令域的完整子命令与�
    node "<vcpdeck-cli>" release upload \
      <repo>/dist-release/vcpdeck-x.y.z-universal.zip \
      [<repo>/dist-release/vcpdeck-x.y.z-universal-delta-*.zip ...] \
+     [--scope=all|server-only] \
      --notes="<本次发版说明>" \
      --wait --timeout=1800
    ```
    - 也兼容传入传统双平台全量包（`<win-x64.zip> <linux-x64.zip>`）；禁止 `universal` 与分平台包混传。
-   - 构件齐备后 Server 自动依次执行：`Server 自更新探活 → 并发更新在线 Client → 周期对账/补更`。离线 Client 不阻塞 `done`，上线后自动补更。
+   - 若本次发版未修改 Client 代码（纯 Frontend/Server 控制面变更），可显式传 `--scope=server-only`（ADR-0069）：Server 自更新完成后直接进入 `done`，跳过全量 Client 推送且不拉高 Client 补更目标（旧 Server 不支持时 fail closed 拒绝，不会静默降级为全量）。
+   - 构件齐备后 Server 自动依次执行：`Server 自更新探活 → 并发更新在线 Client（server-only 跳过） → 周期对账/补更`。离线 Client 不阻塞 `done`，上线后按最近一次 `scope=all` 的目标自动补更。
 4. **失败与重试**：`release status x.y.z` 查看逐台明细与原因。瞬时失败（重连超时/版本不符/客户端上报失败）按 `15m → 1h → 6h` 自动重试最多 3 次；永久失败（平台不支持或构件缺失）不重试。自动重试耗尽或需立即触发时，经用户确认后执行 `release retry <client>`（离线机器传 `clientId`）。自更新不含 CLI 自身，Launcher 升级另走独立流程。

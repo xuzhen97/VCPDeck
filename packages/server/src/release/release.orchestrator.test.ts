@@ -1390,5 +1390,37 @@ describe("ReleaseOrchestrator", () => {
 			conc.onClientRegistered("c1", "1.2.1");
 			await phase;
 		});
+
+		it("server-only 发版在 Server 探活通过后直接 done 并跳过全部 Client", async () => {
+			const target = releaseInfo({
+				status: ReleaseStatus.UPDATING_SERVER,
+				scope: "server-only",
+			});
+			deps.releases.getActiveRelease.mockResolvedValue(target);
+			deps.channel.listOnlineClients.mockResolvedValue([
+				{ clientId: "c1", clientVersion: "1.1.0", os: "win32 10.0.26200" },
+			]);
+
+			await orchestrator.resumeAfterStartup();
+
+			expect(deps.releases.transitionStatus).toHaveBeenCalledWith(
+				"1.2.1",
+				ReleaseStatus.DONE,
+			);
+			expect(deps.releases.transitionStatus).not.toHaveBeenCalledWith(
+				"1.2.1",
+				ReleaseStatus.UPDATING_CLIENTS,
+			);
+			expect(deps.channel.sendUpdateRequest).not.toHaveBeenCalled();
+		});
+
+		it("server-only 发版拒绝人工 retryClient", async () => {
+			deps.releases.findByVersion.mockResolvedValue(
+				releaseInfo({ status: ReleaseStatus.DONE, scope: "server-only" }),
+			);
+			await expect(orchestrator.retryClient("1.2.1", "c1")).rejects.toThrow(
+				"server-only",
+			);
+		});
 	});
 });

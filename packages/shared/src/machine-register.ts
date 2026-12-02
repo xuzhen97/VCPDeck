@@ -5,6 +5,7 @@ import {
 import { parseReleasePlatform } from "./release-target.js";
 import {
 	parseLauncherFeatures,
+	parseLauncherVersion,
 	type LauncherFeature,
 	type ReleasePlatform,
 } from "./update.js";
@@ -185,6 +186,8 @@ export interface MachineRegister {
 	releasePlatform?: ReleasePlatform;
 	/** 可选：本机 Launcher 上报的受支持特性集合（ADR-0067；旧 Launcher/Client 缺省即未报告） */
 	launcherFeatures?: LauncherFeature[];
+	/** 可选：本机 Launcher 自身构建版本号（x.y.z；旧 Launcher/Client 缺省即未报告） */
+	launcherVersion?: string;
 	/** 可选：安装模式摘要（旧 Client 缺省表示未报告） */
 	installation?: MachineInstallationStatus;
 	/**
@@ -461,6 +464,10 @@ export function parseMachineRegister(value: unknown): MachineRegister {
 
 	if (value.launcherFeatures !== undefined) {
 		result.launcherFeatures = parseLauncherFeatures(value.launcherFeatures);
+	}
+
+	if (value.launcherVersion !== undefined) {
+		result.launcherVersion = parseLauncherVersion(value.launcherVersion);
 	}
 
 	if (value.installation !== undefined) {

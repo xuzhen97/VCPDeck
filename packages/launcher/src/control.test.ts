@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { LauncherPrepareStatus } from "@vcpdeck/shared";
+import { VERSION, type LauncherPrepareStatus } from "@vcpdeck/shared";
 import { createControlServer, runPreStart } from "./control.js";
 
 function makeHandlers() {
@@ -165,6 +165,7 @@ describe("createControlServer", () => {
 		const okRes = await get(control.port, "/capabilities", control.token);
 		expect(okRes.status).toBe(200);
 		expect(await okRes.json()).toEqual({
+			version: VERSION,
 			features: ["universal-layout", "deps-cache"],
 		});
 
