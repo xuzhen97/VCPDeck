@@ -13,6 +13,11 @@ import { ReleaseUploadService } from "./release-upload.service.js";
 import { ReleaseCleanupController } from "./release-cleanup.controller.js";
 import { ReleaseCleanupService } from "./release-cleanup.service.js";
 import { ReleaseCatchUpService } from "./release-catch-up.service.js";
+import { ReleaseBuildAssetsService } from "./release-build-assets.service.js";
+import {
+	ReleaseBuildAssetsController,
+	ReleaseSigningController,
+} from "./release-signing.controller.js";
 
 @Module({
 	imports: [JobModule, ClientModule, StorageModule],
@@ -20,6 +25,8 @@ import { ReleaseCatchUpService } from "./release-catch-up.service.js";
 		ReleaseController,
 		ReleaseUploadController,
 		ReleaseCleanupController,
+		ReleaseSigningController,
+		ReleaseBuildAssetsController,
 		StatusController,
 	],
 	providers: [
@@ -27,6 +34,7 @@ import { ReleaseCatchUpService } from "./release-catch-up.service.js";
 		ReleaseUploadService,
 		ReleaseCleanupService,
 		ReleaseCatchUpService,
+		ReleaseBuildAssetsService,
 		ReleaseOrchestrator,
 		GatewayUpdateChannel,
 		LauncherHttpClient,
@@ -34,6 +42,7 @@ import { ReleaseCatchUpService } from "./release-catch-up.service.js";
 	exports: [
 		ReleaseService,
 		ReleaseCleanupService,
+		ReleaseBuildAssetsService,
 		ReleaseOrchestrator,
 		GatewayUpdateChannel,
 	],

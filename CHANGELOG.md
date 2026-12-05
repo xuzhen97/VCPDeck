@@ -2,6 +2,16 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
+## [Unreleased]
+
+### Added
+
+- **仅凭 CLI Key 跨工作环境打包与自更新（[ADR-0071](docs/adr/0071-server-managed-release-signing-and-build-assets.md)）**：
+  - Server 数据根 `<VCPDECK_APP_DIR|cwd>/data/release/` 新增托管 Ed25519 发布签名私钥（`signing.key`，支持 `VCPDECK_RELEASE_SIGNING_KEY_FILE` 只读覆盖，严格校验符号链接与权限，绝不外泄）、受锁 `musl-pty` 缓存与最近 5 版 sidecar 基线清单；同步将 Express JSON 请求体上限放宽至 2 MiB。
+  - 新增受全局 `AuthGuard` 保护的控制面端点：`GET /api/releases/signing/status`、`POST /api/releases/signing/manifest`、`GET|PUT /api/releases/build-assets/baselines*`、`GET /api/releases/build-assets/musl-pty/{meta,binary}` 与 `PUT /api/releases/build-assets/musl-pty`；SDK 补齐对应方法（含二进制下载 `requestBinary`）。
+  - CLI 新增 `vcpdeck release signing-status` 与 `vcpdeck release seed-musl-pty [<dir>]`，并在 `release upload` 完成后自动将本地 sidecar 基线同步至 Server（兼容旧 Server 温和跳过）。
+  - 打包管线（`pnpm release --version=x.y.z [--env=<name>] [--offline]`）支持在未设本地 `VCPDECK_RELEASE_PRIVATE_KEY_*` 时自动通过 CLI 环境凭据走远程清单签名，并按需自动同步本地 `~/.vcpdeck/musl-pty`（含完整锁与 SHA-256 校验）与最近 3 版历史基线；新增 `pnpm release:ship` 预检并编排一键自更新（拦截运行中僵尸 Job 与未就绪签名状态）。
+
 ## [0.30.0] - 2026-12-05
 
 ### Added

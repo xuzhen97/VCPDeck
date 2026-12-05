@@ -228,7 +228,7 @@ Server/Client 在 `/apply` 返回后不再把「本进程未被接管」立即�
 
 增量包通过同一入口的可选 `fromVersion=x.y.z` 参数下载（即更新计划中 `candidates[].url` 指向的地址）：Server 在 `Release.archives[platform].deltas[]` 中按基线版本定位构件，外部存储后端用该 delta 自己的对象 key 换取直链（与 full 包的 key 相互独立，短 TTL 缓存按对象 key 区分），Local 后端 `sendFile` 到 `vcpdeck-<version>-<platform>-delta-<fromVersion>.zip`。`fromVersion` 缺省或为空串时行为与迁移前逐字一致；非法格式返回 400，找不到对应 delta 返回稳定 404，direct 模式下 delta 缺对象 key（本次改动前上传的存量记录）返回 502 而不静默回落到 full 包——否则 Launcher 会用 delta 的 sha256 校验 full 字节而必然失败。`deltas[].providerKey` 是 Server 内部定位信息，与 `archive.storage.key` 一样在对外投影时剥离，不进入任何 API 响应。
 
-打包侧每次发布除 full zip 外，还写同版本 sidecar 清单 `vcpdeck-<version>-<platform>.manifest.json`（与 zip 平级、仅本地留存）；后续版本以输出目录里最近 3 个历史 sidecar 为基线求差集，产出 `vcpdeck-<version>-<platform>-delta-<fromVersion>.zip`。变更集为空、或变更文件总量不小于全量 zip 时直接跳过，不产无收益的增量包。旧发布包的 `manifest.json` 没有 `files` 字段，不能充当 Launcher 基线，因此首个带 sidecar 的版本不会产出 delta；CLI 按文件名识别 `artifactKind` 与 `fromVersion`，同一版本每平台最多登记 3 个 delta。
+打包侧每次发布除 full zip 外，还写同版本 sidecar 清单 `vcpdeck-<version>-<platform>.manifest.json`（与 zip 平级）；后续版本以输出目录里最近 3 个历史 sidecar 为基线求差集，产出 `vcpdeck-<version>-<platform>-delta-<fromVersion>.zip`。自 ADR-0071 起，若本地输出目录的历史基线不足 3 份，打包脚本会在非 `--offline` 模式下自动向 Server 拉取托管的历史基线（`GET /api/releases/build-assets/baselines`），且 CLI 上传全量包后会自动把新 sidecar 同步至 Server，从而摆脱对原构建机本地磁盘的绑定。变更集为空、或变更文件总量不小于全量 zip 时直接跳过，不产无收益的增量包。旧发布包的 `manifest.json` 没有 `files` 字段，不能充当 Launcher 基线，因此首个带 sidecar 的版本不会产出 delta；CLI 按文件名识别 `artifactKind` 与 `fromVersion`，同一版本每平台最多登记 3 个 delta。
 
 delta 包内的 `delta.json` 必须携带**完整**目标清单（新版本全部路径的 `sha256/size/mode`），包体只放内容变更的文件字节。Launcher 按清单逐条组装：包内有的复制并复核哈希，包内没有的从基线版本目录硬链接后复核哈希，被删除的文件由清单中缺失表达。清单若只列变更集，组装出的目标目录就只剩变更文件（0.23.9 生产事故），切换后 `preStart` 必然失败。
 
@@ -401,13 +401,16 @@ Client 更新自己时（0.23.19 起）用同一套区分，但重试位置不�
 
 签名只覆盖清单（含 `files` 的 sha256/size/mode 列表），不覆盖 archive 字节本身；字节完整性仍由 SHA-256 保证。因此**不能把自动更新描述为对完全不可信发布链路具有来源认证**：签名信任根与 Launcher 自更新通道仍是最高价值目标，需要单独审查。
 
-### 9.1 签名密钥与内置公钥
+### 9.1 签名密钥、远程签发与内置公钥
 
-- 打包侧读取 `VCPDECK_RELEASE_PRIVATE_KEY_PEM`，或 `VCPDECK_RELEASE_PRIVATE_KEY_PATH` 指向的 PEM 文件；两者都缺时打包直接失败，**绝不产出未签名发布包**。
-- 打包流程从私钥派生 SPKI 公钥，经 esbuild `define` 注入 Launcher 单文件 `packages/launcher/src/trusted-key.ts`，包内**只含公钥**；签名与信任根同源，不需要手工替换公钥。
+- **双轨签名源（ADR-0071）**：
+  - 若打包机显式设置了 `VCPDECK_RELEASE_PRIVATE_KEY_PEM` 或 `VCPDECK_RELEASE_PRIVATE_KEY_PATH`，优先使用本地 Ed25519 私钥签名（兼容离线与应急切钥）；
+  - 否则打包侧默认复用 CLI 环境与 Bearer Token（`--env` / `VCPDECK_ENVIRONMENT` / `.vcpdeck.json` / `~/.vcpdeck/cli/config.json`），从 Server 数据根 `<VCPDECK_APP_DIR|cwd>/data/release/signing.key`（或显式 `VCPDECK_RELEASE_SIGNING_KEY_FILE`）托管私钥获取派生公钥与清单签名（`GET /api/releases/signing/status`、`POST /api/releases/signing/manifest`）。私钥永不离开 Server，缺失或损坏一律 fail closed，**绝不产出未签名发布包**；
+  - `universal` 布局所需的 `musl-pty` 预编译缓存与最近 3 版增量基线清单同样托管于 `<dataRoot>/release/`，打包侧缺失本地缓存时凭 CLI Token 自动拉取并执行 `musl-inputs.lock.json` 与 SHA-256 严格复核（`--offline` 禁止任何网络调用）。
+- 打包流程从私钥（或远程预检返回）取得 SPKI 公钥，经 esbuild `define` 注入 Launcher 单文件 `packages/launcher/src/trusted-key.ts`，包内**只含公钥**；签名与信任根同源，不需要手工替换公钥。
 - Launcher 运行时可用 `VCPDECK_RELEASE_PUBLIC_KEY_PEM` 覆盖内置公钥，用于轮换演练与临时排查；优先级为运行时覆盖 → 打包注入 → 内置占位值。
 - 未注入也未覆盖时使用内置占位公钥，真包验签必然失败：这是失败关闭（fail-closed），不是绕过。
-- 密钥轮换：新公钥随 Launcher 发布内置，旧 Launcher 只能验旧钥，因此必须**先升级 Launcher、再用新钥签业务版本**；双钥并存尚未实现（见 roadmap）。私钥属高价值凭据，只应存在于打包机环境，不得进入仓库、构件或日志。
+- 密钥轮换：新公钥随 Launcher 发布内置，旧 Launcher 只能验旧钥，因此必须**先升级 Launcher、再用新钥签业务版本**；双钥并存尚未实现（见 roadmap）。私钥属高价值凭据，不得进入仓库、构件或日志。
 
 ## 10. 数据库与回滚
 

@@ -34,7 +34,7 @@ node "<vcpdeck-cli>" <domain>        # 查看该命令域的完整子命令与�
 | `features` | `list` / `get` / `add` / `verify` / `update` | `list`/`get` 只读；`add`/`verify`/`update` 写操作或远程验证 | 可复用机器设施目录、调用契约与可用性验证 |
 | `tasks` & `agents` | `tasks send\|get\|list\|cancel\|answer\|events`、`agents list\|create` | 查询只读；`create`/`send`/`cancel`/`answer` 写操作 | A2A v1.0 Agent 登记、任务派发、交互答复与事件流查询 |
 | `mcp` | `stdio` / `catalog\|search\|describe\|call` / `upstreams list\|add\|update\|delete\|sync\|tools` / `profiles list\|create\|update\|delete\|preview` / `audit` | `list`/`tools`/`preview`/`catalog`/`search`/`describe`/`audit` 只读；`add`/`update`/`delete`/`sync`/`create`/`call` 写操作 | stdio MCP 协议桥接、CLI 直调网关工具、上游接入同步与网关包裁剪管理 |
-| `release` | `list` / `status` / `wait` / `retry` / `upload` | `list`/`status`/`wait` 只读；`upload`/`retry` 写操作 | 发版历史查询、`universal` / 双平台发布包上传、灰度编排与单机补更重试 |
+| `release` | `list` / `status` / `wait` / `retry` / `upload` / `signing-status` / `seed-musl-pty` | `list`/`status`/`wait`/`signing-status` 只读；`upload`/`retry`/`seed-musl-pty` 写操作 | 发版历史查询、远程签名状态与 `musl-pty` 种子上传、`universal` / 双平台发布包上传、灰度编排与单机补更重试 |
 | `completions` | `bash` / `powershell` | 本地输出 | 生成 Shell 补全脚本 |
 
 > 尚未对齐 CLI 的能力：FRP 实例写入、Storage 后端切换、Client 重命名/注解写入等，遇需求应明确告知尚未落地。
@@ -85,8 +85,8 @@ node "<vcpdeck-cli>" <domain>        # 查看该命令域的完整子命令与�
   - `mcp profiles list|preview|create|update|delete`：支持 `--bind=<upstream[:allow1,allow2][:deny1,deny2]>` 或 `--bindings-file=<path>` 组合与裁剪工具，写操作前需确认；
   - `mcp audit [--profile=<slug>] [--upstream=<slug>] [--status=ok|error|denied] [--page=<n>] [--page-size=<n>] [--json]`：只读分页/条件筛选调用元数据审计，展示分页汇总、上游、操作者与失败 `errorCode`。
 
-### Release 与自更新（ADR-0067 `universal` 默认布局）
-1. **打包**（在 VCPDeck 仓库根目录）：`pnpm release --version=x.y.z`（需预先设置 `VCPDECK_RELEASE_PRIVATE_KEY_PATH` 或 `PEM`）。默认产出单一通用包 `dist-release/vcpdeck-x.y.z-universal.zip`（约 19 MB）与同基线增量包 `vcpdeck-x.y.z-universal-delta-<from>.zip`（约 3 MB；`--layout=platform` 仅作应急回退）。
+### Release 与自更新（ADR-0067 `universal` 默认布局 + ADR-0071 远程签名与资产）
+1. **打包**（在 VCPDeck 仓库根目录）：`pnpm release --version=x.y.z [--env=<name>]`。默认自动凭当前 CLI Key 从 Server 远程签名并同步缺失的 `musl-pty` / 历史基线缓存（也可显式设 `VCPDECK_RELEASE_PRIVATE_KEY_PATH` / `PEM` + `--offline` 走纯本地签名）。默认产出单一通用包 `dist-release/vcpdeck-x.y.z-universal.zip`（约 19 MB）与同基线增量包 `vcpdeck-x.y.z-universal-delta-<from>.zip`（约 3 MB；`--layout=platform` 仅作应急回退）。可用 `release signing-status` 检查服务端私钥状态，或用 `release seed-musl-pty` 一次性上传本地 `musl-pty` 缓存；亦可使用 `pnpm release:ship --version=x.y.z [--env=<name>] [--scope=all|server-only]` 在预检无僵尸 Job 后一键打包上传。
 2. **准备发版说明与上传前确认**：
    - 先结合本次发版范围内的提交记录（`git log`）与 `CHANGELOG.md` 归纳完整发版说明（覆盖实际改动内容，避免文档遗漏），通过 `--notes=<说明>`（或 `--notes-file=<path>`）传给 `release upload`；未显式传参时 CLI 会自动从当前目录 `CHANGELOG.md` 提取对应 `## [x.y.z]` 小节作为兜底。
    - 确认版本 `x.y.z` 未使用、已备份数据库与 Storage、目标机 Launcher 正常且无活动 Release，并向用户复述目标 Server、版本、发版说明与待传构件路径。

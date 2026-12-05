@@ -20,7 +20,7 @@ CLI 是操作员与 Skill 使用的命令入口，复用 `@vcpdeck/sdk` 访问 S
 - `storage status` 存储后端状态只读查询；
 - `terminal new/shells/list/close/attach` Terminal 生命周期管理与本地 PTY 直连；
 - `mcp stdio/catalog/search/describe/call/upstreams/profiles/audit` MCP 网关 `stdio` 桥接、懒加载工具检索/调用、上游与网关包全生命周期管理及分页/筛选审计查询；
-- `release list/upload/status/wait/retry` 发版列表查询、`universal`/双平台（含 `--scope=server-only`）上传、权威状态查询、Server/Client 终态等待，以及人工强制重试单台客户端补更。
+- `release list/upload/status/wait/retry/signing-status/seed-musl-pty` 发版列表查询、`universal`/双平台（含 `--scope=server-only`）上传、权威状态查询、Server/Client 终态等待、人工强制重试单台客户端补更，以及远程签名状态检查与 `musl-pty` 种子上传（ADR-0071）。
 
 CLI 不直接控制目标机器，不持有 Server 业务状态机，也不在 Skill 中复制 HTTP。SDK 不读取 HOME、当前目录或 CLI 配置，只接受解析后的 `baseUrl` 和认证。
 
@@ -143,6 +143,8 @@ vcpdeck release upload \
 vcpdeck release list [--page=<n>] [--page-size=<n>] [--env=prod] [--json]
 vcpdeck release status x.y.z --env=prod [--json]
 vcpdeck release wait x.y.z --env=prod --timeout=1800
+vcpdeck release signing-status [--env=prod] [--json]
+vcpdeck release seed-musl-pty [<dir>] [--env=prod] [--json]
 vcpdeck release retry <client> --env=prod          # 省略 --version 时用当前补更目标
 vcpdeck release retry <client> --version=x.y.z --json
 ```

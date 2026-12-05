@@ -27,6 +27,7 @@
     "dev:all": "pnpm --filter @vcpdeck/shared --filter @vcpdeck/sdk build && pnpm --parallel --filter @vcpdeck/shared --filter @vcpdeck/frontend --filter @vcpdeck/server --filter @vcpdeck/client dev",
     "lint": "npx --yes @biomejs/biome@^2 lint packages scripts",
     "release": "npx tsx scripts/build/pack-release.ts",
+    "release:ship": "npx tsx scripts/build/ship-release.ts",
     "download:frp": "npx tsx scripts/build/download-frp.ts",
     "test:frp": "node scripts/tests/manual/test-frp.cjs",
     "test:cli": "node scripts/tests/e2e/test-cli-capabilities.cjs",

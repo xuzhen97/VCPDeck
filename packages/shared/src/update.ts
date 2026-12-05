@@ -225,6 +225,77 @@ export const ReleaseRetryErrorCode = {
 	RETRY_NOT_ALLOWED: "RELEASE_RETRY_NOT_ALLOWED",
 } as const;
 
+/** Server 托管发布签名与构建资产稳定错误码（ADR-0071）。 */
+export const ReleaseSigningErrorCode = {
+	KEY_UNAVAILABLE: "RELEASE_SIGNING_KEY_UNAVAILABLE",
+	MANIFEST_INVALID: "RELEASE_MANIFEST_INVALID",
+	BUILD_ASSET_NOT_FOUND: "RELEASE_BUILD_ASSET_NOT_FOUND",
+	BUILD_ASSET_INVALID: "RELEASE_BUILD_ASSET_INVALID",
+	BASELINE_INVALID: "RELEASE_BASELINE_INVALID",
+} as const;
+
+/** 允许远程签名或作为基线的清单最大文件条目数。 */
+export const RELEASE_SIGNING_FILES_MAX = 50_000;
+/** 受管 musl `pty.node` 单文件体积极限（10 MiB）。 */
+export const MUSL_PTY_MAX_BYTES = 10 * 1024 * 1024;
+/** 单次请求最多拉取的历史基线数量。 */
+export const RELEASE_BASELINE_LIMIT_MAX = 10;
+
+/** 支持增量基线清单托管的发布变体。 */
+export const RELEASE_BASELINE_VARIANTS = [
+	"universal",
+	"win-x64",
+	"linux-x64",
+] as const;
+
+/** 增量基线变体。 */
+export type ReleaseBaselineVariant = (typeof RELEASE_BASELINE_VARIANTS)[number];
+
+/** Server 签名私钥就绪状态（绝不返回私钥正文或磁盘路径）。 */
+export interface ReleaseSigningKeyStatus {
+	configured: boolean;
+	keyFingerprint: string | null;
+	publicKeyPem: string | null;
+}
+
+/** 远程清单签名请求。 */
+export interface ReleaseSignManifestInput {
+	manifest: Record<string, unknown>;
+}
+
+/** 远程清单签名响应。 */
+export interface ReleaseSignManifestResult {
+	signature: string;
+	publicKeyPem: string;
+	keyFingerprint: string;
+}
+
+/** 托管的增量基线清单记录。 */
+export interface ReleaseBaselineEntry {
+	version: string;
+	variant: ReleaseBaselineVariant;
+	manifest: Record<string, unknown>;
+	updatedAt: string;
+}
+
+/** musl `pty.node` 构建来源元数据（与 `scripts/build/build-musl-pty.sh` 对齐）。 */
+export interface MuslPtyBuildMeta {
+	schema: 1;
+	platform: "linux-x64-musl";
+	role: "client";
+	runtime: {
+		version: string;
+		sha256: string;
+	};
+	node: {
+		version: string;
+		abi: string;
+	};
+	compiler: string;
+	source: string;
+	ptySha256: string;
+}
+
 /** 发版作用域枚举：all（更新 Server 与全部 Client）、server-only（仅更新 Server，跳过 Client）。 */
 export const RELEASE_SCOPES = ["all", "server-only"] as const;
 
@@ -588,6 +659,240 @@ export function parseReleaseDeltaManifest(value: unknown): ReleaseDeltaManifest 
 		fromVersion: value.fromVersion,
 		files: value.files.map(parseReleaseFileEntry),
 	};
+}
+
+const RELEASE_VERSION_STR_RE = /^\d+\.\d+\.\d+$/;
+const HEX_SHA256_STR_RE = /^[a-f0-9]{64}$/;
+const ALLOWED_SIGNABLE_KEYS = new Set<string>(RELEASE_MANIFEST_KEY_ORDER);
+
+/** 严格解析增量基线变体名称。 */
+export function parseReleaseBaselineVariant(
+	value: unknown,
+): ReleaseBaselineVariant {
+	if (
+		typeof value !== "string" ||
+		!(RELEASE_BASELINE_VARIANTS as readonly string[]).includes(value)
+	) {
+		throw new Error("variant 必须为 universal、win-x64 或 linux-x64");
+	}
+	return value as ReleaseBaselineVariant;
+}
+
+/** 严格解析 `musl-pty` 构建来源元数据（fail closed 拒绝伪造或非 musl 描述）。 */
+export function parseMuslPtyBuildMeta(value: unknown): MuslPtyBuildMeta {
+	if (
+		!isRecord(value) ||
+		!hasOnlyKeys(value, [
+			"schema",
+			"platform",
+			"role",
+			"runtime",
+			"node",
+			"compiler",
+			"source",
+			"ptySha256",
+		])
+	) {
+		throw new Error(
+			"build-meta 必须且只能包含 schema/platform/role/runtime/node/compiler/source/ptySha256",
+		);
+	}
+	if (value.schema !== 1) throw new Error("build-meta.schema 必须为 1");
+	if (value.platform !== "linux-x64-musl") {
+		throw new Error("build-meta.platform 必须为 linux-x64-musl");
+	}
+	if (value.role !== "client") {
+		throw new Error("build-meta.role 必须为 client");
+	}
+	if (
+		!isRecord(value.runtime) ||
+		!hasOnlyKeys(value.runtime, ["version", "sha256"]) ||
+		typeof value.runtime.version !== "string" ||
+		!RELEASE_VERSION_STR_RE.test(value.runtime.version) ||
+		typeof value.runtime.sha256 !== "string" ||
+		!HEX_SHA256_STR_RE.test(value.runtime.sha256)
+	) {
+		throw new Error("build-meta.runtime 必须包含合法 version 与 64 位 sha256");
+	}
+	if (
+		!isRecord(value.node) ||
+		!hasOnlyKeys(value.node, ["version", "abi"]) ||
+		typeof value.node.version !== "string" ||
+		value.node.version.trim().length === 0 ||
+		typeof value.node.abi !== "string" ||
+		value.node.abi.trim().length === 0
+	) {
+		throw new Error("build-meta.node 必须包含非空 version 与 abi");
+	}
+	if (
+		typeof value.compiler !== "string" ||
+		value.compiler.trim().length === 0 ||
+		typeof value.source !== "string" ||
+		value.source.trim().length === 0
+	) {
+		throw new Error("build-meta.compiler 与 source 必须为非空字符串");
+	}
+	if (
+		typeof value.ptySha256 !== "string" ||
+		!HEX_SHA256_STR_RE.test(value.ptySha256)
+	) {
+		throw new Error("build-meta.ptySha256 应为 64 位小写十六进制");
+	}
+	return {
+		schema: 1,
+		platform: "linux-x64-musl",
+		role: "client",
+		runtime: {
+			version: value.runtime.version,
+			sha256: value.runtime.sha256,
+		},
+		node: {
+			version: value.node.version.trim(),
+			abi: value.node.abi.trim(),
+		},
+		compiler: value.compiler.trim(),
+		source: value.source.trim(),
+		ptySha256: value.ptySha256,
+	};
+}
+
+function validateArtifactDesc(value: unknown, label: string): void {
+	if (!isRecord(value)) throw new Error(`${label} 必须为对象`);
+	for (const key of Object.keys(value)) {
+		if (!["dir", "entry", "preStart", "deps"].includes(key)) {
+			throw new Error(`${label} 含未知字段: ${key}`);
+		}
+	}
+	if (typeof value.dir !== "string" || !isSafeReleaseFilePath(value.dir)) {
+		throw new Error(`${label}.dir 应为安全相对 POSIX 路径`);
+	}
+	if (typeof value.entry !== "string" || !isSafeReleaseFilePath(value.entry)) {
+		throw new Error(`${label}.entry 应为安全相对 POSIX 路径`);
+	}
+	if (
+		value.preStart !== undefined &&
+		(typeof value.preStart !== "string" || value.preStart.trim().length === 0)
+	) {
+		throw new Error(`${label}.preStart 应为非空字符串`);
+	}
+	if (value.deps !== undefined) {
+		parseReleaseArtifactDeps(value.deps);
+	}
+}
+
+/** 严格校验待签名或用作基线的 Release 清单；拒绝未知键与越界路径。 */
+export function parseReleaseSignableManifest(
+	value: unknown,
+): Record<string, unknown> {
+	if (!isRecord(value)) {
+		throw new Error("manifest 必须为对象");
+	}
+	for (const key of Object.keys(value)) {
+		if (!ALLOWED_SIGNABLE_KEYS.has(key)) {
+			throw new Error(`manifest 含未知字段: ${key}`);
+		}
+	}
+	if (
+		typeof value.version !== "string" ||
+		!RELEASE_VERSION_STR_RE.test(value.version)
+	) {
+		throw new Error("manifest.version 格式应为 x.y.z");
+	}
+	if (value.protocolVersion !== CONTROL_PROTOCOL_VERSION) {
+		throw new Error("manifest.protocolVersion 必须为 2");
+	}
+	if (
+		value.kind !== undefined &&
+		value.kind !== "full" &&
+		value.kind !== "delta"
+	) {
+		throw new Error("manifest.kind 仅支持 full 或 delta");
+	}
+	if (value.kind === "delta") {
+		if (
+			typeof value.fromVersion !== "string" ||
+			!RELEASE_VERSION_STR_RE.test(value.fromVersion)
+		) {
+			throw new Error("delta 清单的 fromVersion 格式应为 x.y.z");
+		}
+	} else if (
+		value.fromVersion !== undefined &&
+		(typeof value.fromVersion !== "string" ||
+			!RELEASE_VERSION_STR_RE.test(value.fromVersion))
+	) {
+		throw new Error("manifest.fromVersion 格式应为 x.y.z");
+	}
+	if (
+		!Array.isArray(value.files) ||
+		value.files.length === 0 ||
+		value.files.length > RELEASE_SIGNING_FILES_MAX
+	) {
+		throw new Error(
+			`manifest.files 必须为长度 1-${RELEASE_SIGNING_FILES_MAX} 的数组`,
+		);
+	}
+	const files = value.files.map(parseReleaseFileEntry);
+	if (value.nodeVersion !== undefined && typeof value.nodeVersion !== "string") {
+		throw new Error("manifest.nodeVersion 应为字符串");
+	}
+	if (
+		value.launcherMinVersion !== undefined &&
+		(typeof value.launcherMinVersion !== "string" ||
+			!RELEASE_VERSION_STR_RE.test(value.launcherMinVersion))
+	) {
+		throw new Error("manifest.launcherMinVersion 格式应为 x.y.z");
+	}
+	if (value.sha256 !== undefined && typeof value.sha256 !== "string") {
+		throw new Error("manifest.sha256 应为字符串");
+	}
+	if (value.layout !== undefined && value.layout !== "universal") {
+		throw new Error("manifest.layout 仅支持 universal");
+	}
+	if (value.launcher !== undefined) {
+		if (!isRecord(value.launcher) || !hasOnlyKeys(value.launcher, ["dir", "entry"])) {
+			throw new Error("manifest.launcher 必须且只能包含 dir/entry");
+		}
+		if (
+			typeof value.launcher.dir !== "string" ||
+			!isSafeReleaseFilePath(value.launcher.dir) ||
+			typeof value.launcher.entry !== "string" ||
+			!isSafeReleaseFilePath(value.launcher.entry)
+		) {
+			throw new Error("manifest.launcher.dir/entry 应为安全相对 POSIX 路径");
+		}
+	}
+	if (value.artifacts !== undefined) {
+		if (!isRecord(value.artifacts)) {
+			throw new Error("manifest.artifacts 必须为对象");
+		}
+		for (const [k, v] of Object.entries(value.artifacts)) {
+			if (k !== "server" && k !== "client") {
+				throw new Error(`manifest.artifacts 含未知构件: ${k}`);
+			}
+			validateArtifactDesc(v, `manifest.artifacts.${k}`);
+		}
+	}
+	return { ...value, files };
+}
+
+/** 严格解析远程清单签名请求体。 */
+export function parseReleaseSignManifestInput(
+	value: unknown,
+): ReleaseSignManifestInput {
+	if (!isRecord(value) || !hasOnlyKeys(value, ["manifest"])) {
+		throw new Error("请求体必须且只能包含 manifest");
+	}
+	return { manifest: parseReleaseSignableManifest(value.manifest) };
+}
+
+/** 严格解析增量基线清单写入请求体。 */
+export function parseReleaseBaselineWriteInput(value: unknown): {
+	manifest: Record<string, unknown>;
+} {
+	if (!isRecord(value) || !hasOnlyKeys(value, ["manifest"])) {
+		throw new Error("请求体必须且只能包含 manifest");
+	}
+	return { manifest: parseReleaseSignableManifest(value.manifest) };
 }
 
 /** 严格解析构件依赖描述；拒绝未知字段、非法路径与非法 sha256。 */

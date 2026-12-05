@@ -53,6 +53,14 @@ import {
 	diffFileList,
 	signManifest,
 } from "./release-manifest.js";
+import {
+	createRemoteReleaseClient,
+	ensureLocalMuslPtyCache,
+	type ReleaseManifestSigner,
+	type RemoteReleaseClient,
+	resolveReleaseSigner,
+	syncRemoteBaselines,
+} from "./remote-release-context.js";
 
 const ROOT = resolve(__dirname, "../..");
 const PLATFORMS = "win-x64,linux-x64";
@@ -71,12 +79,16 @@ interface Args {
 	noMuslClient: boolean;
 	/** 显式指定的 musl PTY 缓存目录（含 pty.node 与 build-meta.json）。 */
 	muslPtyDir?: string;
+	/** 指定用于远程签名与缓存同步的 CLI 环境名。 */
+	env?: string;
+	/** 禁用远程签名与远程缓存拉取，仅使用本地私钥与本地缓存。 */
+	offline: boolean;
 }
 
 function parseArgs(argv: string[]): Args {
 	const version = argv.find((a) => a.startsWith("--version="))?.split("=")[1];
 	if (!version || !/^\d+\.\d+\.\d+$/.test(version)) {
-		throw new Error("用法: pnpm release --version=<x.y.z> [--output=<dir>]");
+		throw new Error("用法: pnpm release --version=<x.y.z> [--output=<dir>] [--env=<name>] [--offline]");
 	}
 	const output =
 		argv.find((a) => a.startsWith("--output="))?.split("=")[1] ?? "dist-release";
@@ -101,6 +113,10 @@ function parseArgs(argv: string[]): Args {
 	if (muslPtyDir !== undefined && (muslPtyDir.trim() === "" || /\0/.test(muslPtyDir))) {
 		throw new Error(`--musl-pty-dir 非法: ${muslPtyDir}`);
 	}
+	const envArg = argv.find((a) => a.startsWith("--env="))?.slice("--env=".length);
+	if (envArg !== undefined && envArg.trim() === "") {
+		throw new Error("--env 不能为空");
+	}
 	return {
 		version,
 		output,
@@ -109,6 +125,8 @@ function parseArgs(argv: string[]): Args {
 		includeMuslClient: argv.includes("--include-musl-client"),
 		noMuslClient: argv.includes("--no-musl-client"),
 		muslPtyDir,
+		env: envArg,
+		offline: argv.includes("--offline"),
 	};
 }
 
@@ -821,12 +839,13 @@ export async function createArchive(
 	version: string,
 	output: string,
 	variant: ArchiveVariant,
+	signer?: ReleaseManifestSigner,
 ): Promise<string> {
-	// 磁盘 manifest.json 由 main() 生成，是全平台权威元数据源；私钥缺失即抛，绝不产出未签名发布包。
+	// 磁盘 manifest.json 由 main() 生成，是全平台权威元数据源；签名器缺失即抛，绝不产出未签名发布包。
 	const baseManifest = JSON.parse(
 		readFileSync(join(stagingDir, "manifest.json"), "utf8"),
 	) as Record<string, unknown>;
-	const privateKeyPem = readReleasePrivateKeyPem();
+	const localPrivateKeyPem = signer ? null : readReleasePrivateKeyPem();
 
 	// 包内磁盘文件按 variant 排除规则裁剪；manifest.json 不再原样入包，改由下方写入 variant 专属清单。
 	// linux-x64 同时剔除已准备内存解压为裸 ELF 的 frpc.gz（以及历史测试夹具中的 frps.gz），避免双份打包。
@@ -881,7 +900,9 @@ export async function createArchive(
 		files: variantFiles,
 	};
 	const manifestJson = JSON.stringify(variantManifest, null, 2);
-	const signature = signManifest(variantManifest, privateKeyPem);
+	const signature = signer
+		? await signer.signManifest(variantManifest)
+		: signManifest(variantManifest, localPrivateKeyPem as string);
 
 	const archivePath = join(ROOT, output, `vcpdeck-${version}-${variant}.zip`);
 	mkdirSync(join(ROOT, output), { recursive: true });
@@ -915,11 +936,12 @@ export async function createUniversalArchive(
 	stagingDir: string,
 	version: string,
 	output: string,
+	signer?: ReleaseManifestSigner,
 ): Promise<string> {
 	const baseManifest = JSON.parse(
 		readFileSync(join(stagingDir, "manifest.json"), "utf8"),
 	) as Record<string, unknown>;
-	const privateKeyPem = readReleasePrivateKeyPem();
+	const localPrivateKeyPem = signer ? null : readReleasePrivateKeyPem();
 
 	const packedFiles = collectFiles(stagingDir, [".pdb", ".d.ts", ".d.ts.map", ".js.map"]).filter(
 		(f) =>
@@ -956,7 +978,9 @@ export async function createUniversalArchive(
 		files,
 	};
 	const manifestJson = JSON.stringify(manifest, null, 2);
-	const signature = signManifest(manifest, privateKeyPem);
+	const signature = signer
+		? await signer.signManifest(manifest)
+		: signManifest(manifest, localPrivateKeyPem as string);
 
 	const archivePath = join(ROOT, output, `vcpdeck-${version}-universal.zip`);
 	mkdirSync(join(ROOT, output), { recursive: true });
@@ -1118,10 +1142,11 @@ export function loadVerifiedMuslPtyCache(
 	return { ptyBytes, ptySha256, metaBytes, metaSha256 };
 }
 
-/** `createMuslClientArchive` 可选参数：支持从本机缓存隔离注入 musl PTY。 */
+/** `createMuslClientArchive` 可选参数：支持从本机缓存隔离注入 musl PTY 与自定义签名器。 */
 export interface MuslClientArchiveOptions {
 	muslPtyDir?: string;
 	expectedNodePtyVersion?: string;
+	signer?: ReleaseManifestSigner;
 }
 
 /**
@@ -1141,7 +1166,7 @@ export async function createMuslClientArchive(
 	const baseManifest = JSON.parse(
 		readFileSync(join(stagingDir, "manifest.json"), "utf8"),
 	) as Record<string, unknown>;
-	const privateKeyPem = readReleasePrivateKeyPem();
+	const localPrivateKeyPem = options.signer ? null : readReleasePrivateKeyPem();
 	const muslLock = loadMuslInputLock(join(ROOT, MUSL_INPUT_LOCK_PATH));
 	const cachedPty = options.muslPtyDir
 		? loadVerifiedMuslPtyCache(
@@ -1226,7 +1251,9 @@ export async function createMuslClientArchive(
 		files,
 	};
 	const manifestJson = JSON.stringify(manifest, null, 2);
-	const signature = signManifest(manifest, privateKeyPem);
+	const signature = options.signer
+		? await options.signer.signManifest(manifest)
+		: signManifest(manifest, localPrivateKeyPem as string);
 
 	const archivePath = join(ROOT, output, `vcpdeck-${version}-linux-x64-musl.zip`);
 	mkdirSync(join(ROOT, output), { recursive: true });
@@ -1358,7 +1385,8 @@ export async function buildDeltas(opts: {
 	targetFiles: ReleaseFileEntry[];
 	targetArtifacts?: unknown;
 	fullSize: number;
-	privateKeyPem: string;
+	privateKeyPem?: string;
+	signer?: ReleaseManifestSigner;
 }): Promise<string[]> {
 	const outputDir = join(ROOT, opts.output);
 	const sidecarNames = readdirSync(outputDir).filter((name) =>
@@ -1417,6 +1445,7 @@ export async function buildDeltas(opts: {
 				files: opts.targetFiles,
 			},
 			privateKeyPem: opts.privateKeyPem,
+			signer: opts.signer,
 		});
 		deltaPaths.push(deltaPath);
 		console.log(
@@ -1440,7 +1469,8 @@ export async function createDeltaArchive(opts: {
 	fromVersion: string;
 	changedFiles: ReleaseFileEntry[];
 	manifest: Record<string, unknown>;
-	privateKeyPem: string;
+	privateKeyPem?: string;
+	signer?: ReleaseManifestSigner;
 }): Promise<string> {
 	const archivePath = join(
 		ROOT,
@@ -1451,7 +1481,9 @@ export async function createDeltaArchive(opts: {
 	if (existsSync(archivePath)) rmSync(archivePath, { force: true });
 
 	const deltaJson = JSON.stringify(opts.manifest);
-	const signature = signManifest(opts.manifest, opts.privateKeyPem);
+	const signature = opts.signer
+		? await opts.signer.signManifest(opts.manifest)
+		: signManifest(opts.manifest, opts.privateKeyPem ?? readReleasePrivateKeyPem());
 	const frpcGz = join(opts.stagingDir, "client", "dist", "frp", "linux-x64", "frpc.gz");
 	// 在 Promise 之外预读，缺少变更文件直接以同步异常冒泡（async ⇒ rejected Promise）。
 	const payloads = opts.changedFiles.map((f) => ({
@@ -1481,6 +1513,30 @@ export async function createDeltaArchive(opts: {
 
 async function main(): Promise<void> {
 	const args = parseArgs(process.argv.slice(2));
+	let remoteClient: RemoteReleaseClient | undefined;
+	if (!args.offline) {
+		try {
+			const ctx = await createRemoteReleaseClient({ env: args.env, cwd: ROOT });
+			remoteClient = ctx.remote;
+		} catch (error) {
+			// 若本机已显式提供私钥且只做本地打包，允许在未配 CLI 环境时继续
+			if (!process.env.VCPDECK_RELEASE_PRIVATE_KEY_PEM && !process.env.VCPDECK_RELEASE_PRIVATE_KEY_PATH) {
+				throw error;
+			}
+		}
+	}
+	const signer = await resolveReleaseSigner({
+		env: args.env,
+		offline: args.offline,
+		cwd: ROOT,
+		remoteClient,
+	});
+	console.log(
+		signer.source === "remote-server"
+			? `[pack-release] 已连接远程签名器（fingerprint=${signer.keyFingerprint?.slice(0, 12) ?? "unknown"}…）`
+			: "[pack-release] 使用本地私钥签名",
+	);
+
 	const preparedFiles = [
 		"package.json",
 		"packages/shared/package.json",
@@ -1532,12 +1588,10 @@ async function main(): Promise<void> {
 
 		// 2. staging 组装
 		mkdirSync(join(stagingDir, "launcher", "dist"), { recursive: true });
-		console.log("[pack-release] Launcher esbuild 打包（内置派生可信公钥）");
-		// 公钥从签名私钥派生并注入单文件，包内只含公钥；私钥缺失在前面已明确报错。
-		const privateKeyPem = readReleasePrivateKeyPem();
+		console.log("[pack-release] Launcher esbuild 打包（内置可信公钥）");
 		await bundleLauncher(
 			join(stagingDir, "launcher", "dist", "main.js"),
-			derivePublicKeyPem(privateKeyPem),
+			signer.publicKeyPem,
 		);
 
 		const results: Array<{
@@ -1549,12 +1603,35 @@ async function main(): Promise<void> {
 		const deltaPaths: string[] = [];
 
 		if (args.layout === "universal") {
-			const muslConfig = resolveMuslPtyConfig({
+			const expectedNodePtyVersion = resolveExternalDeps("client")[
+				"@lydell/node-pty"
+			]?.replace(/^[^\d]+/, "");
+			let muslConfig = resolveMuslPtyConfig({
 				includeFlag: true,
 				noMuslFlag: args.noMuslClient,
 				muslPtyDirFlag: args.muslPtyDir,
 				envDir: process.env.VCPDECK_MUSL_PTY_DIR,
 			});
+			if (!args.noMuslClient && !args.muslPtyDir && !process.env.VCPDECK_MUSL_PTY_DIR) {
+				const targetCacheDir = defaultMuslPtyCacheDir();
+				const muslLock = loadMuslInputLock(join(ROOT, MUSL_INPUT_LOCK_PATH));
+				await ensureLocalMuslPtyCache({
+					cacheDir: targetCacheDir,
+					expectedLock: muslLock,
+					expectedNodePtyVersion,
+					offline: args.offline,
+					remoteClient,
+					verifyCache: (dir) => {
+						loadVerifiedMuslPtyCache(dir, muslLock, expectedNodePtyVersion);
+					},
+				});
+				muslConfig = resolveMuslPtyConfig({
+					includeFlag: true,
+					noMuslFlag: args.noMuslClient,
+					muslPtyDirFlag: args.muslPtyDir,
+					envDir: process.env.VCPDECK_MUSL_PTY_DIR,
+				});
+			}
 			if (!muslConfig.includeMuslClient || !muslConfig.muslPtyDir) {
 				throw new Error(
 					"universal 布局必须包含已校验的 musl PTY 缓存（~/.vcpdeck/musl-pty 或 --musl-pty-dir / VCPDECK_MUSL_PTY_DIR）",
@@ -1617,12 +1694,32 @@ async function main(): Promise<void> {
 			cpSync(join(ROOT, "scripts", "install.cjs"), join(ROOT, args.output, "install.cjs"));
 			cpSync(join(ROOT, "scripts", "uninstall.cjs"), join(ROOT, args.output, "uninstall.cjs"));
 
-			const archivePath = await createUniversalArchive(stagingDir, args.version, args.output);
+			const archivePath = await createUniversalArchive(
+				stagingDir,
+				args.version,
+				args.output,
+				signer,
+			);
 			const sha256 = createHash("sha256").update(readFileSync(archivePath)).digest("hex");
 			results.push({ name: archivePath, sha256, platform: "universal" });
 			const sidecar = readSidecar(
 				join(outputDir, `vcpdeck-${args.version}-universal.manifest.json`),
 			);
+			const syncedBaselines = await syncRemoteBaselines({
+				outputDir,
+				version: args.version,
+				variant: "universal",
+				offline: args.offline,
+				remoteClient,
+			}).catch((error) => {
+				console.warn(
+					`[pack-release] 同步远程基线清单跳过: ${error instanceof Error ? error.message : String(error)}`,
+				);
+				return [] as string[];
+			});
+			if (syncedBaselines.length > 0) {
+				console.log(`[pack-release] 已同步远程基线清单: ${syncedBaselines.join(", ")}`);
+			}
 			deltaPaths.push(
 				...(await buildDeltas({
 					stagingDir,
@@ -1632,7 +1729,7 @@ async function main(): Promise<void> {
 					targetFiles: sidecar.files,
 					targetArtifacts: sidecar.artifacts,
 					fullSize: statSync(archivePath).size,
-					privateKeyPem,
+					signer,
 				})),
 			);
 		} else {
@@ -1686,6 +1783,7 @@ async function main(): Promise<void> {
 					args.version,
 					args.output,
 					variant,
+					signer,
 				);
 				const sha256 = createHash("sha256")
 					.update(readFileSync(archivePath))
@@ -1717,6 +1815,7 @@ async function main(): Promise<void> {
 					{
 						muslPtyDir: muslConfig.muslPtyDir,
 						expectedNodePtyVersion,
+						signer,
 					},
 				);
 				const sha256 = createHash("sha256")
@@ -1734,6 +1833,13 @@ async function main(): Promise<void> {
 			for (const { name: fullPath, platform } of results) {
 				// musl 不产 delta：跨 libc 的增量组装没有可信基线。
 				if (platform === "linux-x64-musl" || platform === "universal") continue;
+				await syncRemoteBaselines({
+					outputDir,
+					version: args.version,
+					variant: platform,
+					offline: args.offline,
+					remoteClient,
+				}).catch(() => []);
 				deltaPaths.push(
 					...(await buildDeltas({
 						stagingDir,
@@ -1747,7 +1853,7 @@ async function main(): Promise<void> {
 							),
 						).files,
 						fullSize: statSync(fullPath).size,
-						privateKeyPem,
+						signer,
 					})),
 				);
 			}

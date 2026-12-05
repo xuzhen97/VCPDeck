@@ -1599,4 +1599,85 @@ describe("release command", () => {
 			});
 		});
 	});
+
+	describe("signing-status 与 seed-musl-pty（ADR-0071）", () => {
+		it("signing-status 查询并输出就绪状态与指纹", async () => {
+			const { port } = await listen((request, response) => {
+				response.setHeader("content-type", "application/json");
+				if (request.url === "/api/releases/signing/status") {
+					response.end(
+						JSON.stringify({
+							configured: true,
+							keyFingerprint: "d".repeat(64),
+							publicKeyPem: "PEM",
+						}),
+					);
+					return;
+				}
+				response.statusCode = 404;
+				response.end();
+			});
+			const state = await fixture(port);
+			const lines: string[] = [];
+			await runReleaseCommand("signing-status", [], {
+				paths: state.paths,
+				processEnv: state.processEnv,
+				log: (m) => lines.push(m),
+			});
+			const out = lines.join("\n");
+			expect(out).toContain("发布签名私钥: 已就绪");
+			expect(out).toContain("d".repeat(64));
+		});
+
+		it("seed-musl-pty 校验本地 SHA-256 后上传到 Server", async () => {
+			let capturedMetaHeader = "";
+			let capturedBody = Buffer.alloc(0);
+			const ptyBytes = Buffer.from("musl-pty-binary");
+			const sha = (await import("node:crypto"))
+				.createHash("sha256")
+				.update(ptyBytes)
+				.digest("hex");
+			const meta = {
+				schema: 1,
+				platform: "linux-x64-musl",
+				role: "client",
+				runtime: { version: "24.22.3", sha256: "e".repeat(64) },
+				node: { version: "24.22.3", abi: "137" },
+				compiler: "g++",
+				source: "node-pty",
+				ptySha256: sha,
+			};
+
+			const { port } = await listen(async (request, response) => {
+				if (request.url === "/api/releases/build-assets/musl-pty" && request.method === "PUT") {
+					capturedMetaHeader = String(request.headers["x-vcpdeck-musl-meta"] ?? "");
+					const chunks: Buffer[] = [];
+					for await (const chunk of request) {
+						chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+					}
+					capturedBody = Buffer.concat(chunks);
+					response.setHeader("content-type", "application/json");
+					response.end(JSON.stringify(meta));
+					return;
+				}
+				response.statusCode = 404;
+				response.end();
+			});
+			const state = await fixture(port);
+			const seedDir = join(state.root, "musl-seed");
+			await (await import("node:fs/promises")).mkdir(seedDir, { recursive: true });
+			await writeFile(join(seedDir, "pty.node"), ptyBytes);
+			await writeFile(join(seedDir, "build-meta.json"), JSON.stringify(meta), "utf8");
+
+			const lines: string[] = [];
+			await runReleaseCommand("seed-musl-pty", [seedDir], {
+				paths: state.paths,
+				processEnv: state.processEnv,
+				log: (m) => lines.push(m),
+			});
+			expect(capturedBody.equals(ptyBytes)).toBe(true);
+			expect(JSON.parse(Buffer.from(capturedMetaHeader, "base64").toString("utf8"))).toEqual(meta);
+			expect(lines.join("\n")).toContain("已上传托管 musl-pty");
+		});
+	});
 });

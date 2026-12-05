@@ -193,11 +193,22 @@ export type {
 	ReleaseDeltaCandidate,
 	ReleaseDeltaManifest,
 	ReleaseFileEntry,
+	ReleaseBaselineEntry,
+	ReleaseBaselineVariant,
+	ReleaseSignManifestInput,
+	ReleaseSignManifestResult,
+	ReleaseSigningKeyStatus,
+	MuslPtyBuildMeta,
 } from "./update.js";
 export {
 	ReleaseClientState,
 	ReleaseStatus,
 	ReleaseUploadErrorCode,
+	ReleaseSigningErrorCode,
+	RELEASE_SIGNING_FILES_MAX,
+	MUSL_PTY_MAX_BYTES,
+	RELEASE_BASELINE_LIMIT_MAX,
+	RELEASE_BASELINE_VARIANTS,
 	RELEASE_NOTES_MAX_LENGTH,
 	parseReleaseNotes,
 	parseReleaseUploadComplete,
@@ -211,6 +222,11 @@ export {
 	canonicalReleaseManifestJson,
 	parseReleaseFileEntry,
 	parseReleaseDeltaManifest,
+	parseReleaseBaselineVariant,
+	parseMuslPtyBuildMeta,
+	parseReleaseSignableManifest,
+	parseReleaseSignManifestInput,
+	parseReleaseBaselineWriteInput,
 } from "./update.js";
 
 // ── Event names ──

@@ -135,6 +135,36 @@ export class VcpDeckClient {
 		path: string,
 		options: VcpDeckRawRequestOptions = {},
 	): Promise<VcpDeckResponse<T>> {
+		const response = await this.performFetch(method, path, options);
+		const text = await response.text();
+		const parsed = text ? parseJson(text) : undefined;
+		if (!response.ok) {
+			throwNormalizedApiError(response, parsed);
+		}
+		return { data: parsed as T, response };
+	}
+
+	/** 发起二进制下载请求；失败时仍按 VCPDeck JSON 错误体归一化抛出。 */
+	async requestBinary(
+		method: string,
+		path: string,
+		options: VcpDeckRawRequestOptions = {},
+	): Promise<VcpDeckResponse<Uint8Array>> {
+		const response = await this.performFetch(method, path, options);
+		if (!response.ok) {
+			const text = await response.text().catch(() => "");
+			const parsed = text ? parseJson(text) : undefined;
+			throwNormalizedApiError(response, parsed);
+		}
+		const buffer = await response.arrayBuffer();
+		return { data: new Uint8Array(buffer), response };
+	}
+
+	private async performFetch(
+		method: string,
+		path: string,
+		options: VcpDeckRawRequestOptions,
+	): Promise<Response> {
 		const headers: Record<string, string> = { ...options.headers };
 		if (this.options.auth.type === "bearer") {
 			headers.Authorization = `Bearer ${this.options.auth.token}`;
@@ -142,9 +172,8 @@ export class VcpDeckClient {
 			headers.Cookie = this.options.auth.cookie;
 		}
 
-		let response: Response;
 		try {
-			response = await this.fetcher(`${this.baseUrl}${path}`, {
+			return await this.fetcher(`${this.baseUrl}${path}`, {
 				method,
 				signal: options.signal,
 				credentials: this.options.auth.type === "cookie" ? "include" : undefined,
@@ -156,20 +185,17 @@ export class VcpDeckClient {
 			if (options.signal?.aborted) throw error;
 			throw new VcpDeckApiError("Network request failed", 0);
 		}
-
-		const text = await response.text();
-		const parsed = text ? parseJson(text) : undefined;
-		if (!response.ok) {
-			const details = isRecord(parsed) ? parsed : undefined;
-			const code = typeof details?.code === "string" ? details.code : undefined;
-			const message =
-				typeof details?.message === "string"
-					? details.message
-					: response.statusText || `HTTP ${response.status}`;
-			throw new VcpDeckApiError(message, response.status, code, parsed);
-		}
-		return { data: parsed as T, response };
 	}
+}
+
+function throwNormalizedApiError(response: Response, parsed: JsonValue): never {
+	const details = isRecord(parsed) ? parsed : undefined;
+	const code = typeof details?.code === "string" ? details.code : undefined;
+	const message =
+		typeof details?.message === "string"
+			? details.message
+			: response.statusText || `HTTP ${response.status}`;
+	throw new VcpDeckApiError(message, response.status, code, parsed);
 }
 
 type JsonValue =

@@ -553,7 +553,7 @@ var require_update = __commonJS({
   "../shared/dist/update.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
-    exports2.RELEASE_NOTES_MAX_LENGTH = exports2.RELEASE_SCOPES = exports2.ReleaseRetryErrorCode = exports2.ReleaseUploadErrorCode = exports2.ReleaseClientState = exports2.ReleaseStatus = exports2.LAUNCHER_FEATURES = exports2.ReleaseArtifactErrorCode = exports2.MIN_UPDATE_PLAN_LAUNCHER_VERSION = exports2.CONTROL_PROTOCOL_VERSION = void 0;
+    exports2.RELEASE_NOTES_MAX_LENGTH = exports2.RELEASE_SCOPES = exports2.RELEASE_BASELINE_VARIANTS = exports2.RELEASE_BASELINE_LIMIT_MAX = exports2.MUSL_PTY_MAX_BYTES = exports2.RELEASE_SIGNING_FILES_MAX = exports2.ReleaseSigningErrorCode = exports2.ReleaseRetryErrorCode = exports2.ReleaseUploadErrorCode = exports2.ReleaseClientState = exports2.ReleaseStatus = exports2.LAUNCHER_FEATURES = exports2.ReleaseArtifactErrorCode = exports2.MIN_UPDATE_PLAN_LAUNCHER_VERSION = exports2.CONTROL_PROTOCOL_VERSION = void 0;
     exports2.parseReleaseScope = parseReleaseScope;
     exports2.resolveReleaseScope = resolveReleaseScope;
     exports2.parseReleaseNotes = parseReleaseNotes;
@@ -564,6 +564,11 @@ var require_update = __commonJS({
     exports2.canonicalReleaseManifestJson = canonicalReleaseManifestJson;
     exports2.parseReleaseFileEntry = parseReleaseFileEntry;
     exports2.parseReleaseDeltaManifest = parseReleaseDeltaManifest;
+    exports2.parseReleaseBaselineVariant = parseReleaseBaselineVariant;
+    exports2.parseMuslPtyBuildMeta = parseMuslPtyBuildMeta;
+    exports2.parseReleaseSignableManifest = parseReleaseSignableManifest;
+    exports2.parseReleaseSignManifestInput = parseReleaseSignManifestInput;
+    exports2.parseReleaseBaselineWriteInput = parseReleaseBaselineWriteInput;
     exports2.parseReleaseArtifactDeps = parseReleaseArtifactDeps;
     exports2.parseLauncherFeatures = parseLauncherFeatures;
     exports2.parseLauncherVersion = parseLauncherVersion;
@@ -617,6 +622,21 @@ var require_update = __commonJS({
       CLIENT_NOT_FOUND: "RELEASE_CLIENT_NOT_FOUND",
       RETRY_NOT_ALLOWED: "RELEASE_RETRY_NOT_ALLOWED"
     };
+    exports2.ReleaseSigningErrorCode = {
+      KEY_UNAVAILABLE: "RELEASE_SIGNING_KEY_UNAVAILABLE",
+      MANIFEST_INVALID: "RELEASE_MANIFEST_INVALID",
+      BUILD_ASSET_NOT_FOUND: "RELEASE_BUILD_ASSET_NOT_FOUND",
+      BUILD_ASSET_INVALID: "RELEASE_BUILD_ASSET_INVALID",
+      BASELINE_INVALID: "RELEASE_BASELINE_INVALID"
+    };
+    exports2.RELEASE_SIGNING_FILES_MAX = 5e4;
+    exports2.MUSL_PTY_MAX_BYTES = 10 * 1024 * 1024;
+    exports2.RELEASE_BASELINE_LIMIT_MAX = 10;
+    exports2.RELEASE_BASELINE_VARIANTS = [
+      "universal",
+      "win-x64",
+      "linux-x64"
+    ];
     exports2.RELEASE_SCOPES = ["all", "server-only"];
     function parseReleaseScope(value) {
       if (value === void 0 || value === null)
@@ -832,6 +852,160 @@ var require_update = __commonJS({
         fromVersion: value.fromVersion,
         files: value.files.map(parseReleaseFileEntry)
       };
+    }
+    var RELEASE_VERSION_STR_RE = /^\d+\.\d+\.\d+$/;
+    var HEX_SHA256_STR_RE = /^[a-f0-9]{64}$/;
+    var ALLOWED_SIGNABLE_KEYS = new Set(RELEASE_MANIFEST_KEY_ORDER);
+    function parseReleaseBaselineVariant(value) {
+      if (typeof value !== "string" || !exports2.RELEASE_BASELINE_VARIANTS.includes(value)) {
+        throw new Error("variant \u5FC5\u987B\u4E3A universal\u3001win-x64 \u6216 linux-x64");
+      }
+      return value;
+    }
+    function parseMuslPtyBuildMeta(value) {
+      if (!isRecord3(value) || !hasOnlyKeys(value, [
+        "schema",
+        "platform",
+        "role",
+        "runtime",
+        "node",
+        "compiler",
+        "source",
+        "ptySha256"
+      ])) {
+        throw new Error("build-meta \u5FC5\u987B\u4E14\u53EA\u80FD\u5305\u542B schema/platform/role/runtime/node/compiler/source/ptySha256");
+      }
+      if (value.schema !== 1)
+        throw new Error("build-meta.schema \u5FC5\u987B\u4E3A 1");
+      if (value.platform !== "linux-x64-musl") {
+        throw new Error("build-meta.platform \u5FC5\u987B\u4E3A linux-x64-musl");
+      }
+      if (value.role !== "client") {
+        throw new Error("build-meta.role \u5FC5\u987B\u4E3A client");
+      }
+      if (!isRecord3(value.runtime) || !hasOnlyKeys(value.runtime, ["version", "sha256"]) || typeof value.runtime.version !== "string" || !RELEASE_VERSION_STR_RE.test(value.runtime.version) || typeof value.runtime.sha256 !== "string" || !HEX_SHA256_STR_RE.test(value.runtime.sha256)) {
+        throw new Error("build-meta.runtime \u5FC5\u987B\u5305\u542B\u5408\u6CD5 version \u4E0E 64 \u4F4D sha256");
+      }
+      if (!isRecord3(value.node) || !hasOnlyKeys(value.node, ["version", "abi"]) || typeof value.node.version !== "string" || value.node.version.trim().length === 0 || typeof value.node.abi !== "string" || value.node.abi.trim().length === 0) {
+        throw new Error("build-meta.node \u5FC5\u987B\u5305\u542B\u975E\u7A7A version \u4E0E abi");
+      }
+      if (typeof value.compiler !== "string" || value.compiler.trim().length === 0 || typeof value.source !== "string" || value.source.trim().length === 0) {
+        throw new Error("build-meta.compiler \u4E0E source \u5FC5\u987B\u4E3A\u975E\u7A7A\u5B57\u7B26\u4E32");
+      }
+      if (typeof value.ptySha256 !== "string" || !HEX_SHA256_STR_RE.test(value.ptySha256)) {
+        throw new Error("build-meta.ptySha256 \u5E94\u4E3A 64 \u4F4D\u5C0F\u5199\u5341\u516D\u8FDB\u5236");
+      }
+      return {
+        schema: 1,
+        platform: "linux-x64-musl",
+        role: "client",
+        runtime: {
+          version: value.runtime.version,
+          sha256: value.runtime.sha256
+        },
+        node: {
+          version: value.node.version.trim(),
+          abi: value.node.abi.trim()
+        },
+        compiler: value.compiler.trim(),
+        source: value.source.trim(),
+        ptySha256: value.ptySha256
+      };
+    }
+    function validateArtifactDesc(value, label) {
+      if (!isRecord3(value))
+        throw new Error(`${label} \u5FC5\u987B\u4E3A\u5BF9\u8C61`);
+      for (const key of Object.keys(value)) {
+        if (!["dir", "entry", "preStart", "deps"].includes(key)) {
+          throw new Error(`${label} \u542B\u672A\u77E5\u5B57\u6BB5: ${key}`);
+        }
+      }
+      if (typeof value.dir !== "string" || !isSafeReleaseFilePath(value.dir)) {
+        throw new Error(`${label}.dir \u5E94\u4E3A\u5B89\u5168\u76F8\u5BF9 POSIX \u8DEF\u5F84`);
+      }
+      if (typeof value.entry !== "string" || !isSafeReleaseFilePath(value.entry)) {
+        throw new Error(`${label}.entry \u5E94\u4E3A\u5B89\u5168\u76F8\u5BF9 POSIX \u8DEF\u5F84`);
+      }
+      if (value.preStart !== void 0 && (typeof value.preStart !== "string" || value.preStart.trim().length === 0)) {
+        throw new Error(`${label}.preStart \u5E94\u4E3A\u975E\u7A7A\u5B57\u7B26\u4E32`);
+      }
+      if (value.deps !== void 0) {
+        parseReleaseArtifactDeps(value.deps);
+      }
+    }
+    function parseReleaseSignableManifest(value) {
+      if (!isRecord3(value)) {
+        throw new Error("manifest \u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      for (const key of Object.keys(value)) {
+        if (!ALLOWED_SIGNABLE_KEYS.has(key)) {
+          throw new Error(`manifest \u542B\u672A\u77E5\u5B57\u6BB5: ${key}`);
+        }
+      }
+      if (typeof value.version !== "string" || !RELEASE_VERSION_STR_RE.test(value.version)) {
+        throw new Error("manifest.version \u683C\u5F0F\u5E94\u4E3A x.y.z");
+      }
+      if (value.protocolVersion !== exports2.CONTROL_PROTOCOL_VERSION) {
+        throw new Error("manifest.protocolVersion \u5FC5\u987B\u4E3A 2");
+      }
+      if (value.kind !== void 0 && value.kind !== "full" && value.kind !== "delta") {
+        throw new Error("manifest.kind \u4EC5\u652F\u6301 full \u6216 delta");
+      }
+      if (value.kind === "delta") {
+        if (typeof value.fromVersion !== "string" || !RELEASE_VERSION_STR_RE.test(value.fromVersion)) {
+          throw new Error("delta \u6E05\u5355\u7684 fromVersion \u683C\u5F0F\u5E94\u4E3A x.y.z");
+        }
+      } else if (value.fromVersion !== void 0 && (typeof value.fromVersion !== "string" || !RELEASE_VERSION_STR_RE.test(value.fromVersion))) {
+        throw new Error("manifest.fromVersion \u683C\u5F0F\u5E94\u4E3A x.y.z");
+      }
+      if (!Array.isArray(value.files) || value.files.length === 0 || value.files.length > exports2.RELEASE_SIGNING_FILES_MAX) {
+        throw new Error(`manifest.files \u5FC5\u987B\u4E3A\u957F\u5EA6 1-${exports2.RELEASE_SIGNING_FILES_MAX} \u7684\u6570\u7EC4`);
+      }
+      const files = value.files.map(parseReleaseFileEntry);
+      if (value.nodeVersion !== void 0 && typeof value.nodeVersion !== "string") {
+        throw new Error("manifest.nodeVersion \u5E94\u4E3A\u5B57\u7B26\u4E32");
+      }
+      if (value.launcherMinVersion !== void 0 && (typeof value.launcherMinVersion !== "string" || !RELEASE_VERSION_STR_RE.test(value.launcherMinVersion))) {
+        throw new Error("manifest.launcherMinVersion \u683C\u5F0F\u5E94\u4E3A x.y.z");
+      }
+      if (value.sha256 !== void 0 && typeof value.sha256 !== "string") {
+        throw new Error("manifest.sha256 \u5E94\u4E3A\u5B57\u7B26\u4E32");
+      }
+      if (value.layout !== void 0 && value.layout !== "universal") {
+        throw new Error("manifest.layout \u4EC5\u652F\u6301 universal");
+      }
+      if (value.launcher !== void 0) {
+        if (!isRecord3(value.launcher) || !hasOnlyKeys(value.launcher, ["dir", "entry"])) {
+          throw new Error("manifest.launcher \u5FC5\u987B\u4E14\u53EA\u80FD\u5305\u542B dir/entry");
+        }
+        if (typeof value.launcher.dir !== "string" || !isSafeReleaseFilePath(value.launcher.dir) || typeof value.launcher.entry !== "string" || !isSafeReleaseFilePath(value.launcher.entry)) {
+          throw new Error("manifest.launcher.dir/entry \u5E94\u4E3A\u5B89\u5168\u76F8\u5BF9 POSIX \u8DEF\u5F84");
+        }
+      }
+      if (value.artifacts !== void 0) {
+        if (!isRecord3(value.artifacts)) {
+          throw new Error("manifest.artifacts \u5FC5\u987B\u4E3A\u5BF9\u8C61");
+        }
+        for (const [k, v] of Object.entries(value.artifacts)) {
+          if (k !== "server" && k !== "client") {
+            throw new Error(`manifest.artifacts \u542B\u672A\u77E5\u6784\u4EF6: ${k}`);
+          }
+          validateArtifactDesc(v, `manifest.artifacts.${k}`);
+        }
+      }
+      return { ...value, files };
+    }
+    function parseReleaseSignManifestInput(value) {
+      if (!isRecord3(value) || !hasOnlyKeys(value, ["manifest"])) {
+        throw new Error("\u8BF7\u6C42\u4F53\u5FC5\u987B\u4E14\u53EA\u80FD\u5305\u542B manifest");
+      }
+      return { manifest: parseReleaseSignableManifest(value.manifest) };
+    }
+    function parseReleaseBaselineWriteInput(value) {
+      if (!isRecord3(value) || !hasOnlyKeys(value, ["manifest"])) {
+        throw new Error("\u8BF7\u6C42\u4F53\u5FC5\u987B\u4E14\u53EA\u80FD\u5305\u542B manifest");
+      }
+      return { manifest: parseReleaseSignableManifest(value.manifest) };
     }
     function parseReleaseArtifactDeps(value) {
       if (!isRecord3(value) || typeof value.mode !== "string") {
@@ -4908,8 +5082,8 @@ var require_dist = __commonJS({
     };
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.ReleaseClientState = exports2.parseJobLogLine = exports2.JobLogProtocolError = exports2.JOB_LOG_SERVER_EVENTS = exports2.JOB_LOG_LIMITS = exports2.JOB_LOG_LEVELS = exports2.JOB_LOG_CLIENT_EVENTS = exports2.parseTailnetStatus = exports2.parseTailnetSnapshot = exports2.parseTailnetSecretResponse = exports2.parseTailnetSecretRequest = exports2.parseTailnetKeyInput = exports2.parseTailnetKeyInfo = exports2.parseTailnetJobResult = exports2.parseTailnetJobPayload = exports2.parseTailnetCapability = exports2.isTailnetErrorCode = exports2.assertTailnetSecretUsable = exports2.TAILNET_PROTOCOL_VERSION = exports2.TAILNET_ERROR_CODES = exports2.TAILNET_CAPABILITY = exports2.parseGitSshTargetInput = exports2.parseGitSshCommand = exports2.parseGitSshCapability = exports2.parseGitSshAck = exports2.isGitSshTargetState = exports2.isGitSshFailureCode = exports2.GitSshProtocolError = exports2.GIT_SSH_TARGET_STATES = exports2.GIT_SSH_PROTOCOL_VERSION = exports2.GIT_SSH_MAX_TARGETS = exports2.GIT_SSH_FAILURE_CODES = exports2.parseClientInstallerPlatform = exports2.parseClientInstallerNameUpdate = exports2.parseClientInstallerConfigUpdate = exports2.ClientInstallerErrorCode = exports2.parseClientAnnotationsInput = exports2.parseClientAnnotations = exports2.hasClientAnnotations = exports2.parseClientRetireInput = exports2.parseClientPruneInput = exports2.parseClientListStatus = exports2.ClientLifecycleProtocolError = exports2.CLIENT_PURGE_BLOCKER_TABLES = exports2.CLIENT_PRUNE_OFFLINE_DAYS_MIN = exports2.CLIENT_PRUNE_OFFLINE_DAYS_MAX = exports2.CLIENT_LIST_STATUSES = exports2.CLIENT_LIFECYCLE_ERROR_CODES = exports2.describeTransportError = exports2.VERSION = void 0;
-    exports2.FEATURE_STATUSES = exports2.FEATURE_STALE_AFTER_DAYS = exports2.FEATURE_SCOPES = exports2.FEATURE_ERROR_CODES = exports2.parseFrpRuntimeStateReport = exports2.parseFrpRuntimeStateAck = exports2.parseFrpReconcileResult = exports2.parseFrpReconcilePayload = exports2.parseFrpCapabilityStatus = exports2.FRP_RECONCILE_PROTOCOL_VERSION = exports2.StorageShareErrorCode = exports2.FrpJobType = exports2.FrpProtocolError = exports2.FRP_ERROR_CODES = exports2.FRP_MAPPING_STATUSES = exports2.StorageProviderKind = exports2.AuthErrorCode = exports2.FileErrorCode = exports2.parseFileJobPayload = exports2.FILE_TEXT_MAX_BYTES = exports2.FILE_RANGE_MAX_BYTES = exports2.FILE_PREVIEW_MAX_BYTES = exports2.FILE_PATH_MAX_LENGTH = exports2.parsePrivilegedCapabilityStatus = exports2.parseMachineRegister = exports2.parseMachineInstallation = exports2.parseRemoteDevCapabilityStatus = exports2.parseAcpCapabilityStatus = exports2.getClientInstallationCompliance = exports2.PrivilegedCapabilityMode = exports2.MachineInstallationMode = exports2.ClientInstallationComplianceReason = exports2.JobStatus = exports2.JobType = exports2.Events = exports2.parseReleaseDeltaManifest = exports2.parseReleaseFileEntry = exports2.canonicalReleaseManifestJson = exports2.isSafeReleaseFilePath = exports2.ReleaseArtifactErrorCode = exports2.CONTROL_PROTOCOL_VERSION = exports2.isReleaseArchiveAvailable = exports2.platformFromOs = exports2.parseReleaseUploadPartRefresh = exports2.parseReleaseUploadCreateInput = exports2.parseReleaseUploadComplete = exports2.parseReleaseNotes = exports2.RELEASE_NOTES_MAX_LENGTH = exports2.ReleaseUploadErrorCode = exports2.ReleaseStatus = void 0;
-    exports2.parseFeatureVerificationReport = exports2.parseFeatureUpdateInput = exports2.parseFeatureInvocation = exports2.parseFeatureInputs = exports2.parseFeatureCreateInput = exports2.parseFeatureContract = exports2.getFeatureFreshness = exports2.FeatureProtocolError = exports2.FEATURE_VERIFICATION_SOURCES = void 0;
+    exports2.StorageShareErrorCode = exports2.FrpJobType = exports2.FrpProtocolError = exports2.FRP_ERROR_CODES = exports2.FRP_MAPPING_STATUSES = exports2.StorageProviderKind = exports2.AuthErrorCode = exports2.FileErrorCode = exports2.parseFileJobPayload = exports2.FILE_TEXT_MAX_BYTES = exports2.FILE_RANGE_MAX_BYTES = exports2.FILE_PREVIEW_MAX_BYTES = exports2.FILE_PATH_MAX_LENGTH = exports2.parsePrivilegedCapabilityStatus = exports2.parseMachineRegister = exports2.parseMachineInstallation = exports2.parseRemoteDevCapabilityStatus = exports2.parseAcpCapabilityStatus = exports2.getClientInstallationCompliance = exports2.PrivilegedCapabilityMode = exports2.MachineInstallationMode = exports2.ClientInstallationComplianceReason = exports2.JobStatus = exports2.JobType = exports2.Events = exports2.parseReleaseBaselineWriteInput = exports2.parseReleaseSignManifestInput = exports2.parseReleaseSignableManifest = exports2.parseMuslPtyBuildMeta = exports2.parseReleaseBaselineVariant = exports2.parseReleaseDeltaManifest = exports2.parseReleaseFileEntry = exports2.canonicalReleaseManifestJson = exports2.isSafeReleaseFilePath = exports2.ReleaseArtifactErrorCode = exports2.CONTROL_PROTOCOL_VERSION = exports2.isReleaseArchiveAvailable = exports2.platformFromOs = exports2.parseReleaseUploadPartRefresh = exports2.parseReleaseUploadCreateInput = exports2.parseReleaseUploadComplete = exports2.parseReleaseNotes = exports2.RELEASE_NOTES_MAX_LENGTH = exports2.RELEASE_BASELINE_VARIANTS = exports2.RELEASE_BASELINE_LIMIT_MAX = exports2.MUSL_PTY_MAX_BYTES = exports2.RELEASE_SIGNING_FILES_MAX = exports2.ReleaseSigningErrorCode = exports2.ReleaseUploadErrorCode = exports2.ReleaseStatus = void 0;
+    exports2.parseFeatureVerificationReport = exports2.parseFeatureUpdateInput = exports2.parseFeatureInvocation = exports2.parseFeatureInputs = exports2.parseFeatureCreateInput = exports2.parseFeatureContract = exports2.getFeatureFreshness = exports2.FeatureProtocolError = exports2.FEATURE_VERIFICATION_SOURCES = exports2.FEATURE_STATUSES = exports2.FEATURE_STALE_AFTER_DAYS = exports2.FEATURE_SCOPES = exports2.FEATURE_ERROR_CODES = exports2.parseFrpRuntimeStateReport = exports2.parseFrpRuntimeStateAck = exports2.parseFrpReconcileResult = exports2.parseFrpReconcilePayload = exports2.parseFrpCapabilityStatus = exports2.FRP_RECONCILE_PROTOCOL_VERSION = void 0;
     exports2.parseFrpOperationTimeout = parseFrpOperationTimeout;
     exports2.parseFrpMappingCreateRequest = parseFrpMappingCreateRequest;
     var version_js_1 = require_version();
@@ -5080,6 +5254,21 @@ var require_dist = __commonJS({
     Object.defineProperty(exports2, "ReleaseUploadErrorCode", { enumerable: true, get: function() {
       return update_js_1.ReleaseUploadErrorCode;
     } });
+    Object.defineProperty(exports2, "ReleaseSigningErrorCode", { enumerable: true, get: function() {
+      return update_js_1.ReleaseSigningErrorCode;
+    } });
+    Object.defineProperty(exports2, "RELEASE_SIGNING_FILES_MAX", { enumerable: true, get: function() {
+      return update_js_1.RELEASE_SIGNING_FILES_MAX;
+    } });
+    Object.defineProperty(exports2, "MUSL_PTY_MAX_BYTES", { enumerable: true, get: function() {
+      return update_js_1.MUSL_PTY_MAX_BYTES;
+    } });
+    Object.defineProperty(exports2, "RELEASE_BASELINE_LIMIT_MAX", { enumerable: true, get: function() {
+      return update_js_1.RELEASE_BASELINE_LIMIT_MAX;
+    } });
+    Object.defineProperty(exports2, "RELEASE_BASELINE_VARIANTS", { enumerable: true, get: function() {
+      return update_js_1.RELEASE_BASELINE_VARIANTS;
+    } });
     Object.defineProperty(exports2, "RELEASE_NOTES_MAX_LENGTH", { enumerable: true, get: function() {
       return update_js_1.RELEASE_NOTES_MAX_LENGTH;
     } });
@@ -5118,6 +5307,21 @@ var require_dist = __commonJS({
     } });
     Object.defineProperty(exports2, "parseReleaseDeltaManifest", { enumerable: true, get: function() {
       return update_js_1.parseReleaseDeltaManifest;
+    } });
+    Object.defineProperty(exports2, "parseReleaseBaselineVariant", { enumerable: true, get: function() {
+      return update_js_1.parseReleaseBaselineVariant;
+    } });
+    Object.defineProperty(exports2, "parseMuslPtyBuildMeta", { enumerable: true, get: function() {
+      return update_js_1.parseMuslPtyBuildMeta;
+    } });
+    Object.defineProperty(exports2, "parseReleaseSignableManifest", { enumerable: true, get: function() {
+      return update_js_1.parseReleaseSignableManifest;
+    } });
+    Object.defineProperty(exports2, "parseReleaseSignManifestInput", { enumerable: true, get: function() {
+      return update_js_1.parseReleaseSignManifestInput;
+    } });
+    Object.defineProperty(exports2, "parseReleaseBaselineWriteInput", { enumerable: true, get: function() {
+      return update_js_1.parseReleaseBaselineWriteInput;
     } });
     exports2.Events = {
       REGISTER: "register",
@@ -5819,6 +6023,14 @@ function createGitSshApi(client) {
 }
 
 // ../sdk/dist/releases.js
+function encodeBase64Utf8(value) {
+  const bytes = new TextEncoder().encode(value);
+  let binary = "";
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte);
+  }
+  return btoa(binary);
+}
 function createReleasesApi(client) {
   return {
     list: (options, signal) => {
@@ -5858,7 +6070,42 @@ function createReleasesApi(client) {
     },
     cleanupPreview: (signal) => client.request("GET", "/api/releases/cleanup/preview", void 0, signal),
     cleanupRun: (signal) => client.request("POST", "/api/releases/cleanup/run", void 0, signal),
-    status: (signal) => client.request("GET", "/api/status", void 0, signal)
+    status: (signal) => client.request("GET", "/api/status", void 0, signal),
+    /** 查询 Server 托管的发布签名密钥状态（ADR-0071）。 */
+    signingStatus: (signal) => client.request("GET", "/api/releases/signing/status", void 0, signal),
+    /** 请求 Server 使用托管私钥对清单规范化字节做 Ed25519 签名（ADR-0071）。 */
+    signManifest: (manifest, signal) => client.request("POST", "/api/releases/signing/manifest", { manifest }, signal),
+    /** 拉取指定变体最近的历史增量基线清单（ADR-0071）。 */
+    listBaselines: (variant, limit, signal) => {
+      const params = new URLSearchParams({ variant });
+      if (limit !== void 0)
+        params.set("limit", String(limit));
+      return client.request("GET", `/api/releases/build-assets/baselines?${params.toString()}`, void 0, signal);
+    },
+    /** 将已发布的 sidecar 清单写入 Server 基线仓库（ADR-0071）。 */
+    saveBaseline: (version, variant, manifest, signal) => client.request("PUT", `/api/releases/build-assets/baselines/${encodeURIComponent(variant)}/${encodeURIComponent(version)}`, { manifest }, signal),
+    /** 查询 Server 托管的 `musl-pty` 元数据（ADR-0071）。 */
+    getMuslPtyMeta: (signal) => client.request("GET", "/api/releases/build-assets/musl-pty/meta", void 0, signal),
+    /** 下载 Server 托管的 `musl-pty` 预编译二进制（ADR-0071）。 */
+    downloadMuslPtyBinary: async (signal) => {
+      const result = await client.requestBinary("GET", "/api/releases/build-assets/musl-pty/binary", { signal });
+      return {
+        bytes: result.data,
+        sha256: result.response.headers.get("x-content-sha256") ?? void 0
+      };
+    },
+    /** 上传本地校验通过的 `musl-pty` 到 Server 托管（ADR-0071）。 */
+    uploadMuslPty: async (ptyBytes, meta, signal) => {
+      const result = await client.requestRaw("PUT", "/api/releases/build-assets/musl-pty", {
+        body: ptyBytes,
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-Vcpdeck-Musl-Meta": encodeBase64Utf8(JSON.stringify(meta))
+        },
+        signal
+      });
+      return result.data;
+    }
   };
 }
 
@@ -6229,15 +6476,34 @@ var VcpDeckClient = class {
   }
   /** 发起原始 body 请求，同时返回响应头供 Node.js 会话等协议使用。 */
   async requestRaw(method, path2, options = {}) {
+    const response = await this.performFetch(method, path2, options);
+    const text = await response.text();
+    const parsed = text ? parseJson(text) : void 0;
+    if (!response.ok) {
+      throwNormalizedApiError(response, parsed);
+    }
+    return { data: parsed, response };
+  }
+  /** 发起二进制下载请求；失败时仍按 VCPDeck JSON 错误体归一化抛出。 */
+  async requestBinary(method, path2, options = {}) {
+    const response = await this.performFetch(method, path2, options);
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      const parsed = text ? parseJson(text) : void 0;
+      throwNormalizedApiError(response, parsed);
+    }
+    const buffer = await response.arrayBuffer();
+    return { data: new Uint8Array(buffer), response };
+  }
+  async performFetch(method, path2, options) {
     const headers = { ...options.headers };
     if (this.options.auth.type === "bearer") {
       headers.Authorization = `Bearer ${this.options.auth.token}`;
     } else if (this.options.auth.cookie) {
       headers.Cookie = this.options.auth.cookie;
     }
-    let response;
     try {
-      response = await this.fetcher(`${this.baseUrl}${path2}`, {
+      return await this.fetcher(`${this.baseUrl}${path2}`, {
         method,
         signal: options.signal,
         credentials: this.options.auth.type === "cookie" ? "include" : void 0,
@@ -6250,17 +6516,14 @@ var VcpDeckClient = class {
         throw error;
       throw new VcpDeckApiError("Network request failed", 0);
     }
-    const text = await response.text();
-    const parsed = text ? parseJson(text) : void 0;
-    if (!response.ok) {
-      const details = isRecord2(parsed) ? parsed : void 0;
-      const code = typeof details?.code === "string" ? details.code : void 0;
-      const message = typeof details?.message === "string" ? details.message : response.statusText || `HTTP ${response.status}`;
-      throw new VcpDeckApiError(message, response.status, code, parsed);
-    }
-    return { data: parsed, response };
   }
 };
+function throwNormalizedApiError(response, parsed) {
+  const details = isRecord2(parsed) ? parsed : void 0;
+  const code = typeof details?.code === "string" ? details.code : void 0;
+  const message = typeof details?.message === "string" ? details.message : response.statusText || `HTTP ${response.status}`;
+  throw new VcpDeckApiError(message, response.status, code, parsed);
+}
 function parseJson(text) {
   try {
     return JSON.parse(text);

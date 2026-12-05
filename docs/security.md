@@ -134,20 +134,17 @@ Linux A2 新安装的 `vcpdeck` 专用账户持有 `NOPASSWD: ALL`，是 **root 
 
 ## 9. Release 与供应链
 
-当前更新包只做 SHA-256 完整性校验，没有发布者数字签名。公开下载端点意味着任何能获得版本号的人可下载构件；SHA-256 只能检测传输/内容不一致，不能证明构件来源。
+Release 采用「Ed25519 签名清单 + 逐文件 SHA-256 + 解压路径预检」保护更新包完整性与来源（旧无签名包仅作过渡兼容，见 [ADR-0063](./adr/0063-content-addressed-release-artifacts.md)）。自 [ADR-0071](./adr/0071-server-managed-release-signing-and-build-assets.md) 起，Ed25519 发布签名私钥、受锁 `musl-pty` 与最近基线清单由 Server 数据根（`<VCPDECK_APP_DIR|cwd>/data/release/`）托管，受认证 CLI Bearer Token 保护；私钥永不出 Server，缺失或损坏一律 fail closed。
 
 Alibaba Release 上传的数据面直接连接 Provider：Server 只签发/刷新短期单文件分片 URL并持久化会话元数据，不接收正文。URL 响应必须 `no-store`，不得进入数据库、Release、日志、错误或测试快照；CLI 不持有 Provider OAuth 长期凭据。Provider 创建任务固定大小，CLI 对实际发送字节二次计算 SHA-256，Launcher 下载后再次复核；Server 不读取直传正文，不能声称独立计算了直传内容哈希。
 
 生产要求：
 
-- 上传控制面只允许可信身份和受控网络；
-- 发布构建机、依赖锁文件和构件目录受保护；
+- 上传与远程签名控制面只允许可信身份和受控网络；
+- 发布构建机、依赖锁文件、`musl-inputs.lock.json` 和构件目录受保护；
 - SHA-256 通过独立可信渠道记录；
-- Launcher 控制接口只绑定 127.0.0.1，`control.json` 权限限制为运行账户；
-- 未实现包签名前，不在不可信网络中把自动更新当作强供应链保证；
+- Launcher 控制接口只绑定 127.0.0.1，`control.json` 权限限制为运行账户，公钥随 Launcher 构建注入；
 - 依赖新 Launcher 的版本先人工升级并验证。
-
-建议在稳定发布前增加 Ed25519 构件签名和固定信任公钥。
 
 ## 10. 网络安全
 
@@ -175,6 +172,7 @@ Alibaba Release 上传的数据面直接连接 Provider：Server 只签发/刷�
 | Git SSH 根密钥 | 缺省由 Server 在版本目录外的数据根自动创建（`<VCPDECK_APP_DIR | 工作目录>/data/git-ssh/root.key`；POSIX 目录 `0700`/文件 `0600`，Windows ACL 授权运行账户、SYSTEM 与 Administrators）；显式 `VCPDECK_GIT_SSH_KEY_FILE`（与其它受管密钥分离）优先且只读 | 不进 DB/REST/Web/日志；缺失/损坏/错绑时生成与换代 fail closed（Server 启动与其他能力不受影响）；**必须与 SQLite 配对备份**，只恢复数据库无法解密既有私钥；绝不因文件缺失而重建 |
 | Tailnet Auth key（密文） | Server DB（AES-256-GCM，`keyVersion` 分开记录）；Client 仅经当前注册 socket 的 30 秒单播拿到正文，写入权限受限的临时目录并在 Job 各终止路径清理 | 导入声明 `single`/`reusable`/`unknown` 与使用事实分离；同一 Job 只交付一次，`single`/`unknown` 交付后不自动重用，结果不明落 `uncertain`；删除本地记录**不撤销**提供方 key，也不证明设备退网 |
 | Tailnet 根密钥 | 缺省由 Server 在首次导入时创建于版本目录外的数据根（`<VCPDECK_APP_DIR | 工作目录>/data/tailnet/root.key`；POSIX 目录 `0700`/文件 `0600`，Windows ACL 授权运行账户、SYSTEM 与 Administrators）；显式 `VCPDECK_TAILNET_KEY_FILE` 优先且只读；不复用 Git SSH 根密钥，不进 DB/REST/Web/日志 | 缺失/非法/解密失败统一 `TAILNET_KEY_UNAVAILABLE` 并 fail closed；**必须与 SQLite 配对备份**；已有密文时不重建、不静默换钥；轮换需重新导入或重加密既有凭据 |
+| Release 签名私钥 | 托管于 Server 数据根 `<VCPDECK_APP_DIR | 工作目录>/data/release/signing.key`（POSIX 目录 `0700`/文件 `0600`，Windows ACL 授权运行账户、SYSTEM 与 Administrators）；显式 `VCPDECK_RELEASE_SIGNING_KEY_FILE` 优先且只读；不进 DB/REST/Web/日志 | 缺失/损坏/非 Ed25519 统一 `RELEASE_SIGNING_KEY_UNAVAILABLE` 并 fail closed，**绝不静默重建**；轮换必须先发版升级目标机 Launcher 内置公钥再切私钥 |
 
 PSK 当前不支持双密钥平滑轮换。轮换应安排维护窗口：停止 Client → 更新 Server PSK并重启 → 更新各 Client → 验证注册。
 

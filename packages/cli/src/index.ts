@@ -218,6 +218,8 @@ export function helpText(): string {
 		"  vcpdeck release list [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
 		"  vcpdeck release status <version> [--env=<name>] [--json]",
 		"  vcpdeck release wait <version> [--env=<name>] [--timeout=<seconds>]",
+		"  vcpdeck release signing-status [--env=<name>] [--json]",
+		"  vcpdeck release seed-musl-pty [<dir>] [--env=<name>] [--json]",
 		"  vcpdeck release upload <universal.zip | win-x64.zip linux-x64.zip> [--scope=all|server-only] [--notes=<text> | --notes-file=<path>] [--env=<name>] [--wait] [--timeout=<seconds>]",
 		"  兼容直连: 添加 --server=<url> [--username=<name> --password=<value>]",
 		"",

@@ -1,17 +1,21 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { open, readFile, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 import { VcpDeckApiError, type VcpDeckClient } from "@vcpdeck/sdk";
 import {
 	RELEASE_NOTES_MAX_LENGTH,
 	REQUIRED_RELEASE_PLATFORMS,
 	ReleaseClientState,
 	ReleaseStatus,
+	parseMuslPtyBuildMeta,
 	parseReleaseNotes,
 	parseReleaseScope,
+	parseReleaseSignableManifest,
 	selectLatestCatchUpTarget,
 	type ReleaseArtifactKind,
+	type ReleaseBaselineVariant,
 	type ReleaseInfo,
 	type ReleasePlatform,
 	type ReleaseScope,
@@ -82,6 +86,14 @@ export async function runReleaseCommand(
 		await runRetryCommand(argv, context);
 		return;
 	}
+	if (subcommand === "signing-status") {
+		await runSigningStatusCommand(argv, context);
+		return;
+	}
+	if (subcommand === "seed-musl-pty") {
+		await runSeedMuslPtyCommand(argv, context);
+		return;
+	}
 	throw new Error(releaseUsage());
 }
 
@@ -92,6 +104,8 @@ function releaseUsage(): string {
 		"  vcpdeck release status <version> [--env=<name>] [--json]",
 		"  vcpdeck release wait <version> [--env=<name>] [--timeout=<seconds>]",
 		"  vcpdeck release retry <client> [--version=<version>] [--env=<name>] [--json]",
+		"  vcpdeck release signing-status [--env=<name>] [--json]",
+		"  vcpdeck release seed-musl-pty [<dir>] [--env=<name>] [--json]",
 		"  vcpdeck release upload <universal.zip | win-x64.zip linux-x64.zip> [--scope=all|server-only] [--notes=<text> | --notes-file=<path>] [--env=<name>] [--wait] [--timeout=<seconds>]",
 		"  兼容直连: 添加 --server=<url> [--username=<name> --password=<value>]",
 	].join("\n");
@@ -520,8 +534,111 @@ async function uploadRelease(
 			...scopeOption,
 		});
 	}
+	await syncUploadedBaselines(client, fullItems, log);
 	log("[vcpdeck] 上传完成（构件齐备后服务端自动开始更新）");
 	return client;
+}
+
+async function syncUploadedBaselines(
+	client: VcpDeckClient,
+	fullItems: Array<{ zipPath: string; archive: { version: string; platform: ReleasePlatform } }>,
+	log: (message: string) => void,
+): Promise<void> {
+	for (const { zipPath, archive } of fullItems) {
+		if (
+			archive.platform !== "universal" &&
+			archive.platform !== "win-x64" &&
+			archive.platform !== "linux-x64"
+		) {
+			continue;
+		}
+		const variant: ReleaseBaselineVariant = archive.platform;
+		const sidecarPath = join(
+			dirname(zipPath),
+			`vcpdeck-${archive.version}-${variant}.manifest.json`,
+		);
+		let rawSidecar: string;
+		try {
+			rawSidecar = await readFile(sidecarPath, "utf8");
+		} catch {
+			continue;
+		}
+		try {
+			const manifest = parseReleaseSignableManifest(JSON.parse(rawSidecar));
+			await client.releases.saveBaseline(archive.version, variant, manifest);
+			log(`[vcpdeck] 已同步 ${archive.version} (${variant}) 基线清单至 Server`);
+		} catch (error) {
+			if (error instanceof VcpDeckApiError && [404, 405, 501].includes(error.status)) {
+				continue;
+			}
+			log(
+				`[vcpdeck] 基线清单同步跳过 (${variant}): ${error instanceof Error ? error.message : String(error)}`,
+			);
+		}
+	}
+}
+
+async function runSigningStatusCommand(
+	argv: string[],
+	context: ReleaseCommandContext,
+): Promise<void> {
+	const { positionals, options } = parseCommandArgs(argv, {
+		value: ["env", "environment", "server", "username", "password"],
+		boolean: ["json"],
+	});
+	if (positionals.length > 0) throw new Error(releaseUsage());
+	const environment = await resolveCommandEnvironment(options, context);
+	const log = context.log ?? console.log;
+	const client = await createAuthenticatedClient(environment);
+	const status = await client.releases.signingStatus();
+	if (options.json === true) {
+		log(JSON.stringify(status, null, 2));
+		return;
+	}
+	log(formatEnvironmentSummary(environment));
+	log(`发布签名私钥: ${status.configured ? "已就绪" : "未配置"}`);
+	if (status.keyFingerprint) {
+		log(`公钥指纹 (SHA-256): ${status.keyFingerprint}`);
+	}
+}
+
+async function runSeedMuslPtyCommand(
+	argv: string[],
+	context: ReleaseCommandContext,
+): Promise<void> {
+	const { positionals, options } = parseCommandArgs(argv, {
+		value: ["env", "environment", "server", "username", "password"],
+		boolean: ["json"],
+	});
+	if (positionals.length > 1) throw new Error(releaseUsage());
+	const cacheDir =
+		positionals[0] ?? join(homedir(), ".vcpdeck", "musl-pty");
+	const metaRaw = JSON.parse(
+		await readFile(join(cacheDir, "build-meta.json"), "utf8"),
+	) as unknown;
+	const meta = parseMuslPtyBuildMeta(metaRaw);
+	const ptyBytes = await readFile(join(cacheDir, "pty.node"));
+	const actualSha = createHash("sha256").update(ptyBytes).digest("hex");
+	if (actualSha !== meta.ptySha256) {
+		throw new Error(
+			`本地 pty.node SHA-256 (${actualSha}) 与 build-meta.ptySha256 (${meta.ptySha256}) 不一致`,
+		);
+	}
+	const environment = await resolveCommandEnvironment(options, context);
+	const log = context.log ?? console.log;
+	const client = await createAuthenticatedClient(environment);
+	const saved = await client.releases.uploadMuslPty(
+		new Uint8Array(ptyBytes),
+		meta,
+	);
+	if (options.json === true) {
+		log(JSON.stringify(saved, null, 2));
+		return;
+	}
+	log(formatEnvironmentSummary(environment));
+	log(
+		`[vcpdeck] 已上传托管 musl-pty（runtime=${saved.runtime.version}, abi=${saved.node.abi}, sha256=${saved.ptySha256.slice(0, 12)}…）`,
+	);
 }
 
 async function waitForRelease(

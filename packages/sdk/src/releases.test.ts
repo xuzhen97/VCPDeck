@@ -167,4 +167,74 @@ describe("releases", () => {
 			expect.objectContaining({ body: "zip-bytes" }),
 		);
 	});
+
+	it("调用远程签名、baselines 与 musl-pty 构建资产 API（ADR-0071）", async () => {
+		const request = vi
+			.fn()
+			.mockResolvedValueOnce({
+				configured: true,
+				keyFingerprint: "f".repeat(64),
+				publicKeyPem: "PEM",
+			})
+			.mockResolvedValueOnce({
+				signature: "sig==",
+				publicKeyPem: "PEM",
+				keyFingerprint: "f".repeat(64),
+			})
+			.mockResolvedValueOnce({ baselines: [] })
+			.mockResolvedValueOnce({ version: "0.30.0", variant: "universal" });
+		const requestRaw = vi.fn(async () => ({
+			data: { schema: 1 },
+			response: new Response(),
+		}));
+		const requestBinary = vi.fn(async () => ({
+			data: new Uint8Array([1, 2, 3]),
+			response: new Response(null, {
+				headers: { "x-content-sha256": "a".repeat(64) },
+			}),
+		}));
+		const api = createReleasesApi({
+			request,
+			requestRaw,
+			requestBinary,
+		} as never);
+
+		await api.signingStatus();
+		await api.signManifest({ version: "0.30.0" });
+		await api.listBaselines("universal", 3);
+		await api.saveBaseline("0.30.0", "universal", { version: "0.30.0" });
+
+		expect(request.mock.calls).toEqual([
+			["GET", "/api/releases/signing/status", undefined, undefined],
+			["POST", "/api/releases/signing/manifest", { manifest: { version: "0.30.0" } }, undefined],
+			["GET", "/api/releases/build-assets/baselines?variant=universal&limit=3", undefined, undefined],
+			["PUT", "/api/releases/build-assets/baselines/universal/0.30.0", { manifest: { version: "0.30.0" } }, undefined],
+		]);
+
+		const dl = await api.downloadMuslPtyBinary();
+		expect(dl.bytes).toEqual(new Uint8Array([1, 2, 3]));
+		expect(dl.sha256).toBe("a".repeat(64));
+
+		const meta = {
+			schema: 1 as const,
+			platform: "linux-x64-musl" as const,
+			role: "client" as const,
+			runtime: { version: "24.22.3", sha256: "b".repeat(64) },
+			node: { version: "24.22.3", abi: "137" },
+			compiler: "g++",
+			source: "node-pty",
+			ptySha256: "c".repeat(64),
+		};
+		await api.uploadMuslPty(new Uint8Array([9, 8]), meta);
+		expect(requestRaw).toHaveBeenCalledWith(
+			"PUT",
+			"/api/releases/build-assets/musl-pty",
+			expect.objectContaining({
+				headers: expect.objectContaining({
+					"Content-Type": "application/octet-stream",
+					"X-Vcpdeck-Musl-Meta": expect.any(String),
+				}),
+			}),
+		);
+	});
 });

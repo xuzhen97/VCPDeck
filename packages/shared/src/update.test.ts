@@ -699,3 +699,118 @@ describe("目标机依赖描述与 Launcher 特性解析（ADR-0067）", () => {
 		);
 	});
 });
+
+describe("远程签名与构建资产契约（ADR-0071）", () => {
+	const validUniversal = {
+		version: "0.30.0",
+		layout: "universal",
+		nodeVersion: ">=24",
+		launcherMinVersion: "0.25.0",
+		sha256: "",
+		launcher: { dir: "launcher", entry: "dist/main.js" },
+		artifacts: {
+			server: {
+				dir: "server",
+				entry: "dist/main.js",
+				preStart: "node node_modules/prisma/build/index.js db push",
+				deps: { mode: "bundled" },
+			},
+			client: {
+				dir: "client",
+				entry: "dist/index.js",
+				deps: { mode: "vendored", dir: "native/{platform}/node_modules" },
+			},
+		},
+		protocolVersion: 2,
+		files: [
+			{
+				path: "server/dist/main.js",
+				sha256: "a".repeat(64),
+				size: 128,
+				mode: 0o644,
+			},
+		],
+	};
+
+	const validMeta = {
+		schema: 1,
+		platform: "linux-x64-musl",
+		role: "client",
+		runtime: { version: "24.22.3", sha256: "b".repeat(64) },
+		node: { version: "24.22.3", abi: "137" },
+		compiler: "g++ (Alpine 14.2.0) 14.2.0",
+		source: "node-pty@1.2.0-beta.15",
+		ptySha256: "c".repeat(64),
+	};
+
+	it("parseReleaseSignManifestInput 接受合法 universal 与 delta 清单并拒绝未知字段或越界路径", () => {
+		expect(
+			update.parseReleaseSignManifestInput({ manifest: validUniversal }).manifest
+				.version,
+		).toBe("0.30.0");
+		expect(
+			update.parseReleaseSignManifestInput({
+				manifest: {
+					version: "0.30.0",
+					protocolVersion: 2,
+					kind: "delta",
+					fromVersion: "0.29.0",
+					files: validUniversal.files,
+				},
+			}).manifest.kind,
+		).toBe("delta");
+
+		expect(() =>
+			update.parseReleaseSignManifestInput({
+				manifest: validUniversal,
+				extra: true,
+			}),
+		).toThrow();
+		expect(() =>
+			update.parseReleaseSignManifestInput({
+				manifest: { ...validUniversal, extraKey: 1 },
+			}),
+		).toThrow("未知字段");
+		expect(() =>
+			update.parseReleaseSignManifestInput({
+				manifest: { ...validUniversal, protocolVersion: 1 },
+			}),
+		).toThrow("protocolVersion");
+		expect(() =>
+			update.parseReleaseSignManifestInput({
+				manifest: {
+					...validUniversal,
+					files: [{ ...validUniversal.files[0], path: "../evil" }],
+				},
+			}),
+		).toThrow("path");
+		expect(() =>
+			update.parseReleaseSignManifestInput({
+				manifest: {
+					version: "0.30.0",
+					protocolVersion: 2,
+					kind: "delta",
+					files: validUniversal.files,
+				},
+			}),
+		).toThrow("fromVersion");
+	});
+
+	it("parseMuslPtyBuildMeta 与 parseReleaseBaselineVariant 严格校验字段", () => {
+		expect(update.parseMuslPtyBuildMeta(validMeta)).toEqual(validMeta);
+		expect(() =>
+			update.parseMuslPtyBuildMeta({ ...validMeta, platform: "linux-x64" }),
+		).toThrow("linux-x64-musl");
+		expect(() =>
+			update.parseMuslPtyBuildMeta({ ...validMeta, ptySha256: "bad" }),
+		).toThrow("ptySha256");
+		expect(() =>
+			update.parseMuslPtyBuildMeta({ ...validMeta, extra: 1 }),
+		).toThrow("必须且只能包含");
+
+		expect(update.parseReleaseBaselineVariant("universal")).toBe("universal");
+		expect(() => update.parseReleaseBaselineVariant("darwin-arm64")).toThrow(
+			"variant",
+		);
+	});
+});
