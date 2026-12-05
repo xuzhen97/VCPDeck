@@ -1115,7 +1115,7 @@ describe("ClientService 退役 / 恢复 / Purge（ADR-0070）", () => {
 		await service.register(registerDto, "socket-1");
 
 		const upsert = (prisma as { client: { upsert: ReturnType<typeof vi.fn> } }).client.upsert;
-		const update = (upsert.mock.calls[0]?.[0] as { update: Record<string, unknown> }).update;
+		const update = (upsert.mock.calls[0]?.[0] as { update?: Record<string, unknown> } | undefined)?.update;
 		expect(update).toMatchObject({ name: "old-nas", retiredAt: null, retireReason: null });
 	});
 
@@ -1139,7 +1139,7 @@ describe("ClientService 退役 / 恢复 / Purge（ADR-0070）", () => {
 		await service.register(registerDto, "socket-1");
 
 		const upsert = (prisma as { client: { upsert: ReturnType<typeof vi.fn> } }).client.upsert;
-		const update = (upsert.mock.calls[0]?.[0] as { update: Record<string, unknown> }).update;
+		const update = (upsert.mock.calls[0]?.[0] as { update?: Record<string, unknown> } | undefined)?.update;
 		expect(update).toMatchObject({ name: "old-nas_1", retiredAt: null });
 	});
 });
