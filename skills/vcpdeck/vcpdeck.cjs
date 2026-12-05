@@ -68,6 +68,115 @@ var require_network = __commonJS({
   }
 });
 
+// ../shared/dist/client-lifecycle.js
+var require_client_lifecycle = __commonJS({
+  "../shared/dist/client-lifecycle.js"(exports2) {
+    "use strict";
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.CLIENT_PRUNE_OFFLINE_DAYS_MAX = exports2.CLIENT_PRUNE_OFFLINE_DAYS_MIN = exports2.CLIENT_PURGE_BLOCKER_TABLES = exports2.ClientLifecycleProtocolError = exports2.CLIENT_LIFECYCLE_ERROR_CODES = exports2.CLIENT_LIST_STATUSES = void 0;
+    exports2.parseClientListStatus = parseClientListStatus;
+    exports2.parseClientPruneInput = parseClientPruneInput;
+    exports2.parseClientRetireInput = parseClientRetireInput;
+    exports2.CLIENT_LIST_STATUSES = ["online", "offline", "all", "retired"];
+    exports2.CLIENT_LIFECYCLE_ERROR_CODES = [
+      "CLIENT_NOT_FOUND",
+      /** 机器在线：必须先停机/卸载再退役（CAS 前置条件）。 */
+      "CLIENT_ONLINE",
+      "CLIENT_ALREADY_RETIRED",
+      /** restore / purge 要求机器处于已退役状态。 */
+      "CLIENT_NOT_RETIRED",
+      /** 存在活跃资源占用：需显式 cleanupResources=true 才允许退役。 */
+      "CLIENT_HAS_ACTIVE_RESOURCES",
+      /** 存在历史审计引用（11 表）：物理 Purge 被拒绝。 */
+      "CLIENT_PURGE_BLOCKED",
+      /** 批量 Prune 已在进行中（单进程互斥）。 */
+      "CLIENT_PRUNE_BUSY"
+    ];
+    var ClientLifecycleProtocolError = class extends Error {
+      constructor(message) {
+        super(message);
+        this.name = "ClientLifecycleProtocolError";
+      }
+    };
+    exports2.ClientLifecycleProtocolError = ClientLifecycleProtocolError;
+    function parseClientListStatus(value2) {
+      if (value2 === void 0 || value2 === null || value2 === "")
+        return void 0;
+      if (typeof value2 === "string" && exports2.CLIENT_LIST_STATUSES.includes(value2)) {
+        return value2;
+      }
+      throw new ClientLifecycleProtocolError(`status \u5FC5\u987B\u662F ${exports2.CLIENT_LIST_STATUSES.join("|")}`);
+    }
+    exports2.CLIENT_PURGE_BLOCKER_TABLES = [
+      "job",
+      "agentSession",
+      "agentRun",
+      "agentAuditEvent",
+      "terminalSession",
+      "terminalAuditEvent",
+      "sessionHostInstance",
+      "sessionHostAuditEvent",
+      "agentPlacementTask",
+      "feature",
+      "file"
+    ];
+    exports2.CLIENT_PRUNE_OFFLINE_DAYS_MIN = 1;
+    exports2.CLIENT_PRUNE_OFFLINE_DAYS_MAX = 3650;
+    function parseClientPruneInput(value2) {
+      if (typeof value2 !== "object" || value2 === null || Array.isArray(value2)) {
+        throw new ClientLifecycleProtocolError("input must be an object");
+      }
+      const record = value2;
+      const offlineDays = record.offlineDays;
+      if (typeof offlineDays !== "number" || !Number.isInteger(offlineDays) || offlineDays < exports2.CLIENT_PRUNE_OFFLINE_DAYS_MIN || offlineDays > exports2.CLIENT_PRUNE_OFFLINE_DAYS_MAX) {
+        throw new ClientLifecycleProtocolError(`offlineDays \u5FC5\u987B\u662F [${exports2.CLIENT_PRUNE_OFFLINE_DAYS_MIN}, ${exports2.CLIENT_PRUNE_OFFLINE_DAYS_MAX}] \u5185\u7684\u6574\u6570`);
+      }
+      let clientIds;
+      if (record.clientIds !== void 0) {
+        if (!Array.isArray(record.clientIds) || record.clientIds.some((id) => typeof id !== "string" || id.trim() === "")) {
+          throw new ClientLifecycleProtocolError("clientIds \u5FC5\u987B\u662F\u975E\u7A7A\u5B57\u7B26\u4E32\u6570\u7EC4");
+        }
+        if (new Set(record.clientIds).size !== record.clientIds.length) {
+          throw new ClientLifecycleProtocolError("clientIds \u4E0D\u5F97\u5305\u542B\u91CD\u590D\u503C");
+        }
+        clientIds = record.clientIds.map((id) => id.trim());
+      }
+      const retire = parseClientRetireInput({
+        cleanupResources: record.cleanupResources,
+        reason: record.reason
+      });
+      return {
+        offlineDays,
+        ...clientIds !== void 0 ? { clientIds } : {},
+        ...retire.cleanupResources !== void 0 ? { cleanupResources: retire.cleanupResources } : {},
+        ...retire.reason !== void 0 ? { reason: retire.reason } : {}
+      };
+    }
+    function parseClientRetireInput(value2) {
+      if (value2 === void 0 || value2 === null)
+        return {};
+      if (typeof value2 !== "object" || Array.isArray(value2)) {
+        throw new ClientLifecycleProtocolError("input must be an object");
+      }
+      const record = value2;
+      if (record.cleanupResources !== void 0 && typeof record.cleanupResources !== "boolean") {
+        throw new ClientLifecycleProtocolError("cleanupResources \u5FC5\u987B\u662F\u5E03\u5C14\u503C");
+      }
+      if (record.reason !== void 0 && record.reason !== null && typeof record.reason !== "string") {
+        throw new ClientLifecycleProtocolError("reason \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6216 null");
+      }
+      const reasonRaw = typeof record.reason === "string" ? record.reason.trim() : void 0;
+      if (reasonRaw !== void 0 && reasonRaw.length > 200) {
+        throw new ClientLifecycleProtocolError("reason \u6700\u957F 200 \u5B57\u7B26");
+      }
+      return {
+        ...typeof record.cleanupResources === "boolean" ? { cleanupResources: record.cleanupResources } : {},
+        ...reasonRaw ? { reason: reasonRaw } : {}
+      };
+    }
+  }
+});
+
 // ../shared/dist/client-annotations.js
 var require_client_annotations = __commonJS({
   "../shared/dist/client-annotations.js"(exports2) {
@@ -4806,8 +4915,9 @@ var require_dist = __commonJS({
       for (var p in m) if (p !== "default" && !Object.prototype.hasOwnProperty.call(exports3, p)) __createBinding(exports3, m, p);
     };
     Object.defineProperty(exports2, "__esModule", { value: true });
-    exports2.isReleaseArchiveAvailable = exports2.platformFromOs = exports2.parseReleaseUploadPartRefresh = exports2.parseReleaseUploadCreateInput = exports2.parseReleaseUploadComplete = exports2.parseReleaseNotes = exports2.RELEASE_NOTES_MAX_LENGTH = exports2.ReleaseUploadErrorCode = exports2.ReleaseStatus = exports2.ReleaseClientState = exports2.parseJobLogLine = exports2.JobLogProtocolError = exports2.JOB_LOG_SERVER_EVENTS = exports2.JOB_LOG_LIMITS = exports2.JOB_LOG_LEVELS = exports2.JOB_LOG_CLIENT_EVENTS = exports2.parseTailnetStatus = exports2.parseTailnetSnapshot = exports2.parseTailnetSecretResponse = exports2.parseTailnetSecretRequest = exports2.parseTailnetKeyInput = exports2.parseTailnetKeyInfo = exports2.parseTailnetJobResult = exports2.parseTailnetJobPayload = exports2.parseTailnetCapability = exports2.isTailnetErrorCode = exports2.assertTailnetSecretUsable = exports2.TAILNET_PROTOCOL_VERSION = exports2.TAILNET_ERROR_CODES = exports2.TAILNET_CAPABILITY = exports2.parseGitSshTargetInput = exports2.parseGitSshCommand = exports2.parseGitSshCapability = exports2.parseGitSshAck = exports2.isGitSshTargetState = exports2.isGitSshFailureCode = exports2.GitSshProtocolError = exports2.GIT_SSH_TARGET_STATES = exports2.GIT_SSH_PROTOCOL_VERSION = exports2.GIT_SSH_MAX_TARGETS = exports2.GIT_SSH_FAILURE_CODES = exports2.parseClientInstallerPlatform = exports2.parseClientInstallerNameUpdate = exports2.parseClientInstallerConfigUpdate = exports2.ClientInstallerErrorCode = exports2.parseClientAnnotationsInput = exports2.parseClientAnnotations = exports2.hasClientAnnotations = exports2.describeTransportError = exports2.VERSION = void 0;
-    exports2.parseFeatureVerificationReport = exports2.parseFeatureUpdateInput = exports2.parseFeatureInvocation = exports2.parseFeatureInputs = exports2.parseFeatureCreateInput = exports2.parseFeatureContract = exports2.getFeatureFreshness = exports2.FeatureProtocolError = exports2.FEATURE_VERIFICATION_SOURCES = exports2.FEATURE_STATUSES = exports2.FEATURE_STALE_AFTER_DAYS = exports2.FEATURE_SCOPES = exports2.FEATURE_ERROR_CODES = exports2.parseFrpRuntimeStateReport = exports2.parseFrpRuntimeStateAck = exports2.parseFrpReconcileResult = exports2.parseFrpReconcilePayload = exports2.parseFrpCapabilityStatus = exports2.FRP_RECONCILE_PROTOCOL_VERSION = exports2.StorageShareErrorCode = exports2.FrpJobType = exports2.FrpProtocolError = exports2.FRP_ERROR_CODES = exports2.FRP_MAPPING_STATUSES = exports2.StorageProviderKind = exports2.AuthErrorCode = exports2.FileErrorCode = exports2.parseFileJobPayload = exports2.FILE_TEXT_MAX_BYTES = exports2.FILE_RANGE_MAX_BYTES = exports2.FILE_PREVIEW_MAX_BYTES = exports2.FILE_PATH_MAX_LENGTH = exports2.parsePrivilegedCapabilityStatus = exports2.parseMachineRegister = exports2.parseMachineInstallation = exports2.parseRemoteDevCapabilityStatus = exports2.parseAcpCapabilityStatus = exports2.getClientInstallationCompliance = exports2.PrivilegedCapabilityMode = exports2.MachineInstallationMode = exports2.ClientInstallationComplianceReason = exports2.JobStatus = exports2.JobType = exports2.Events = exports2.parseReleaseDeltaManifest = exports2.parseReleaseFileEntry = exports2.canonicalReleaseManifestJson = exports2.isSafeReleaseFilePath = exports2.ReleaseArtifactErrorCode = exports2.CONTROL_PROTOCOL_VERSION = void 0;
+    exports2.ReleaseClientState = exports2.parseJobLogLine = exports2.JobLogProtocolError = exports2.JOB_LOG_SERVER_EVENTS = exports2.JOB_LOG_LIMITS = exports2.JOB_LOG_LEVELS = exports2.JOB_LOG_CLIENT_EVENTS = exports2.parseTailnetStatus = exports2.parseTailnetSnapshot = exports2.parseTailnetSecretResponse = exports2.parseTailnetSecretRequest = exports2.parseTailnetKeyInput = exports2.parseTailnetKeyInfo = exports2.parseTailnetJobResult = exports2.parseTailnetJobPayload = exports2.parseTailnetCapability = exports2.isTailnetErrorCode = exports2.assertTailnetSecretUsable = exports2.TAILNET_PROTOCOL_VERSION = exports2.TAILNET_ERROR_CODES = exports2.TAILNET_CAPABILITY = exports2.parseGitSshTargetInput = exports2.parseGitSshCommand = exports2.parseGitSshCapability = exports2.parseGitSshAck = exports2.isGitSshTargetState = exports2.isGitSshFailureCode = exports2.GitSshProtocolError = exports2.GIT_SSH_TARGET_STATES = exports2.GIT_SSH_PROTOCOL_VERSION = exports2.GIT_SSH_MAX_TARGETS = exports2.GIT_SSH_FAILURE_CODES = exports2.parseClientInstallerPlatform = exports2.parseClientInstallerNameUpdate = exports2.parseClientInstallerConfigUpdate = exports2.ClientInstallerErrorCode = exports2.parseClientAnnotationsInput = exports2.parseClientAnnotations = exports2.hasClientAnnotations = exports2.parseClientRetireInput = exports2.parseClientPruneInput = exports2.parseClientListStatus = exports2.ClientLifecycleProtocolError = exports2.CLIENT_PURGE_BLOCKER_TABLES = exports2.CLIENT_PRUNE_OFFLINE_DAYS_MIN = exports2.CLIENT_PRUNE_OFFLINE_DAYS_MAX = exports2.CLIENT_LIST_STATUSES = exports2.CLIENT_LIFECYCLE_ERROR_CODES = exports2.describeTransportError = exports2.VERSION = void 0;
+    exports2.FEATURE_STATUSES = exports2.FEATURE_STALE_AFTER_DAYS = exports2.FEATURE_SCOPES = exports2.FEATURE_ERROR_CODES = exports2.parseFrpRuntimeStateReport = exports2.parseFrpRuntimeStateAck = exports2.parseFrpReconcileResult = exports2.parseFrpReconcilePayload = exports2.parseFrpCapabilityStatus = exports2.FRP_RECONCILE_PROTOCOL_VERSION = exports2.StorageShareErrorCode = exports2.FrpJobType = exports2.FrpProtocolError = exports2.FRP_ERROR_CODES = exports2.FRP_MAPPING_STATUSES = exports2.StorageProviderKind = exports2.AuthErrorCode = exports2.FileErrorCode = exports2.parseFileJobPayload = exports2.FILE_TEXT_MAX_BYTES = exports2.FILE_RANGE_MAX_BYTES = exports2.FILE_PREVIEW_MAX_BYTES = exports2.FILE_PATH_MAX_LENGTH = exports2.parsePrivilegedCapabilityStatus = exports2.parseMachineRegister = exports2.parseMachineInstallation = exports2.parseRemoteDevCapabilityStatus = exports2.parseAcpCapabilityStatus = exports2.getClientInstallationCompliance = exports2.PrivilegedCapabilityMode = exports2.MachineInstallationMode = exports2.ClientInstallationComplianceReason = exports2.JobStatus = exports2.JobType = exports2.Events = exports2.parseReleaseDeltaManifest = exports2.parseReleaseFileEntry = exports2.canonicalReleaseManifestJson = exports2.isSafeReleaseFilePath = exports2.ReleaseArtifactErrorCode = exports2.CONTROL_PROTOCOL_VERSION = exports2.isReleaseArchiveAvailable = exports2.platformFromOs = exports2.parseReleaseUploadPartRefresh = exports2.parseReleaseUploadCreateInput = exports2.parseReleaseUploadComplete = exports2.parseReleaseNotes = exports2.RELEASE_NOTES_MAX_LENGTH = exports2.ReleaseUploadErrorCode = exports2.ReleaseStatus = void 0;
+    exports2.parseFeatureVerificationReport = exports2.parseFeatureUpdateInput = exports2.parseFeatureInvocation = exports2.parseFeatureInputs = exports2.parseFeatureCreateInput = exports2.parseFeatureContract = exports2.getFeatureFreshness = exports2.FeatureProtocolError = exports2.FEATURE_VERIFICATION_SOURCES = void 0;
     exports2.parseFrpOperationTimeout = parseFrpOperationTimeout;
     exports2.parseFrpMappingCreateRequest = parseFrpMappingCreateRequest;
     var version_js_1 = require_version();
@@ -4817,6 +4927,34 @@ var require_dist = __commonJS({
     var network_js_1 = require_network();
     Object.defineProperty(exports2, "describeTransportError", { enumerable: true, get: function() {
       return network_js_1.describeTransportError;
+    } });
+    var client_lifecycle_js_1 = require_client_lifecycle();
+    Object.defineProperty(exports2, "CLIENT_LIFECYCLE_ERROR_CODES", { enumerable: true, get: function() {
+      return client_lifecycle_js_1.CLIENT_LIFECYCLE_ERROR_CODES;
+    } });
+    Object.defineProperty(exports2, "CLIENT_LIST_STATUSES", { enumerable: true, get: function() {
+      return client_lifecycle_js_1.CLIENT_LIST_STATUSES;
+    } });
+    Object.defineProperty(exports2, "CLIENT_PRUNE_OFFLINE_DAYS_MAX", { enumerable: true, get: function() {
+      return client_lifecycle_js_1.CLIENT_PRUNE_OFFLINE_DAYS_MAX;
+    } });
+    Object.defineProperty(exports2, "CLIENT_PRUNE_OFFLINE_DAYS_MIN", { enumerable: true, get: function() {
+      return client_lifecycle_js_1.CLIENT_PRUNE_OFFLINE_DAYS_MIN;
+    } });
+    Object.defineProperty(exports2, "CLIENT_PURGE_BLOCKER_TABLES", { enumerable: true, get: function() {
+      return client_lifecycle_js_1.CLIENT_PURGE_BLOCKER_TABLES;
+    } });
+    Object.defineProperty(exports2, "ClientLifecycleProtocolError", { enumerable: true, get: function() {
+      return client_lifecycle_js_1.ClientLifecycleProtocolError;
+    } });
+    Object.defineProperty(exports2, "parseClientListStatus", { enumerable: true, get: function() {
+      return client_lifecycle_js_1.parseClientListStatus;
+    } });
+    Object.defineProperty(exports2, "parseClientPruneInput", { enumerable: true, get: function() {
+      return client_lifecycle_js_1.parseClientPruneInput;
+    } });
+    Object.defineProperty(exports2, "parseClientRetireInput", { enumerable: true, get: function() {
+      return client_lifecycle_js_1.parseClientRetireInput;
     } });
     var client_annotations_js_1 = require_client_annotations();
     Object.defineProperty(exports2, "hasClientAnnotations", { enumerable: true, get: function() {
@@ -5391,13 +5529,35 @@ var init_auth = __esm({
 });
 
 // ../sdk/dist/clients.js
+function clientsQuery(status) {
+  return status ? `?${new URLSearchParams({ status }).toString()}` : "";
+}
 function createClientsApi(client) {
   return {
-    list: (signal) => client.request("GET", "/api/clients", void 0, signal),
+    /**
+     * 列表；兼容旧签名 `list(signal?)`，并新增 `list({ status?, signal? })` 状态过滤。
+     * 不传 status 保持服务端历史行为（只返回在线机，零破坏）。
+     */
+    list: (optionsOrSignal, legacySignal) => {
+      const options = optionsOrSignal instanceof AbortSignal || optionsOrSignal === void 0 ? { signal: optionsOrSignal } : optionsOrSignal;
+      return client.request("GET", `/api/clients${clientsQuery(options.status)}`, void 0, "signal" in options ? options.signal : legacySignal);
+    },
     /** 修改客户端别名（全局唯一；重名返回 409）。 */
     rename: (clientId, name, signal) => client.request("PATCH", `/api/clients/${encodeURIComponent(clientId)}/name`, { name }, signal),
     /** 全量替换操作者注解（ADR-0055）；空输入清除。 */
-    updateAnnotations: (clientId, annotations, signal) => client.request("PUT", `/api/clients/${encodeURIComponent(clientId)}/annotations`, { annotations }, signal)
+    updateAnnotations: (clientId, annotations, signal) => client.request("PUT", `/api/clients/${encodeURIComponent(clientId)}/annotations`, { annotations }, signal),
+    /** 退役预检（ADR-0070）：资源占用摘要与 blocked 原因。 */
+    retirePreview: (clientId, signal) => client.request("GET", `/api/clients/${encodeURIComponent(clientId)}/retire-preview`, void 0, signal),
+    /** 退役（仅离线机；有活跃资源时必须显式 cleanupResources）。 */
+    retire: (clientId, input = {}, signal) => client.request("POST", `/api/clients/${encodeURIComponent(clientId)}/retire`, input, signal),
+    /** 恢复已退役机器（回离线池并尽量复用原别名）。 */
+    restore: (clientId, signal) => client.request("POST", `/api/clients/${encodeURIComponent(clientId)}/restore`, {}, signal),
+    /** 零关联物理 Purge（须已退役且 11 张历史引用表全为 0）。 */
+    purge: (clientId, signal) => client.request("DELETE", `/api/clients/${encodeURIComponent(clientId)}`, void 0, signal),
+    /** 批量离线 Prune 预览（按离线天数；无 clientIds 锁定）。 */
+    prunePreview: (input, signal) => client.request("POST", "/api/clients/prune/preview", input, signal),
+    /** 批量离线 Prune 执行（可传 clientIds 锁定预览集）。 */
+    pruneRun: (input, signal) => client.request("POST", "/api/clients/prune/run", input, signal)
   };
 }
 var init_clients = __esm({
@@ -16398,7 +16558,7 @@ var init_completions_command = __esm({
     init_config();
     COMMAND_TREE = {
       env: ["list", "show", "current", "check", "add", "remove", "use"],
-      clients: ["list", "launchers"],
+      clients: ["list", "launchers", "retire", "restore", "prune", "purge"],
       tailnet: ["keys", "status", "inspect", "ensure"],
       jobs: ["list", "get", "logs", "run", "cancel"],
       files: [
@@ -19272,7 +19432,7 @@ init_environment();
 init_privileged_capability();
 init_table();
 async function runClientsCommand(subcommand, argv, context = {}) {
-  const helpRequested = subcommand === "--help" || subcommand === "-h" || (subcommand === "list" || subcommand === "launchers" || subcommand === void 0) && hasHelp4(argv);
+  const helpRequested = subcommand === "--help" || subcommand === "-h" || (subcommand === "list" || subcommand === "launchers" || subcommand === "retire" || subcommand === "restore" || subcommand === "prune" || subcommand === "purge" || subcommand === void 0) && hasHelp4(argv);
   if (helpRequested) {
     (context.log ?? console.log)(clientsUsage());
     return;
@@ -19285,6 +19445,22 @@ async function runClientsCommand(subcommand, argv, context = {}) {
     await runListLaunchers(argv, context);
     return;
   }
+  if (subcommand === "retire") {
+    await runClientsRetire(argv, context);
+    return;
+  }
+  if (subcommand === "restore") {
+    await runClientsRestore(argv, context);
+    return;
+  }
+  if (subcommand === "prune") {
+    await runClientsPrune(argv, context);
+    return;
+  }
+  if (subcommand === "purge") {
+    await runClientsPurge(argv, context);
+    return;
+  }
   throw new Error(clientsUsage());
 }
 function hasHelp4(argv) {
@@ -19293,14 +19469,18 @@ function hasHelp4(argv) {
 function clientsUsage() {
   return [
     "Clients \u547D\u4EE4:",
-    "  vcpdeck clients list [--env=<name>] [--json]                              # \u5728\u7EBF\u673A\u5668\u5217\u8868",
-    "  vcpdeck clients launchers [--offline] [--attention] [--env=<name>] [--json]  # \u5168\u91CF\u8282\u70B9 Launcher \u7248\u672C\u76D8\u70B9\uFF08\u542B\u79BB\u7EBF\uFF09"
+    "  vcpdeck clients list [--all | --offline | --retired] [--env=<name>] [--json]               # \u5728\u7EBF/\u79BB\u7EBF/\u5DF2\u9000\u5F79\u673A\u5668\u5217\u8868",
+    "  vcpdeck clients launchers [--offline] [--attention] [--env=<name>] [--json]                # \u5168\u91CF\u8282\u70B9 Launcher \u7248\u672C\u76D8\u70B9\uFF08\u542B\u79BB\u7EBF\uFF09",
+    "  vcpdeck clients retire <client> [--dry-run] [--cleanup-resources] [--reason=<text>] [--yes] [--env=<name>] [--json]  # \u9000\u5F79\u6307\u5B9A\u79BB\u7EBF\u673A\u5668\uFF08ADR-0070\uFF09",
+    "  vcpdeck clients restore <client> [--env=<name>] [--json]                                   # \u6062\u590D\u5DF2\u9000\u5F79\u673A\u5668",
+    "  vcpdeck clients prune --offline-days=<1-3650> [--dry-run] [--cleanup-resources] [--reason=<text>] [--yes] [--env=<name>] [--json]  # \u6279\u91CF\u6E05\u7406\u957F\u671F\u79BB\u7EBF\u673A\u5668",
+    "  vcpdeck clients purge <client> [--yes] [--env=<name>] [--json]                             # \u7269\u7406\u6E05\u9664\u5DF2\u9000\u5F79\u4E14\u65E0\u5386\u53F2\u5173\u8054\u7684\u673A\u5668"
   ].join("\n");
 }
 async function runListClients(argv, context) {
   const { options } = parseCommandArgs(argv, {
     value: ["env", "environment"],
-    boolean: ["json"]
+    boolean: ["json", "all", "offline", "retired"]
   });
   const environment = await resolveEnvironment({
     environment: exclusiveAlias5(options, "env", "environment"),
@@ -19308,15 +19488,26 @@ async function runListClients(argv, context) {
     processEnv: context.processEnv
   });
   const log = context.log ?? console.log;
+  const statusFlags = [
+    options.all === true,
+    options.offline === true,
+    options.retired === true
+  ].filter(Boolean).length;
+  if (statusFlags > 1)
+    throw new Error(clientsUsage());
+  const status = options.retired === true ? "retired" : options.offline === true ? "offline" : options.all === true ? "all" : void 0;
   if (options.json === true) {
     const client2 = await createAuthenticatedClient(environment);
-    const clients2 = await client2.clients.list();
+    const clients2 = status ? await client2.clients.list({ status }) : await client2.clients.list();
     log(JSON.stringify(clients2, null, 2));
     return;
   }
   log(formatEnvironmentSummary(environment));
   const client = await createAuthenticatedClient(environment);
-  const clients = await client.clients.list();
+  const clients = status ? await client.clients.list({ status }) : await client.clients.list();
+  if (status) {
+    log(`\u89C6\u56FE\uFF1A${status === "all" ? "\u5168\u90E8\u6D3B\u8DC3\uFF08\u542B\u79BB\u7EBF\uFF09" : status === "offline" ? "\u4EC5\u79BB\u7EBF" : "\u4EC5\u5DF2\u9000\u5F79"}`);
+  }
   log(formatClientsSummary(clients, await readCatchUpTargetVersion(client)));
 }
 async function runListLaunchers(argv, context) {
@@ -19382,7 +19573,7 @@ function formatClientsSummary(clients, targetVersion = null) {
     name: client.name,
     hostname: client.hostname,
     os: client.os,
-    state: client.online ? "online" : "offline",
+    state: client.online ? "online" : client.retiredAt ? "retired" : "offline",
     cpu: formatPercent(client.cpuPercent),
     mem: formatPercent(client.memPercent),
     version: client.clientVersion,
@@ -19459,6 +19650,158 @@ function formatLaunchersSummary(allLaunchers, visible, serverVersion, serverLaun
       "client_id"
     ])
   ].join("\n");
+}
+async function resolveClientRefId(client, clientRef) {
+  const [active, retired] = await Promise.all([
+    client.clients.list({ status: "all" }),
+    client.clients.list({ status: "retired" })
+  ]);
+  const hit = [...active, ...retired].find((entry) => entry.clientId === clientRef || entry.name === clientRef || entry.hostname === clientRef);
+  if (!hit) {
+    throw new Error(`\u672A\u627E\u5230 Client "${clientRef}"\uFF1B\u5148\u7528 vcpdeck clients list --all \u6216 --retired \u67E5\u770B\u53EF\u7528\u673A\u5668`);
+  }
+  return hit.clientId;
+}
+function formatRetirePreview(preview) {
+  const r = preview.resources;
+  return [
+    `\u9884\u68C0 ${preview.clientId}\uFF1A${preview.canRetire ? "\u53EF\u9000\u5F79" : `\u4E0D\u53EF\u9000\u5F79\uFF08${preview.blocked ? `${preview.blocked.code}: ${preview.blocked.message}` : "\u539F\u56E0\u672A\u77E5"}\uFF09`}`,
+    `\u8D44\u6E90\u5360\u7528\uFF1AFRP ${r.frpMappings} \xB7 Agent ${r.activeAgentPlacements} \xB7 \u529F\u80FD ${r.activeFeatures} \xB7 Git SSH ${r.gitSshTargets} \xB7 \u60AC\u6302 Job ${r.activeJobs} \xB7 \u7EC8\u7AEF ${r.activeTerminalSessions} \xB7 Tailnet ${r.tailnetOperations}`,
+    ...preview.cleanupRequired ? ["\u5B58\u5728\u6D3B\u8DC3\u8D44\u6E90\u5360\u7528\uFF1A\u6267\u884C\u9000\u5F79\u9700\u52A0 --cleanup-resources"] : []
+  ].join("\n");
+}
+async function runClientsRetire(argv, context) {
+  const { positionals, options } = parseCommandArgs(argv, {
+    value: ["env", "environment", "reason"],
+    boolean: ["dry-run", "cleanup-resources", "yes", "json"]
+  });
+  if (positionals.length !== 1)
+    throw new Error(clientsUsage());
+  const environment = await resolveEnvironment({
+    environment: exclusiveAlias5(options, "env", "environment"),
+    paths: context.paths,
+    processEnv: context.processEnv
+  });
+  const log = context.log ?? console.log;
+  const client = await createAuthenticatedClient(environment);
+  const clientId = await resolveClientRefId(client, positionals[0]);
+  const preview = await client.clients.retirePreview(clientId);
+  if (options["dry-run"] === true || options.yes !== true) {
+    const lines = [formatEnvironmentSummary(environment), formatRetirePreview(preview)];
+    if (options["dry-run"] !== true) {
+      lines.push("\u9700\u8981 --yes \u6267\u884C\u9000\u5F79\uFF08\u6216 --dry-run \u663E\u5F0F\u9884\u89C8\uFF09\u3002");
+    }
+    log(lines.join("\n"));
+    return;
+  }
+  const result = await client.clients.retire(clientId, {
+    ...options["cleanup-resources"] === true ? { cleanupResources: true } : {},
+    ...typeof options.reason === "string" ? { reason: options.reason } : {}
+  });
+  if (options.json === true) {
+    log(JSON.stringify(result, null, 2));
+    return;
+  }
+  log(`\u5DF2\u9000\u5F79 ${result.retiredName}\uFF08retiredAt ${result.retiredAt}\uFF09\uFF1B\u522B\u540D\u5DF2\u91CA\u653E\uFF0C\u5386\u53F2\u5BA1\u8BA1\u4FDD\u7559\u3002`);
+}
+async function runClientsRestore(argv, context) {
+  const { positionals, options } = parseCommandArgs(argv, {
+    value: ["env", "environment"],
+    boolean: ["json"]
+  });
+  if (positionals.length !== 1)
+    throw new Error(clientsUsage());
+  const environment = await resolveEnvironment({
+    environment: exclusiveAlias5(options, "env", "environment"),
+    paths: context.paths,
+    processEnv: context.processEnv
+  });
+  const log = context.log ?? console.log;
+  const client = await createAuthenticatedClient(environment);
+  const clientId = await resolveClientRefId(client, positionals[0]);
+  const result = await client.clients.restore(clientId);
+  if (options.json === true) {
+    log(JSON.stringify(result, null, 2));
+    return;
+  }
+  log(`\u5DF2\u6062\u590D ${result.name}\uFF08${result.nameRestored ? "\u590D\u7528\u9000\u5F79\u524D\u522B\u540D" : "\u522B\u540D\u88AB\u5360\u7528\uFF0C\u5DF2\u5206\u914D\u65B0\u540D"}\uFF09\uFF1B\u673A\u5668\u56DE\u5230\u79BB\u7EBF\u6C60\uFF0C\u91CD\u8FDE\u540E\u81EA\u52A8\u4E0A\u7EBF\u3002`);
+}
+async function runClientsPrune(argv, context) {
+  const { positionals, options } = parseCommandArgs(argv, {
+    value: ["env", "environment", "reason", "offline-days"],
+    boolean: ["dry-run", "cleanup-resources", "yes", "json"]
+  });
+  if (positionals.length > 0)
+    throw new Error(clientsUsage());
+  const daysRaw = stringOption(options, "offline-days");
+  if (!daysRaw || !/^\d+$/.test(daysRaw)) {
+    throw new Error("\u9700\u8981 --offline-days=<\u5929\u6570>\uFF081\u20133650\uFF09");
+  }
+  const offlineDays = Number.parseInt(daysRaw, 10);
+  if (offlineDays < 1 || offlineDays > 3650) {
+    throw new Error("--offline-days \u53D6\u503C\u8303\u56F4\u4E3A 1\u20133650");
+  }
+  const environment = await resolveEnvironment({
+    environment: exclusiveAlias5(options, "env", "environment"),
+    paths: context.paths,
+    processEnv: context.processEnv
+  });
+  const log = context.log ?? console.log;
+  const client = await createAuthenticatedClient(environment);
+  if (options["dry-run"] === true || options.yes !== true) {
+    const preview = await client.clients.prunePreview({ offlineDays });
+    const lines = [
+      formatEnvironmentSummary(environment),
+      `\u79BB\u7EBF \u2265 ${offlineDays} \u5929\u5019\u9009 ${preview.candidates.length} \u53F0\uFF08\u6D3B\u52A8\u79BB\u7EBF\u673A\u5171 ${preview.totalOfflineActive} \u53F0\uFF09`,
+      ...preview.candidates.map((c) => `  - ${c.name}\uFF08${c.clientId}\uFF09\u79BB\u7EBF ${c.offlineDays} \u5929${c.cleanupRequired ? " \xB7 \u6709\u5360\u7528\u9700 --cleanup-resources" : ""}`)
+    ];
+    if (options["dry-run"] !== true) {
+      lines.push("\u9700\u8981 --yes \u6267\u884C\u6279\u91CF\u9000\u5F79\uFF08\u6216 --dry-run \u663E\u5F0F\u9884\u89C8\uFF09\u3002");
+    }
+    log(lines.join("\n"));
+    return;
+  }
+  const result = await client.clients.pruneRun({
+    offlineDays,
+    ...options["cleanup-resources"] === true ? { cleanupResources: true } : {},
+    ...typeof options.reason === "string" ? { reason: options.reason } : {}
+  });
+  if (options.json === true) {
+    log(JSON.stringify(result, null, 2));
+    return;
+  }
+  log([
+    `\u6279\u91CF\u6E05\u7406\u5B8C\u6210\uFF1A\u9000\u5F79 ${result.retired.length} \xB7 \u8DF3\u8FC7 ${result.skipped.length} \xB7 \u5931\u8D25 ${result.failed.length}`,
+    ...result.retired.map((entry) => `  \u5DF2\u9000\u5F79 ${entry.clientId}\uFF08${entry.retiredName}\uFF09`),
+    ...result.skipped.map((entry) => `  \u8DF3\u8FC7 ${entry.clientId}\uFF1A${entry.code} ${entry.message}`),
+    ...result.failed.map((entry) => `  \u5931\u8D25 ${entry.clientId}\uFF1A${entry.message}`)
+  ].join("\n"));
+}
+async function runClientsPurge(argv, context) {
+  const { positionals, options } = parseCommandArgs(argv, {
+    value: ["env", "environment"],
+    boolean: ["yes", "json"]
+  });
+  if (positionals.length !== 1)
+    throw new Error(clientsUsage());
+  const environment = await resolveEnvironment({
+    environment: exclusiveAlias5(options, "env", "environment"),
+    paths: context.paths,
+    processEnv: context.processEnv
+  });
+  const log = context.log ?? console.log;
+  const client = await createAuthenticatedClient(environment);
+  const clientId = await resolveClientRefId(client, positionals[0]);
+  if (options.yes !== true) {
+    log("\u7269\u7406\u6E05\u9664\u4E0D\u53EF\u64A4\u9500\uFF1A\u9700\u8981 --yes \u786E\u8BA4\uFF1B\u4EC5\u5141\u8BB8\u5DF2\u9000\u5F79\u4E14\u65E0\u4EFB\u4F55\u5386\u53F2\u5173\u8054\u7684\u673A\u5668\uFF0C\u5426\u5219\u8FD4\u56DE 409 \u4E0E\u963B\u585E\u660E\u7EC6\u3002");
+    return;
+  }
+  const result = await client.clients.purge(clientId);
+  if (options.json === true) {
+    log(JSON.stringify(result, null, 2));
+    return;
+  }
+  log(`\u5DF2\u7269\u7406\u6E05\u9664 ${result.clientId}\u3002`);
 }
 function formatPercent(value2) {
   return value2 === null ? "-" : `${value2.toFixed(0)}%`;

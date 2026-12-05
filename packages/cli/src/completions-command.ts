@@ -18,7 +18,7 @@ export interface CompletionsCommandContext {
 /** 顶层命令与各自子命令（与 helpText 保持同步）。 */
 const COMMAND_TREE: Record<string, string[]> = {
 	env: ["list", "show", "current", "check", "add", "remove", "use"],
-	clients: ["list", "launchers"],
+	clients: ["list", "launchers", "retire", "restore", "prune", "purge"],
 	tailnet: ["keys", "status", "inspect", "ensure"],
 	jobs: ["list", "get", "logs", "run", "cancel"],
 	files: [

@@ -12,6 +12,7 @@ import {
   Param,
   Query,
   Headers,
+  Delete,
   UnauthorizedException,
 } from "@nestjs/common";
 import { JobService } from "../job/job.service.js";
@@ -37,7 +38,11 @@ import type {
 import {
 	JOB_LOG_LEVELS,
 	parseClientAnnotationsInput,
+	parseClientListStatus,
+	parseClientPruneInput,
+	parseClientRetireInput,
 	parseFileJobPayload,
+	type ClientListStatus,
 	type JobLogLevel,
 } from "@vcpdeck/shared";
 
@@ -50,6 +55,21 @@ function parseAnnotationsOrThrow(value: unknown): ClientAnnotationsInput {
   } catch (error) {
     throw new BadRequestException({
       code: INVALID_CLIENT_ANNOTATIONS,
+      message: (error as Error).message,
+    });
+  }
+}
+
+/** Client 生命周期输入解析（ADR-0070）；非法输入统一 400。 */
+function parseLifecycleInputOrThrow<T>(
+  body: unknown,
+  parse: (value: unknown) => T,
+): T {
+  try {
+    return parse(body ?? {});
+  } catch (error) {
+    throw new BadRequestException({
+      code: "INVALID_CLIENT_LIFECYCLE_INPUT",
       message: (error as Error).message,
     });
   }
@@ -347,8 +367,73 @@ function normalizeAndValidateExecPayload(payload: Record<string, unknown>): Reco
   }
 
   @Get("clients")
-  async listClients() {
-    return this.clientService.listOnline();
+  async listClients(@Query("status") status?: string) {
+    let parsed: ClientListStatus | undefined;
+    try {
+      parsed = parseClientListStatus(status);
+    } catch (error) {
+      throw new BadRequestException({
+        code: "INVALID_CLIENT_STATUS",
+        message: (error as Error).message,
+      });
+    }
+    return this.clientService.listByStatus(parsed ?? "online");
+  }
+
+  /** 预检退役（ADR-0070）：资源占用摘要与 blocked 原因。 */
+  @Get("clients/:clientId/retire-preview")
+  async retirePreview(@Param("clientId") clientId: string) {
+    return this.clientService.previewRetire(clientId);
+  }
+
+  /** 单机退役（CAS + 事务收敛；操作者写入 retiredByName）。 */
+  @Post("clients/:clientId/retire")
+  async retireClient(
+    @Param("clientId") clientId: string,
+    @Body() body: unknown,
+    @Actor() actor: ActorContext,
+  ) {
+    const input = parseLifecycleInputOrThrow(body, parseClientRetireInput);
+    return this.catchLifecycle(() => this.clientService.retire(clientId, input, actor));
+  }
+
+  /** 恢复已退役机器（回离线池并尽量复用原别名）。 */
+  @Post("clients/:clientId/restore")
+  async restoreClient(@Param("clientId") clientId: string) {
+    return this.catchLifecycle(() => this.clientService.restore(clientId));
+  }
+
+  /** 零关联物理 Purge（双门禁：已退役 + 11 表零引用）。 */
+  @Delete("clients/:clientId")
+  async purgeClient(@Param("clientId") clientId: string) {
+    return this.catchLifecycle(() => this.clientService.purge(clientId));
+  }
+
+  /** 批量 Prune 预览（按离线天数）。 */
+  @Post("clients/prune/preview")
+  async prunePreview(@Body() body: unknown) {
+    const input = parseLifecycleInputOrThrow(body, parseClientPruneInput);
+    return this.clientService.previewPrune(input.offlineDays);
+  }
+
+  /** 批量 Prune 执行（单进程互斥；逐机独立事务与明细反馈）。 */
+  @Post("clients/prune/run")
+  async pruneRun(@Body() body: unknown, @Actor() actor: ActorContext) {
+    const input = parseLifecycleInputOrThrow(body, parseClientPruneInput);
+    return this.catchLifecycle(() => this.clientService.runPrune(input, actor));
+  }
+
+  /** 生命周期业务错误统一映射：稳定 code + statusCode。 */
+  private catchLifecycle<T>(call: () => Promise<T>): Promise<T> {
+    return call().catch((error: unknown) => {
+      const { code, statusCode, message } = error as {
+        code?: string;
+        statusCode?: number;
+        message?: string;
+      };
+      if (!code || !statusCode) throw error;
+      throw new HttpException({ code, message }, statusCode);
+    });
   }
 
   /** 修改客户端别名（全局唯一，改名后机器重连不会覆盖） */

@@ -9,6 +9,8 @@ import {
 	JobStatus,
 	JobType,
 	MCP_ERROR_CODES,
+	parseClientPruneInput,
+	parseClientRetireInput,
 	parseFileJobPayload,
 	type ActorContext,
 	type McpCallToolResult,
@@ -217,13 +219,17 @@ export class McpBuiltinProvider {
 				rawName: "list_machines",
 				riskLevel: "read",
 				description:
-					"列出 VCPDeck 管理的机器（含在线状态、OS、别名、能力摘要、公网注解与 Tailnet 地址）。",
+					"列出 VCPDeck 管理的机器（含在线状态、OS、别名、能力摘要、公网注解与 Tailnet 地址）；默认只含活跃（未退役）机器。",
 				inputSchema: {
 					type: "object",
 					properties: {
 						onlineOnly: {
 							type: "boolean",
 							description: "仅返回当前在线机器",
+						},
+						includeRetired: {
+							type: "boolean",
+							description: "含已退役机器（ADR-0070）",
 						},
 						query: {
 							type: "string",
@@ -233,10 +239,13 @@ export class McpBuiltinProvider {
 				},
 				handler: async (args) => {
 					const onlineOnly = args.onlineOnly === true;
+					const includeRetired = args.includeRetired === true;
 					const q = asOptionalString(args.query)?.toLowerCase();
 					const list = onlineOnly
 						? await this.clients.listOnline()
-						: await this.clients.listAll();
+						: includeRetired
+							? await this.clients.listAllIncludingRetired()
+							: await this.clients.listAll();
 					const filtered = q
 						? list.filter(
 								(c) =>
@@ -259,6 +268,14 @@ export class McpBuiltinProvider {
 						tailnetIp: c.tailnet?.ipv4?.[0] ?? null,
 						annotations: c.annotations,
 						lastHeartbeatAt: c.lastHeartbeatAt,
+						...(c.retiredAt
+							? {
+									retiredAt: c.retiredAt,
+									retiredName: c.retiredName ?? null,
+									retiredByName: c.retiredByName ?? null,
+									retireReason: c.retireReason ?? null,
+								}
+							: {}),
 					}));
 				},
 			},
@@ -278,6 +295,135 @@ export class McpBuiltinProvider {
 					const clientId = await this.resolveClientId(ref);
 					const list = await this.clients.listAll();
 					return list.find((c) => c.clientId === clientId) ?? null;
+				},
+			},
+			{
+				rawName: "preview_retire_machine",
+				riskLevel: "read",
+				description:
+					"退役预检：列出机器的活跃资源占用（FRP 映射/Agent 配置/功能条目/Git SSH 目标/悬挂 Job 与终端会话/Tailnet 占位）与是否可退役（ADR-0070）。",
+				inputSchema: {
+					type: "object",
+					required: ["client"],
+					properties: {
+						client: { type: "string", description: "clientId 或机器别名" },
+					},
+				},
+				handler: async (args) => {
+					const ref = asRequiredString(args.client, "client");
+					const clientId = await this.resolveClientId(ref);
+					return this.clients.previewRetire(clientId);
+				},
+			},
+			{
+				rawName: "retire_machine",
+				riskLevel: "write",
+				description:
+					"退役指定机器（须离线；CAS 原子释放别名并收敛资源，历史审计保留）。有活跃资源占用且未显式传 cleanupResources=true 时以 409 拒绝（ADR-0070）。",
+				inputSchema: {
+					type: "object",
+					required: ["client"],
+					properties: {
+						client: { type: "string", description: "clientId 或机器别名" },
+						cleanupResources: {
+							type: "boolean",
+							description: "显式清理 FRP/GitSsh/Agent/Feature/悬挂运行态",
+						},
+						reason: { type: "string", description: "退役备注（≤200 字符）" },
+					},
+				},
+				handler: async (args, actor) => {
+					const ref = asRequiredString(args.client, "client");
+					const clientId = await this.resolveClientId(ref);
+					const input = parseClientRetireInput({
+						cleanupResources: args.cleanupResources,
+						reason: asOptionalString(args.reason),
+					});
+					return this.clients.retire(clientId, input, {
+						displayName: actor.displayName,
+					});
+				},
+			},
+			{
+				rawName: "restore_machine",
+				riskLevel: "write",
+				description:
+					"恢复已退役机器回离线池，尽量复用退役前别名；不重开 FRP/Agent/Feature/Git SSH 配置（ADR-0070）。",
+				inputSchema: {
+					type: "object",
+					required: ["client"],
+					properties: {
+						client: { type: "string", description: "clientId 或机器别名" },
+					},
+				},
+				handler: async (args) => {
+					const ref = asRequiredString(args.client, "client");
+					const clientId = await this.resolveClientId(ref);
+					return this.clients.restore(clientId);
+				},
+			},
+			{
+				rawName: "prune_offline_machines",
+				riskLevel: "write",
+				description:
+					"按离线天数批量退役离线机器（ADR-0070）。默认 dryRun（仅预览候选与资源占用）；必须显式传 dryRun=false 才执行，逐机返回 retired/skipped/failed 明细。",
+				inputSchema: {
+					type: "object",
+					required: ["offlineDays"],
+					properties: {
+						offlineDays: {
+							type: "integer",
+							description: "离线阈值（天，1–3650）",
+						},
+						clientIds: {
+							type: "array",
+							items: { type: "string" },
+							description: "可选：锁定预览集（只能裁剪）",
+						},
+						cleanupResources: { type: "boolean" },
+						reason: { type: "string", description: "退役备注（≤200 字符）" },
+						dryRun: { type: "boolean", description: "默认 true 仅预览" },
+					},
+				},
+				handler: async (args, actor) => {
+					const rawDays = args.offlineDays;
+					if (typeof rawDays !== "number" || !Number.isInteger(rawDays)) {
+						throw mcpServiceError(
+							MCP_ERROR_CODES.INVALID_TOOL_ARGS,
+							"offlineDays 必须是整数",
+							400,
+						);
+					}
+					const input = parseClientPruneInput({
+						offlineDays: rawDays,
+						clientIds: args.clientIds,
+						cleanupResources: args.cleanupResources,
+						reason: asOptionalString(args.reason),
+					});
+					if (args.dryRun !== false) {
+						return this.clients.previewPrune(input.offlineDays);
+					}
+					return this.clients.runPrune(input, {
+						displayName: actor.displayName,
+					});
+				},
+			},
+			{
+				rawName: "purge_retired_machine",
+				riskLevel: "write",
+				description:
+					"物理清除已退役且无任何历史关联的机器；任一历史引用表非零即以 409 CLIENT_PURGE_BLOCKED 拒绝，绝不破坏历史审计（ADR-0070）。",
+				inputSchema: {
+					type: "object",
+					required: ["client"],
+					properties: {
+						client: { type: "string", description: "clientId 或机器别名" },
+					},
+				},
+				handler: async (args) => {
+					const ref = asRequiredString(args.client, "client");
+					const clientId = await this.resolveClientId(ref);
+					return this.clients.purge(clientId);
 				},
 			},
 			{

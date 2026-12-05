@@ -18,6 +18,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Drawer } from "@/components/ui/drawer";
 import { upgradeReasonLabel } from "@/lib/utils";
+import type { ClientLauncherInventoryEntry } from "@vcpdeck/shared";
+import { ClientRetireDialog } from "./client-retire-dialog.js";
 import { ReleaseCleanupCard } from "./release-cleanup-card.js";
 
 function releaseSizeSummary(release: ReleaseInfo): string {
@@ -275,7 +277,12 @@ export function ReleasesPage() {
 				windowsUninstallCommand={windowsUninstallCommand}
 				onToggle={setInstallerEnabled}
 			/>
-			<LauncherInventoryCard config={installerResource.data} />
+			<LauncherInventoryCard
+				config={installerResource.data}
+				onRetired={() => {
+					void installerResource.reload();
+				}}
+			/>
 			<ReleaseCleanupCard api={sdk.releases} />
 			<Card>
 				<CardHeader>
@@ -403,12 +410,16 @@ export function ReleasesPage() {
  */
 function LauncherInventoryCard({
 	config,
+	onRetired,
 }: {
 	config: ClientInstallerConfigInfo | undefined;
+	onRetired?: () => void;
 }) {
 	const [filter, setFilter] = useState<"all" | "offline" | "needs_attention">(
 		"all",
 	);
+	const [retireTarget, setRetireTarget] =
+		useState<ClientLauncherInventoryEntry | null>(null);
 	const launchers = config?.launchers;
 	if (!launchers || launchers.length === 0) return null;
 
@@ -476,6 +487,7 @@ function LauncherInventoryCard({
 									<th className="py-2 pr-3 font-medium">Client 版本</th>
 									<th className="py-2 pr-3 font-medium">Launcher 版本</th>
 									<th className="py-2 font-medium">最后心跳</th>
+									<th className="py-2 font-medium">操作</th>
 								</tr>
 							</thead>
 							<tbody className="divide-y divide-border/50">
@@ -522,12 +534,34 @@ function LauncherInventoryCard({
 											<td className="py-2 text-muted-foreground">
 												{formatTime(entry.lastHeartbeatAt)}
 											</td>
+											<td className="py-2 text-right">
+												{!entry.online && (
+													<Button
+														size="sm"
+														variant="outline"
+														onClick={() => setRetireTarget(entry)}
+													>
+														清理…
+													</Button>
+												)}
+											</td>
 										</tr>
 									);
 								})}
 							</tbody>
 						</table>
 					</div>
+				)}
+				{retireTarget && (
+					<ClientRetireDialog
+						clientId={retireTarget.clientId}
+						clientName={retireTarget.name}
+						onClose={() => setRetireTarget(null)}
+						onRetired={() => {
+							setRetireTarget(null);
+							onRetired?.();
+						}}
+					/>
 				)}
 			</CardContent>
 		</Card>

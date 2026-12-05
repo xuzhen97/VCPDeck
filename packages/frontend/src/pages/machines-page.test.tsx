@@ -1,6 +1,6 @@
 import type { VcpDeckClient } from "@vcpdeck/sdk";
 import type { ClientInfo } from "@vcpdeck/shared";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { SdkProvider } from "@/api/context";
@@ -210,5 +210,91 @@ describe("MachinesPage", () => {
 
 		for (const system of ["Windows", "Linux", "macOS"])
 			expect(await screen.findByRole("img", { name: system })).toBeVisible();
+	});
+});
+
+describe("MachinesPage 生命周期视图（ADR-0070）", () => {
+	function renderWithClients(clients: { list: VcpDeckClient["clients"]["list"] }) {
+		const client = {
+			clients,
+			auth: { me: async () => identity },
+		} as unknown as VcpDeckClient;
+		return render(
+			<MemoryRouter>
+				<SdkProvider client={client}>
+					<AuthProvider>
+						<MachinesPage />
+					</AuthProvider>
+				</SdkProvider>
+			</MemoryRouter>,
+		);
+	}
+
+	const offlineClient: ClientInfo = {
+		clientId: "client-off",
+		name: "old-nas",
+		hostname: "OLD-NAS",
+		os: "linux 6.8",
+		cpuModel: "CPU",
+		totalMemMB: 8192,
+		clientVersion: "0.20.0",
+		capabilities: ["exec"],
+		capabilityDetails: {},
+		online: false,
+		cpuPercent: null,
+		memPercent: null,
+		disks: [],
+		lastHeartbeatAt: "2026-11-01T00:00:00.000Z",
+	};
+
+	const retiredClient: ClientInfo = {
+		...offlineClient,
+		clientId: "client-ret",
+		name: "ghost",
+		retiredAt: "2026-12-01T00:00:00.000Z",
+		retiredName: "ghost",
+		retiredByName: "管理员",
+		retireReason: "机器报废",
+	};
+
+	it("切换离线视图调用 list({status:'offline'}) 并显示退役入口", async () => {
+		const list = vi.fn(async (optionsOrSignal?: unknown) => {
+			const options = optionsOrSignal as { status?: string } | undefined;
+			if (options && typeof options === "object" && "status" in options) {
+				return options.status === "offline" ? [offlineClient] : [];
+			}
+			return [retiredClient];
+		});
+		renderWithClients({ list });
+
+		await screen.findByRole("heading", { name: "ghost" });
+		fireEvent.click(screen.getByRole("button", { name: "离线" }));
+		expect(await screen.findByRole("heading", { name: "old-nas" })).toBeVisible();
+		expect(screen.getByRole("button", { name: "退役…" })).toBeVisible();
+		expect(list).toHaveBeenCalledWith({
+			status: "offline",
+			signal: expect.anything(),
+		});
+	});
+
+	it("已退役视图渲染档案卡与恢复/物理清除操作", async () => {
+		const list = vi.fn(async (optionsOrSignal?: unknown) => {
+			const options = optionsOrSignal as { status?: string } | undefined;
+			if (options && typeof options === "object" && "status" in options) {
+				return options.status === "retired" ? [retiredClient] : [];
+			}
+			return [];
+		});
+		renderWithClients({ list });
+
+		expect(await screen.findByText("当前没有在线机器")).toBeVisible();
+		fireEvent.click(screen.getByRole("button", { name: "已退役" }));
+		expect(await screen.findByText("已退役")).toBeVisible();
+		expect(screen.getByText(/机器报废/)).toBeVisible();
+		expect(screen.getByText(/管理员/)).toBeVisible();
+		expect(screen.getByRole("button", { name: "恢复" })).toBeVisible();
+		expect(
+			screen.getByRole("button", { name: "物理清除" }),
+		).toBeVisible();
 	});
 });

@@ -60,6 +60,115 @@ var require_network = __commonJS({
   }
 });
 
+// ../shared/dist/client-lifecycle.js
+var require_client_lifecycle = __commonJS({
+  "../shared/dist/client-lifecycle.js"(exports2) {
+    "use strict";
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.CLIENT_PRUNE_OFFLINE_DAYS_MAX = exports2.CLIENT_PRUNE_OFFLINE_DAYS_MIN = exports2.CLIENT_PURGE_BLOCKER_TABLES = exports2.ClientLifecycleProtocolError = exports2.CLIENT_LIFECYCLE_ERROR_CODES = exports2.CLIENT_LIST_STATUSES = void 0;
+    exports2.parseClientListStatus = parseClientListStatus;
+    exports2.parseClientPruneInput = parseClientPruneInput;
+    exports2.parseClientRetireInput = parseClientRetireInput;
+    exports2.CLIENT_LIST_STATUSES = ["online", "offline", "all", "retired"];
+    exports2.CLIENT_LIFECYCLE_ERROR_CODES = [
+      "CLIENT_NOT_FOUND",
+      /** 机器在线：必须先停机/卸载再退役（CAS 前置条件）。 */
+      "CLIENT_ONLINE",
+      "CLIENT_ALREADY_RETIRED",
+      /** restore / purge 要求机器处于已退役状态。 */
+      "CLIENT_NOT_RETIRED",
+      /** 存在活跃资源占用：需显式 cleanupResources=true 才允许退役。 */
+      "CLIENT_HAS_ACTIVE_RESOURCES",
+      /** 存在历史审计引用（11 表）：物理 Purge 被拒绝。 */
+      "CLIENT_PURGE_BLOCKED",
+      /** 批量 Prune 已在进行中（单进程互斥）。 */
+      "CLIENT_PRUNE_BUSY"
+    ];
+    var ClientLifecycleProtocolError = class extends Error {
+      constructor(message) {
+        super(message);
+        this.name = "ClientLifecycleProtocolError";
+      }
+    };
+    exports2.ClientLifecycleProtocolError = ClientLifecycleProtocolError;
+    function parseClientListStatus(value) {
+      if (value === void 0 || value === null || value === "")
+        return void 0;
+      if (typeof value === "string" && exports2.CLIENT_LIST_STATUSES.includes(value)) {
+        return value;
+      }
+      throw new ClientLifecycleProtocolError(`status \u5FC5\u987B\u662F ${exports2.CLIENT_LIST_STATUSES.join("|")}`);
+    }
+    exports2.CLIENT_PURGE_BLOCKER_TABLES = [
+      "job",
+      "agentSession",
+      "agentRun",
+      "agentAuditEvent",
+      "terminalSession",
+      "terminalAuditEvent",
+      "sessionHostInstance",
+      "sessionHostAuditEvent",
+      "agentPlacementTask",
+      "feature",
+      "file"
+    ];
+    exports2.CLIENT_PRUNE_OFFLINE_DAYS_MIN = 1;
+    exports2.CLIENT_PRUNE_OFFLINE_DAYS_MAX = 3650;
+    function parseClientPruneInput(value) {
+      if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        throw new ClientLifecycleProtocolError("input must be an object");
+      }
+      const record = value;
+      const offlineDays = record.offlineDays;
+      if (typeof offlineDays !== "number" || !Number.isInteger(offlineDays) || offlineDays < exports2.CLIENT_PRUNE_OFFLINE_DAYS_MIN || offlineDays > exports2.CLIENT_PRUNE_OFFLINE_DAYS_MAX) {
+        throw new ClientLifecycleProtocolError(`offlineDays \u5FC5\u987B\u662F [${exports2.CLIENT_PRUNE_OFFLINE_DAYS_MIN}, ${exports2.CLIENT_PRUNE_OFFLINE_DAYS_MAX}] \u5185\u7684\u6574\u6570`);
+      }
+      let clientIds;
+      if (record.clientIds !== void 0) {
+        if (!Array.isArray(record.clientIds) || record.clientIds.some((id) => typeof id !== "string" || id.trim() === "")) {
+          throw new ClientLifecycleProtocolError("clientIds \u5FC5\u987B\u662F\u975E\u7A7A\u5B57\u7B26\u4E32\u6570\u7EC4");
+        }
+        if (new Set(record.clientIds).size !== record.clientIds.length) {
+          throw new ClientLifecycleProtocolError("clientIds \u4E0D\u5F97\u5305\u542B\u91CD\u590D\u503C");
+        }
+        clientIds = record.clientIds.map((id) => id.trim());
+      }
+      const retire = parseClientRetireInput({
+        cleanupResources: record.cleanupResources,
+        reason: record.reason
+      });
+      return {
+        offlineDays,
+        ...clientIds !== void 0 ? { clientIds } : {},
+        ...retire.cleanupResources !== void 0 ? { cleanupResources: retire.cleanupResources } : {},
+        ...retire.reason !== void 0 ? { reason: retire.reason } : {}
+      };
+    }
+    function parseClientRetireInput(value) {
+      if (value === void 0 || value === null)
+        return {};
+      if (typeof value !== "object" || Array.isArray(value)) {
+        throw new ClientLifecycleProtocolError("input must be an object");
+      }
+      const record = value;
+      if (record.cleanupResources !== void 0 && typeof record.cleanupResources !== "boolean") {
+        throw new ClientLifecycleProtocolError("cleanupResources \u5FC5\u987B\u662F\u5E03\u5C14\u503C");
+      }
+      if (record.reason !== void 0 && record.reason !== null && typeof record.reason !== "string") {
+        throw new ClientLifecycleProtocolError("reason \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6216 null");
+      }
+      const reasonRaw = typeof record.reason === "string" ? record.reason.trim() : void 0;
+      if (reasonRaw !== void 0 && reasonRaw.length > 200) {
+        throw new ClientLifecycleProtocolError("reason \u6700\u957F 200 \u5B57\u7B26");
+      }
+      return {
+        ...typeof record.cleanupResources === "boolean" ? { cleanupResources: record.cleanupResources } : {},
+        ...reasonRaw ? { reason: reasonRaw } : {}
+      };
+    }
+  }
+});
+
 // ../shared/dist/client-annotations.js
 var require_client_annotations = __commonJS({
   "../shared/dist/client-annotations.js"(exports2) {
@@ -4798,8 +4907,9 @@ var require_dist = __commonJS({
       for (var p in m) if (p !== "default" && !Object.prototype.hasOwnProperty.call(exports3, p)) __createBinding(exports3, m, p);
     };
     Object.defineProperty(exports2, "__esModule", { value: true });
-    exports2.isReleaseArchiveAvailable = exports2.platformFromOs = exports2.parseReleaseUploadPartRefresh = exports2.parseReleaseUploadCreateInput = exports2.parseReleaseUploadComplete = exports2.parseReleaseNotes = exports2.RELEASE_NOTES_MAX_LENGTH = exports2.ReleaseUploadErrorCode = exports2.ReleaseStatus = exports2.ReleaseClientState = exports2.parseJobLogLine = exports2.JobLogProtocolError = exports2.JOB_LOG_SERVER_EVENTS = exports2.JOB_LOG_LIMITS = exports2.JOB_LOG_LEVELS = exports2.JOB_LOG_CLIENT_EVENTS = exports2.parseTailnetStatus = exports2.parseTailnetSnapshot = exports2.parseTailnetSecretResponse = exports2.parseTailnetSecretRequest = exports2.parseTailnetKeyInput = exports2.parseTailnetKeyInfo = exports2.parseTailnetJobResult = exports2.parseTailnetJobPayload = exports2.parseTailnetCapability = exports2.isTailnetErrorCode = exports2.assertTailnetSecretUsable = exports2.TAILNET_PROTOCOL_VERSION = exports2.TAILNET_ERROR_CODES = exports2.TAILNET_CAPABILITY = exports2.parseGitSshTargetInput = exports2.parseGitSshCommand = exports2.parseGitSshCapability = exports2.parseGitSshAck = exports2.isGitSshTargetState = exports2.isGitSshFailureCode = exports2.GitSshProtocolError = exports2.GIT_SSH_TARGET_STATES = exports2.GIT_SSH_PROTOCOL_VERSION = exports2.GIT_SSH_MAX_TARGETS = exports2.GIT_SSH_FAILURE_CODES = exports2.parseClientInstallerPlatform = exports2.parseClientInstallerNameUpdate = exports2.parseClientInstallerConfigUpdate = exports2.ClientInstallerErrorCode = exports2.parseClientAnnotationsInput = exports2.parseClientAnnotations = exports2.hasClientAnnotations = exports2.describeTransportError = exports2.VERSION = void 0;
-    exports2.parseFeatureVerificationReport = exports2.parseFeatureUpdateInput = exports2.parseFeatureInvocation = exports2.parseFeatureInputs = exports2.parseFeatureCreateInput = exports2.parseFeatureContract = exports2.getFeatureFreshness = exports2.FeatureProtocolError = exports2.FEATURE_VERIFICATION_SOURCES = exports2.FEATURE_STATUSES = exports2.FEATURE_STALE_AFTER_DAYS = exports2.FEATURE_SCOPES = exports2.FEATURE_ERROR_CODES = exports2.parseFrpRuntimeStateReport = exports2.parseFrpRuntimeStateAck = exports2.parseFrpReconcileResult = exports2.parseFrpReconcilePayload = exports2.parseFrpCapabilityStatus = exports2.FRP_RECONCILE_PROTOCOL_VERSION = exports2.StorageShareErrorCode = exports2.FrpJobType = exports2.FrpProtocolError = exports2.FRP_ERROR_CODES = exports2.FRP_MAPPING_STATUSES = exports2.StorageProviderKind = exports2.AuthErrorCode = exports2.FileErrorCode = exports2.parseFileJobPayload = exports2.FILE_TEXT_MAX_BYTES = exports2.FILE_RANGE_MAX_BYTES = exports2.FILE_PREVIEW_MAX_BYTES = exports2.FILE_PATH_MAX_LENGTH = exports2.parsePrivilegedCapabilityStatus = exports2.parseMachineRegister = exports2.parseMachineInstallation = exports2.parseRemoteDevCapabilityStatus = exports2.parseAcpCapabilityStatus = exports2.getClientInstallationCompliance = exports2.PrivilegedCapabilityMode = exports2.MachineInstallationMode = exports2.ClientInstallationComplianceReason = exports2.JobStatus = exports2.JobType = exports2.Events = exports2.parseReleaseDeltaManifest = exports2.parseReleaseFileEntry = exports2.canonicalReleaseManifestJson = exports2.isSafeReleaseFilePath = exports2.ReleaseArtifactErrorCode = exports2.CONTROL_PROTOCOL_VERSION = void 0;
+    exports2.ReleaseClientState = exports2.parseJobLogLine = exports2.JobLogProtocolError = exports2.JOB_LOG_SERVER_EVENTS = exports2.JOB_LOG_LIMITS = exports2.JOB_LOG_LEVELS = exports2.JOB_LOG_CLIENT_EVENTS = exports2.parseTailnetStatus = exports2.parseTailnetSnapshot = exports2.parseTailnetSecretResponse = exports2.parseTailnetSecretRequest = exports2.parseTailnetKeyInput = exports2.parseTailnetKeyInfo = exports2.parseTailnetJobResult = exports2.parseTailnetJobPayload = exports2.parseTailnetCapability = exports2.isTailnetErrorCode = exports2.assertTailnetSecretUsable = exports2.TAILNET_PROTOCOL_VERSION = exports2.TAILNET_ERROR_CODES = exports2.TAILNET_CAPABILITY = exports2.parseGitSshTargetInput = exports2.parseGitSshCommand = exports2.parseGitSshCapability = exports2.parseGitSshAck = exports2.isGitSshTargetState = exports2.isGitSshFailureCode = exports2.GitSshProtocolError = exports2.GIT_SSH_TARGET_STATES = exports2.GIT_SSH_PROTOCOL_VERSION = exports2.GIT_SSH_MAX_TARGETS = exports2.GIT_SSH_FAILURE_CODES = exports2.parseClientInstallerPlatform = exports2.parseClientInstallerNameUpdate = exports2.parseClientInstallerConfigUpdate = exports2.ClientInstallerErrorCode = exports2.parseClientAnnotationsInput = exports2.parseClientAnnotations = exports2.hasClientAnnotations = exports2.parseClientRetireInput = exports2.parseClientPruneInput = exports2.parseClientListStatus = exports2.ClientLifecycleProtocolError = exports2.CLIENT_PURGE_BLOCKER_TABLES = exports2.CLIENT_PRUNE_OFFLINE_DAYS_MIN = exports2.CLIENT_PRUNE_OFFLINE_DAYS_MAX = exports2.CLIENT_LIST_STATUSES = exports2.CLIENT_LIFECYCLE_ERROR_CODES = exports2.describeTransportError = exports2.VERSION = void 0;
+    exports2.FEATURE_STATUSES = exports2.FEATURE_STALE_AFTER_DAYS = exports2.FEATURE_SCOPES = exports2.FEATURE_ERROR_CODES = exports2.parseFrpRuntimeStateReport = exports2.parseFrpRuntimeStateAck = exports2.parseFrpReconcileResult = exports2.parseFrpReconcilePayload = exports2.parseFrpCapabilityStatus = exports2.FRP_RECONCILE_PROTOCOL_VERSION = exports2.StorageShareErrorCode = exports2.FrpJobType = exports2.FrpProtocolError = exports2.FRP_ERROR_CODES = exports2.FRP_MAPPING_STATUSES = exports2.StorageProviderKind = exports2.AuthErrorCode = exports2.FileErrorCode = exports2.parseFileJobPayload = exports2.FILE_TEXT_MAX_BYTES = exports2.FILE_RANGE_MAX_BYTES = exports2.FILE_PREVIEW_MAX_BYTES = exports2.FILE_PATH_MAX_LENGTH = exports2.parsePrivilegedCapabilityStatus = exports2.parseMachineRegister = exports2.parseMachineInstallation = exports2.parseRemoteDevCapabilityStatus = exports2.parseAcpCapabilityStatus = exports2.getClientInstallationCompliance = exports2.PrivilegedCapabilityMode = exports2.MachineInstallationMode = exports2.ClientInstallationComplianceReason = exports2.JobStatus = exports2.JobType = exports2.Events = exports2.parseReleaseDeltaManifest = exports2.parseReleaseFileEntry = exports2.canonicalReleaseManifestJson = exports2.isSafeReleaseFilePath = exports2.ReleaseArtifactErrorCode = exports2.CONTROL_PROTOCOL_VERSION = exports2.isReleaseArchiveAvailable = exports2.platformFromOs = exports2.parseReleaseUploadPartRefresh = exports2.parseReleaseUploadCreateInput = exports2.parseReleaseUploadComplete = exports2.parseReleaseNotes = exports2.RELEASE_NOTES_MAX_LENGTH = exports2.ReleaseUploadErrorCode = exports2.ReleaseStatus = void 0;
+    exports2.parseFeatureVerificationReport = exports2.parseFeatureUpdateInput = exports2.parseFeatureInvocation = exports2.parseFeatureInputs = exports2.parseFeatureCreateInput = exports2.parseFeatureContract = exports2.getFeatureFreshness = exports2.FeatureProtocolError = exports2.FEATURE_VERIFICATION_SOURCES = void 0;
     exports2.parseFrpOperationTimeout = parseFrpOperationTimeout;
     exports2.parseFrpMappingCreateRequest = parseFrpMappingCreateRequest;
     var version_js_1 = require_version();
@@ -4809,6 +4919,34 @@ var require_dist = __commonJS({
     var network_js_1 = require_network();
     Object.defineProperty(exports2, "describeTransportError", { enumerable: true, get: function() {
       return network_js_1.describeTransportError;
+    } });
+    var client_lifecycle_js_1 = require_client_lifecycle();
+    Object.defineProperty(exports2, "CLIENT_LIFECYCLE_ERROR_CODES", { enumerable: true, get: function() {
+      return client_lifecycle_js_1.CLIENT_LIFECYCLE_ERROR_CODES;
+    } });
+    Object.defineProperty(exports2, "CLIENT_LIST_STATUSES", { enumerable: true, get: function() {
+      return client_lifecycle_js_1.CLIENT_LIST_STATUSES;
+    } });
+    Object.defineProperty(exports2, "CLIENT_PRUNE_OFFLINE_DAYS_MAX", { enumerable: true, get: function() {
+      return client_lifecycle_js_1.CLIENT_PRUNE_OFFLINE_DAYS_MAX;
+    } });
+    Object.defineProperty(exports2, "CLIENT_PRUNE_OFFLINE_DAYS_MIN", { enumerable: true, get: function() {
+      return client_lifecycle_js_1.CLIENT_PRUNE_OFFLINE_DAYS_MIN;
+    } });
+    Object.defineProperty(exports2, "CLIENT_PURGE_BLOCKER_TABLES", { enumerable: true, get: function() {
+      return client_lifecycle_js_1.CLIENT_PURGE_BLOCKER_TABLES;
+    } });
+    Object.defineProperty(exports2, "ClientLifecycleProtocolError", { enumerable: true, get: function() {
+      return client_lifecycle_js_1.ClientLifecycleProtocolError;
+    } });
+    Object.defineProperty(exports2, "parseClientListStatus", { enumerable: true, get: function() {
+      return client_lifecycle_js_1.parseClientListStatus;
+    } });
+    Object.defineProperty(exports2, "parseClientPruneInput", { enumerable: true, get: function() {
+      return client_lifecycle_js_1.parseClientPruneInput;
+    } });
+    Object.defineProperty(exports2, "parseClientRetireInput", { enumerable: true, get: function() {
+      return client_lifecycle_js_1.parseClientRetireInput;
     } });
     var client_annotations_js_1 = require_client_annotations();
     Object.defineProperty(exports2, "hasClientAnnotations", { enumerable: true, get: function() {
@@ -5373,13 +5511,35 @@ function createIdentitiesApi(client) {
 }
 
 // ../sdk/dist/clients.js
+function clientsQuery(status) {
+  return status ? `?${new URLSearchParams({ status }).toString()}` : "";
+}
 function createClientsApi(client) {
   return {
-    list: (signal) => client.request("GET", "/api/clients", void 0, signal),
+    /**
+     * 列表；兼容旧签名 `list(signal?)`，并新增 `list({ status?, signal? })` 状态过滤。
+     * 不传 status 保持服务端历史行为（只返回在线机，零破坏）。
+     */
+    list: (optionsOrSignal, legacySignal) => {
+      const options = optionsOrSignal instanceof AbortSignal || optionsOrSignal === void 0 ? { signal: optionsOrSignal } : optionsOrSignal;
+      return client.request("GET", `/api/clients${clientsQuery(options.status)}`, void 0, "signal" in options ? options.signal : legacySignal);
+    },
     /** 修改客户端别名（全局唯一；重名返回 409）。 */
     rename: (clientId, name, signal) => client.request("PATCH", `/api/clients/${encodeURIComponent(clientId)}/name`, { name }, signal),
     /** 全量替换操作者注解（ADR-0055）；空输入清除。 */
-    updateAnnotations: (clientId, annotations, signal) => client.request("PUT", `/api/clients/${encodeURIComponent(clientId)}/annotations`, { annotations }, signal)
+    updateAnnotations: (clientId, annotations, signal) => client.request("PUT", `/api/clients/${encodeURIComponent(clientId)}/annotations`, { annotations }, signal),
+    /** 退役预检（ADR-0070）：资源占用摘要与 blocked 原因。 */
+    retirePreview: (clientId, signal) => client.request("GET", `/api/clients/${encodeURIComponent(clientId)}/retire-preview`, void 0, signal),
+    /** 退役（仅离线机；有活跃资源时必须显式 cleanupResources）。 */
+    retire: (clientId, input = {}, signal) => client.request("POST", `/api/clients/${encodeURIComponent(clientId)}/retire`, input, signal),
+    /** 恢复已退役机器（回离线池并尽量复用原别名）。 */
+    restore: (clientId, signal) => client.request("POST", `/api/clients/${encodeURIComponent(clientId)}/restore`, {}, signal),
+    /** 零关联物理 Purge（须已退役且 11 张历史引用表全为 0）。 */
+    purge: (clientId, signal) => client.request("DELETE", `/api/clients/${encodeURIComponent(clientId)}`, void 0, signal),
+    /** 批量离线 Prune 预览（按离线天数；无 clientIds 锁定）。 */
+    prunePreview: (input, signal) => client.request("POST", "/api/clients/prune/preview", input, signal),
+    /** 批量离线 Prune 执行（可传 clientIds 锁定预览集）。 */
+    pruneRun: (input, signal) => client.request("POST", "/api/clients/prune/run", input, signal)
   };
 }
 

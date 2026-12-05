@@ -101,6 +101,7 @@ Release 下载的瞬时网络失败只做有界恢复：Server 换取 Alibaba �
 - 新增数据库表或 nullable/default 字段。
 - Client 新增可选 `annotations`（操作者声明；Server 持有、注册不覆盖）；`GET /api/clients` 为其新增可选字段，数据库新增带默认值的 `annotations` 列。旧 Server 缺省时 CLI/UI 按“未补充”处理，旧 Client 不感知；不提升协议版本。
 - Release 新增可选 `notes`（`Release` / `ReleaseUploadSession` nullable 列与 `ReleaseInfo.notes`）以及 `ReleaseClientEntry.clientName`（服务端查询 `Client` 表动态注入，不落盘 `clientStates`）；新 CLI 对旧 Server 上传会话 400 严格校验会自动剥离 `notes` 重试，保持向后兼容。
+- Client 退役/收尾生命周期（[ADR-0070](./adr/0070-offline-client-retirement-and-cleanup.md)）：`Client` 新增 4 个 nullable 退役列与索引（纯增量）、`ClientInfo` 新增可选 `retiredAt/retiredName/retiredByName/retireReason`；`GET /api/clients` 新增可选 query `status`（缺省 `online` 保持历史行为，旧消费者零感知）；新增 lifecycle REST 端点（retire-preview/retire/restore/prune/purge）与 MCP 工具，旧 Server 对未知路由返回 404。已退役机重新注册自动复活属 Server 端行为语义，Client/Launcher 协议无变化；历史显示名回退 `name → retiredName → hostname` 由服务端投影完成。
 
 ### 5.2 需要迁移和双端发布
 
@@ -156,6 +157,7 @@ FRP 恢复对账通过 capability `frp.reconcileProtocolVersion=1` 协商：新 
 - 升级前备份 SQLite 及 Storage/Release 数据；
 - 生产升级应审查 Prisma migration 或 preStart 行为；
 - Tailnet 新增 `TailnetCredential`、`TailnetClientOperation` 两表与 nullable `Client.tailnetSnapshot`，属纯增量、无回填；开发启动的 `db push` 可直接应用，旧 Server 回退会忽略这些表/列，但**根密钥文件必须与数据库配对备份**，否则凭据不可解密；
+- ADR-0070 新增 `Client.retiredAt / retiredName / retiredByName / retireReason` 四个 nullable 列与 `@@index([retiredAt, online])`，属纯增量（迁移 `20261205000000_client_retirement`）；旧 Server 回退可忽略这些列——已退役机器（`name=null`）在旧版本按旧回退语义以 hostname 显示；
 - 开发/启动脚本使用 `prisma db push`（不带 `--accept-data-loss`）：纯增量变更直接生效，会丢数据的变更直接失败而不静默放行；该方式仍只适合开发，不是生产迁移保证；
 - Launcher 回退应用版本不自动回退数据库 schema；涉及不可向后兼容迁移时，必须采用 expand/migrate/contract 多阶段方案；
 - 回滚前确认旧 Server 能读取已升级 schema，否则应从备份恢复整个数据集。

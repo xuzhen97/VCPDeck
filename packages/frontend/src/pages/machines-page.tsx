@@ -1,4 +1,4 @@
-import type { ClientInfo } from "@vcpdeck/shared";
+import type { ClientInfo, ClientListStatus } from "@vcpdeck/shared";
 import { getClientInstallationCompliance } from "@vcpdeck/shared";
 import {
 	BrainCircuit,
@@ -10,16 +10,47 @@ import {
 	TerminalSquare,
 	type LucideIcon,
 } from "lucide-react";
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import { Link } from "react-router-dom";
 import { useSdk } from "@/api/context";
+import { apiErrorMessage } from "@/api/error-message";
 import { useResource } from "@/api/hooks/use-resource";
 import { ErrorState, LoadingState } from "@/components/async-state";
 import { OperatingSystemIcon } from "@/components/operating-system-icon";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { PageHeading } from "@/components/page-heading";
 import { StatusChip } from "@/components/status-chip";
 import { MACHINE_TABS, capabilitiesLabel, upgradeReasonLabel } from "@/lib/utils";
+import { ClientPruneDialog } from "./client-prune-dialog";
+import { ClientRetireDialog } from "./client-retire-dialog";
+
+/** 机器列表视图（ADR-0070）：online 保历史行为，offline/retired 治理视图。 */
+type MachinesView = Extract<ClientListStatus, "online" | "offline" | "retired">;
+
+const VIEWS: Array<{ key: MachinesView; label: string }> = [
+	{ key: "online", label: "在线" },
+	{ key: "offline", label: "离线" },
+	{ key: "retired", label: "已退役" },
+];
+
+const VIEW_COPY: Record<MachinesView, { loading: string; error: string; description: string }> = {
+	online: {
+		loading: "正在加载在线机器…",
+		error: "无法加载在线机器",
+		description: "当前连接到 Server 的在线 Client。",
+	},
+	offline: {
+		loading: "正在加载离线机器…",
+		error: "无法加载离线机器",
+		description: "离线未退役的机器；可在此退役以释放别名与端口占用。",
+	},
+	retired: {
+		loading: "正在加载已退役机器…",
+		error: "无法加载已退役机器",
+		description: "已退役机器档案；恢复后重新上线，无历史引用者可物理清除。",
+	},
+};
 
 /**
  * 非交互特权能力展示（ADR-0023/ADR-0027）：
@@ -76,49 +107,146 @@ const CARD_TABS = ["overview", "execute", "files", "terminal"] as const;
 
 export function MachinesPage() {
 	const sdk = useSdk();
+	const [view, setView] = useState<MachinesView>("online");
+	const [retireTarget, setRetireTarget] = useState<ClientInfo | null>(null);
+	const [pruneOpen, setPruneOpen] = useState(false);
+	const [busyId, setBusyId] = useState<string | null>(null);
+	const [actionError, setActionError] = useState("");
 	const load = useCallback(
-		(signal: AbortSignal) => sdk.clients.list(signal),
-		[sdk],
+		(signal: AbortSignal) =>
+			view === "online"
+				? sdk.clients.list(signal)
+				: sdk.clients.list({ status: view, signal }),
+		[sdk, view],
 	);
 	const resource = useResource(load);
+	const { reload } = resource;
+	const copy = VIEW_COPY[view];
 
-	if (resource.loading) return <LoadingState label="正在加载在线机器…" />;
-	if (resource.error)
-		return <ErrorState message="无法加载在线机器" onRetry={resource.reload} />;
+	async function restoreRetired(client: ClientInfo) {
+		setBusyId(client.clientId);
+		setActionError("");
+		try {
+			await sdk.clients.restore(client.clientId);
+			reload();
+		} catch (cause) {
+			setActionError(apiErrorMessage(cause, "恢复失败"));
+		} finally {
+			setBusyId(null);
+		}
+	}
+
+	async function purgeRetired(client: ClientInfo) {
+		setBusyId(client.clientId);
+		setActionError("");
+		try {
+			await sdk.clients.purge(client.clientId);
+			reload();
+		} catch (cause) {
+			setActionError(apiErrorMessage(cause, "物理清除失败"));
+		} finally {
+			setBusyId(null);
+		}
+	}
+
+	if (resource.loading) return <LoadingState label={copy.loading} />;
+	if (resource.error) return <ErrorState message={copy.error} onRetry={resource.reload} />;
 
 	const clients = resource.data ?? [];
+	const cards = clients.map((client) =>
+		view === "retired" ? (
+			<RetiredMachineCard
+				key={client.clientId}
+				client={client}
+				busy={busyId === client.clientId}
+				onRestore={() => void restoreRetired(client)}
+				onPurge={() => void purgeRetired(client)}
+			/>
+		) : (
+			<MachineCard
+				key={client.clientId}
+				client={client}
+				onRetire={view === "offline" ? () => setRetireTarget(client) : undefined}
+			/>
+		),
+	);
+	const emptyText =
+		view === "online"
+			? "当前没有在线机器"
+			: view === "offline"
+				? "当前没有离线机器"
+				: "没有已退役机器";
+	const emptyHint =
+		view === "online"
+			? "Server 只提供在线 Client，离线历史不会显示在此处。"
+			: view === "offline"
+				? "所有活跃机器都在线，或离线机器已被退役。"
+				: "退役后的机器会出现在这里；重连会自动复活。";
+
 	return (
 		<div className="space-y-6">
 			<PageHeading
 				title="机器"
-				description="当前连接到 Server 的在线 Client。"
+				description={copy.description}
 				actions={
-					resource.refreshing ? (
-						<span className="text-sm text-muted-foreground">正在刷新…</span>
-					) : undefined
+					<div className="flex flex-wrap items-center gap-2">
+						{VIEWS.map((entry) => (
+							<Button
+								key={entry.key}
+								size="sm"
+								variant={view === entry.key ? "secondary" : "outline"}
+								onClick={() => setView(entry.key)}
+							>
+								{entry.label}
+							</Button>
+						))}
+						{view !== "retired" && (
+							<Button size="sm" variant="outline" onClick={() => setPruneOpen(true)}>
+								清理长期离线…
+							</Button>
+						)}
+						{resource.refreshing && (
+							<span className="text-sm text-muted-foreground">正在刷新…</span>
+						)}
+					</div>
 				}
 			/>
-			{clients.length === 0 ? (
+			{actionError && <p className="text-sm text-red-400">{actionError}</p>}
+			{cards.length === 0 ? (
 				<Card>
 					<CardContent className="py-12 text-center">
-						<h2 className="font-semibold">当前没有在线机器</h2>
-						<p className="mt-2 text-sm text-muted-foreground">
-							Server 只提供在线 Client，离线历史不会显示在此处。
-						</p>
+						<h2 className="font-semibold">{emptyText}</h2>
+						<p className="mt-2 text-sm text-muted-foreground">{emptyHint}</p>
 					</CardContent>
 				</Card>
 			) : (
-				<div className="grid gap-4 xl:grid-cols-2">
-					{clients.map((client) => (
-						<MachineCard key={client.clientId} client={client} />
-					))}
-				</div>
+				<div className="grid gap-4 xl:grid-cols-2">{cards}</div>
+			)}
+			{retireTarget && (
+				<ClientRetireDialog
+					clientId={retireTarget.clientId}
+					clientName={retireTarget.name ?? retireTarget.hostname}
+					onClose={() => setRetireTarget(null)}
+					onRetired={() => {
+						setRetireTarget(null);
+						reload();
+					}}
+				/>
+			)}
+			{pruneOpen && (
+				<ClientPruneDialog
+					onClose={() => setPruneOpen(false)}
+					onDone={() => {
+						setPruneOpen(false);
+						reload();
+					}}
+				/>
 			)}
 		</div>
 	);
 }
 
-function MachineCard({ client }: { client: ClientInfo }) {
+function MachineCard({ client, onRetire }: { client: ClientInfo; onRetire?: () => void }) {
 	const base = `/machines/${encodeURIComponent(client.clientId)}`;
 	const installation = installationChip(client);
 	return (
@@ -141,12 +269,15 @@ function MachineCard({ client }: { client: ClientInfo }) {
 							{client.hostname} · {client.clientId}
 						</p>
 					</div>
-					<StatusChip label="在线" tone="success" />
+					<StatusChip label={client.online ? "在线" : "离线"} tone={client.online ? "success" : "neutral"} />
 				</div>
 			</CardHeader>
 			<CardContent>
 				<p className="text-sm text-muted-foreground">
-					{client.os} · 心跳{" "}
+					{client.os} ·{" "}
+					{client.online
+						? "心跳 "
+						: "最后在线 "}
 					{client.lastHeartbeatAt
 						? new Date(client.lastHeartbeatAt).toLocaleString()
 						: "未知"}
@@ -184,6 +315,85 @@ function MachineCard({ client }: { client: ClientInfo }) {
 							</Link>
 						);
 					})}
+					{onRetire && (
+						<Button
+							size="sm"
+							variant="outline"
+							className="ml-auto"
+							onClick={onRetire}
+						>
+							退役…
+						</Button>
+					)}
+				</div>
+			</CardContent>
+		</Card>
+	);
+}
+
+/** 已退役机器档案卡（ADR-0070）：恢复 / 双击确认的物理清除。 */
+function RetiredMachineCard({
+	client,
+	busy,
+	onRestore,
+	onPurge,
+}: {
+	client: ClientInfo;
+	busy: boolean;
+	onRestore: () => void;
+	onPurge: () => void;
+}) {
+	const [confirming, setConfirming] = useState(false);
+	return (
+		<Card className="overflow-hidden">
+			<CardHeader className="pb-4">
+				<div className="flex items-start gap-4">
+					<div className="flex size-12 shrink-0 items-center justify-center rounded-xl border border-border/60 bg-secondary/30 text-muted-foreground">
+						<OperatingSystemIcon os={client.os} />
+					</div>
+					<div className="min-w-0 flex-1">
+						<CardTitle className="truncate text-muted-foreground">
+							{client.retiredName ?? client.name ?? client.hostname}
+						</CardTitle>
+						<p className="mt-1 truncate font-mono text-xs text-muted-foreground">
+							{client.hostname} · {client.clientId}
+						</p>
+					</div>
+					<StatusChip label="已退役" tone="neutral" />
+				</div>
+			</CardHeader>
+			<CardContent>
+				<p className="text-sm text-muted-foreground">
+					{client.os} · 退役于{" "}
+					{client.retiredAt ? new Date(client.retiredAt).toLocaleString() : "未知"}
+					{client.retiredByName ? ` · 操作者 ${client.retiredByName}` : ""}
+					{client.retireReason ? ` · 备注：${client.retireReason}` : ""}
+				</p>
+				<div className="mt-5 flex gap-2 border-t border-border/60 pt-4">
+					<Button
+						size="sm"
+						variant="outline"
+						disabled={busy}
+						onClick={onRestore}
+					>
+						恢复
+					</Button>
+					<Button
+						size="sm"
+						variant="destructive"
+						disabled={busy}
+						className="ml-auto"
+						onClick={() => {
+							if (!confirming) {
+								setConfirming(true);
+								return;
+							}
+							setConfirming(false);
+							onPurge();
+						}}
+					>
+						{confirming ? "确认物理清除？" : "物理清除"}
+					</Button>
 				</div>
 			</CardContent>
 		</Card>

@@ -40,6 +40,66 @@ function createProviderFixture() {
 			},
 		]),
 		listOnline: vi.fn(async () => []),
+		listAllIncludingRetired: vi.fn(async () => []),
+		listByStatus: vi.fn(async () => []),
+		previewRetire: vi.fn(async () => ({
+			clientId: "c1",
+			canRetire: true,
+			blockedReason: null,
+			resources: {
+				frpMappings: 0,
+				activeAgentPlacements: 0,
+				activeFeatures: 0,
+				gitSshTargets: 0,
+				activeJobs: 0,
+				activeTerminalSessions: 0,
+				tailnetOperations: 0,
+			},
+		})),
+		retire: vi.fn(async (clientId: string, input: unknown, operator: unknown) => ({
+			clientId,
+			retiredName: "alpha",
+			retiredAt: "2026-12-05T00:00:00.000Z",
+			cleanup: { mode: "skipped" },
+			_retiredWith: input,
+			_by: operator,
+		})),
+		restore: vi.fn(async (clientId: string) => ({ clientId, name: "alpha", nameRestored: true })),
+		previewPrune: vi.fn(async (offlineDays: number) => ({
+			offlineDays,
+			totalOfflineActive: 1,
+			candidates: [
+				{
+					clientId: "c2",
+					name: "offline-old",
+					hostname: "offline-old",
+					os: "win32",
+					clientVersion: "0.26.5",
+					offlineDays: 45,
+					lastSeenAt: "2026-10-20T00:00:00.000Z",
+					online: false,
+					cleanupRequired: false,
+					resources: {
+						frpMappings: 0,
+						activeAgentPlacements: 0,
+						activeFeatures: 0,
+						gitSshTargets: 0,
+						activeJobs: 0,
+						activeTerminalSessions: 0,
+						tailnetOperations: 0,
+					},
+				},
+			],
+		})),
+		runPrune: vi.fn(async (input: unknown, operator: unknown) => ({
+			offlineDays: 30,
+			retired: [{ clientId: "c2", retiredName: "offline-old" }],
+			skipped: [],
+			failed: [],
+			_input: input,
+			_by: operator,
+		})),
+		purge: vi.fn(async (clientId: string) => ({ clientId, removed: true })),
 	};
 	const features = {
 		list: vi.fn(async () => ({ data: [], total: 0, page: 1, pageSize: 20, totalPages: 1 })),
@@ -273,10 +333,10 @@ function createProviderFixture() {
 }
 
 describe("McpBuiltinProvider", () => {
-	it("registers 53 unique control-plane tools within schema and 64-char naming bounds", () => {
+	it("registers 58 unique control-plane tools within schema and 64-char naming bounds", () => {
 		const { provider } = createProviderFixture();
 		const tools = provider.listTools();
-		expect(tools).toHaveLength(53);
+		expect(tools).toHaveLength(58);
 
 		const seen = new Set<string>();
 		for (const tool of tools) {
@@ -343,6 +403,105 @@ describe("McpBuiltinProvider", () => {
 		);
 		expect(errRes.isError).toBe(true);
 		expect(errRes.content[0]!.text).toContain("offset 与 fromEnd 不能同时使用");
+	});
+
+	it("list_machines includeRetired 投影退役字段", async () => {
+		const { provider, mocks } = createProviderFixture();
+		const clients = mocks.clients as unknown as {
+			listAllIncludingRetired: ReturnType<typeof vi.fn>;
+		};
+		clients.listAllIncludingRetired.mockResolvedValueOnce([
+			{
+				clientId: "c-ret",
+				name: "ghost",
+				hostname: "ghost",
+				os: "win32",
+				cpuModel: "CPU",
+				totalMemMB: 8192,
+				clientVersion: "0.20.0",
+				capabilities: [],
+				capabilityDetails: {},
+				online: false,
+				cpuPercent: null,
+				memPercent: null,
+				disks: [],
+				lastHeartbeatAt: null,
+				retiredAt: "2026-12-01T00:00:00.000Z",
+				retiredName: "ghost",
+				retiredByName: "op",
+				retireReason: "机器报废",
+			},
+		]);
+
+		const res = await provider.callTool("list_machines", { includeRetired: true }, ACTOR);
+		const machines = JSON.parse(res.content[0]!.text!) as Array<Record<string, unknown>>;
+		expect(clients.listAllIncludingRetired).toHaveBeenCalled();
+		expect(machines[0]?.retiredAt).toBe("2026-12-01T00:00:00.000Z");
+		expect(machines[0]?.retireReason).toBe("机器报废");
+
+		await provider.callTool("list_machines", {}, ACTOR);
+		expect(clients.listAllIncludingRetired).toHaveBeenCalledTimes(1);
+	});
+
+	it("retire_machine 透传输入与操作者；restore/preview 直通", async () => {
+		const { provider, mocks } = createProviderFixture();
+		const clients = mocks.clients as unknown as {
+			retire: ReturnType<typeof vi.fn>;
+			restore: ReturnType<typeof vi.fn>;
+			previewRetire: ReturnType<typeof vi.fn>;
+		};
+
+		const retireRes = await provider.callTool(
+			"retire_machine",
+			{ client: "alpha", cleanupResources: true, reason: "机器报废" },
+			ACTOR,
+		);
+		expect(retireRes.isError).toBeUndefined();
+		expect(clients.retire).toHaveBeenCalledWith(
+			"c1",
+			{ cleanupResources: true, reason: "机器报废" },
+			{ displayName: "tester" },
+		);
+
+		const restoreRes = await provider.callTool("restore_machine", { client: "alpha" }, ACTOR);
+		expect(restoreRes.isError).toBeUndefined();
+		expect(clients.restore).toHaveBeenCalledWith("c1");
+
+		const previewRes = await provider.callTool("preview_retire_machine", { client: "alpha" }, ACTOR);
+		expect(previewRes.isError).toBeUndefined();
+		expect(clients.previewRetire).toHaveBeenCalledWith("c1");
+	});
+
+	it("prune_offline_machines 默认 dryRun 仅预览；显式 dryRun=false 才执行", async () => {
+		const { provider, mocks } = createProviderFixture();
+		const clients = mocks.clients as unknown as {
+			previewPrune: ReturnType<typeof vi.fn>;
+			runPrune: ReturnType<typeof vi.fn>;
+		};
+
+		const previewRes = await provider.callTool("prune_offline_machines", { offlineDays: 30 }, ACTOR);
+		expect(previewRes.isError).toBeUndefined();
+		expect(clients.previewPrune).toHaveBeenCalledWith(30);
+		expect(clients.runPrune).not.toHaveBeenCalled();
+
+		const runRes = await provider.callTool(
+			"prune_offline_machines",
+			{ offlineDays: 30, dryRun: false, cleanupResources: true },
+			ACTOR,
+		);
+		expect(runRes.isError).toBeUndefined();
+		expect(clients.runPrune).toHaveBeenCalledWith(
+			{ offlineDays: 30, cleanupResources: true },
+			{ displayName: "tester" },
+		);
+	});
+
+	it("purge_retired_machine 直通物理清除", async () => {
+		const { provider, mocks } = createProviderFixture();
+		const clients = mocks.clients as unknown as { purge: ReturnType<typeof vi.fn> };
+		const res = await provider.callTool("purge_retired_machine", { client: "alpha" }, ACTOR);
+		expect(res.isError).toBeUndefined();
+		expect(clients.purge).toHaveBeenCalledWith("c1");
 	});
 
 	it("supports share_file export flow, auto default shell in create_terminal, and A2A send_task", async () => {

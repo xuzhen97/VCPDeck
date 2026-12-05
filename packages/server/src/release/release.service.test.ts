@@ -503,7 +503,7 @@ describe("ReleaseService", () => {
 			expect(states.c_deleted.clientName).toBeUndefined();
 			expect(prisma.client.findMany).toHaveBeenCalledWith({
 				where: { id: { in: ["c_named", "c_host", "c_deleted"] } },
-				select: { id: true, name: true, hostname: true },
+				select: { id: true, name: true, retiredName: true, hostname: true },
 			});
 		});
 	});

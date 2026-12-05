@@ -139,6 +139,14 @@ export class GitSshService {
 		return this.prisma.gitSshTarget.findUnique({ where: { clientId } });
 	}
 
+	/** ADR-0070：机型退役后回收进程内租约与能力缓存，防止幽灵下发。 */
+	evictRetiredClient(clientId: string): void {
+		const sockets = this.leases.get(clientId);
+		if (!sockets) return;
+		for (const socketId of sockets) this.capabilities.delete(socketId);
+		this.leases.delete(clientId);
+	}
+
 	private leaseFor(clientId: string): string | null {
 		const sockets = this.leases.get(clientId);
 		if (!sockets || sockets.size === 0) return null;

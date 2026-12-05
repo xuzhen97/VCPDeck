@@ -3,6 +3,35 @@ export { VERSION } from "./version.js";
 // ── 传输层错误展开（Server/Client 共用诊断） ──
 export { describeTransportError } from "./network.js";
 
+// ── Client 退役/收尾生命周期（ADR-0070） ──
+export {
+	CLIENT_LIFECYCLE_ERROR_CODES,
+	CLIENT_LIST_STATUSES,
+	CLIENT_PRUNE_OFFLINE_DAYS_MAX,
+	CLIENT_PRUNE_OFFLINE_DAYS_MIN,
+	CLIENT_PURGE_BLOCKER_TABLES,
+	ClientLifecycleProtocolError,
+	parseClientListStatus,
+	parseClientPruneInput,
+	parseClientRetireInput,
+} from "./client-lifecycle.js";
+export type {
+	ClientListStatus,
+	ClientLifecycleErrorCode,
+	ClientPruneCandidate,
+	ClientPruneInput,
+	ClientPrunePreview,
+	ClientPruneRunResult,
+	ClientPurgeBlockerTable,
+	ClientPurgePreview,
+	ClientPurgeResult,
+	ClientRetireInput,
+	ClientRetirePreview,
+	ClientRetireResourceSummary,
+	ClientRetireResult,
+	ClientRestoreResult,
+} from "./client-lifecycle.js";
+
 // ── Client 操作者注解（ADR-0055） ──
 export {
 	hasClientAnnotations,
@@ -484,6 +513,14 @@ export interface ClientInfo {
 	memPercent: number | null;
 	disks: DiskInfo[];
 	lastHeartbeatAt: string | null;
+	/** 可选：退役时间 ISO（ADR-0070；活跃视图缺省，已退役视图返回）。 */
+	retiredAt?: string;
+	/** 可选：退役前别名快照；历史显示名回退 name → retiredName → hostname（ADR-0070）。 */
+	retiredName?: string;
+	/** 可选：执行退役的操作者名（ADR-0070）。 */
+	retiredByName?: string | null;
+	/** 可选：退役备注（ADR-0070）。 */
+	retireReason?: string | null;
 }
 
 // ── Job info (REST response) ──

@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { VcpDeckClient } from "./index.js";
 
 it("clients.list returns full machine info", async () => {
@@ -175,4 +175,99 @@ it("features.listByClient hits the machine-scoped route", async () => {
 		"/api/clients/c%2F1/features",
 		expect.any(Object),
 	);
+});
+
+describe("clients lifecycle API（ADR-0070）", () => {
+	function makeClient() {
+		const fetcher = vi.fn(async () => Response.json({}));
+		const client = new VcpDeckClient({
+			baseUrl: "",
+			auth: { type: "cookie" },
+			fetch: fetcher,
+		});
+		return { fetcher, client };
+	}
+
+	it("list 兼容旧签名（无 query）；新签名透传 status 过滤", async () => {
+		const { fetcher, client } = makeClient();
+
+		await client.clients.list();
+		expect(fetcher).toHaveBeenLastCalledWith(
+			"/api/clients",
+			expect.any(Object),
+		);
+
+		await client.clients.list({ status: "retired" });
+		expect(fetcher).toHaveBeenLastCalledWith(
+			"/api/clients?status=retired",
+			expect.any(Object),
+		);
+
+		await client.clients.list({ status: "all" });
+		expect(fetcher).toHaveBeenLastCalledWith(
+			"/api/clients?status=all",
+			expect.any(Object),
+		);
+	});
+
+	it("retire / retirePreview / restore / purge 命中单机路由", async () => {
+		const { fetcher, client } = makeClient();
+
+		await client.clients.retirePreview("c%1");
+		expect(fetcher).toHaveBeenLastCalledWith(
+			"/api/clients/c%251/retire-preview",
+			expect.objectContaining({ method: "GET" }),
+		);
+
+		await client.clients.retire("c%1", { cleanupResources: true, reason: "报废" });
+		expect(fetcher).toHaveBeenLastCalledWith(
+			"/api/clients/c%251/retire",
+			expect.objectContaining({
+				method: "POST",
+				body: JSON.stringify({ cleanupResources: true, reason: "报废" }),
+			}),
+		);
+
+		await client.clients.restore("c%1");
+		expect(fetcher).toHaveBeenLastCalledWith(
+			"/api/clients/c%251/restore",
+			expect.objectContaining({ method: "POST" }),
+		);
+
+		await client.clients.purge("c%1");
+		expect(fetcher).toHaveBeenLastCalledWith(
+			"/api/clients/c%251",
+			expect.objectContaining({ method: "DELETE" }),
+		);
+	});
+
+	it("prunePreview / pruneRun 命中批量路由并携带输入", async () => {
+		const { fetcher, client } = makeClient();
+
+		await client.clients.prunePreview({ offlineDays: 30 });
+		expect(fetcher).toHaveBeenLastCalledWith(
+			"/api/clients/prune/preview",
+			expect.objectContaining({
+				method: "POST",
+				body: JSON.stringify({ offlineDays: 30 }),
+			}),
+		);
+
+		await client.clients.pruneRun({
+			offlineDays: 30,
+			clientIds: ["a", "b"],
+			cleanupResources: true,
+		});
+		expect(fetcher).toHaveBeenLastCalledWith(
+			"/api/clients/prune/run",
+			expect.objectContaining({
+				method: "POST",
+				body: JSON.stringify({
+					offlineDays: 30,
+					clientIds: ["a", "b"],
+					cleanupResources: true,
+				}),
+			}),
+		);
+	});
 });

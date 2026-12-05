@@ -57,7 +57,7 @@ interface FeatureRow {
 	name: string;
 	summary: string;
 	clientId: string;
-	client: { name: string | null; hostname: string };
+	client: { name: string | null; retiredName: string | null; hostname: string };
 	scope: string;
 	invoke: string;
 	verify: string;
@@ -77,7 +77,7 @@ interface FeatureRow {
 }
 
 const CLIENT_SELECT = {
-	client: { select: { name: true, hostname: true } },
+	client: { select: { name: true, retiredName: true, hostname: true } },
 } as const;
 
 @Injectable()
@@ -295,7 +295,7 @@ export class FeatureService {
 			name: row.name,
 			summary: row.summary,
 			clientId: row.clientId,
-			clientName: row.client.name ?? row.client.hostname,
+			clientName: row.client.name ?? row.client.retiredName ?? row.client.hostname,
 			scope: row.scope as FeatureScope,
 			invoke: contract.invoke,
 			verify: contract.verify,

@@ -463,3 +463,268 @@ describe("clients command", () => {
 		]);
 	});
 });
+
+describe("clients lifecycle commands（ADR-0070）", () => {
+	function jsonResponder(
+		routes: Array<{ match: (method: string, url: string) => boolean; body: unknown }>,
+		requests: string[],
+	) {
+		return (request: IncomingMessage, response: ServerResponse): void => {
+			const method = request.method ?? "GET";
+			const url = request.url ?? "";
+			requests.push(`${method} ${url}`);
+			response.setHeader("content-type", "application/json");
+			const route = routes.find((entry) => entry.match(method, url));
+			if (!route) {
+				response.end(JSON.stringify([]));
+				return;
+			}
+			response.end(JSON.stringify(route.body));
+		};
+	}
+
+	async function commandContext(port: number) {
+		const created = await fixture(port);
+		return { paths: created.paths, processEnv: created.processEnv };
+	}
+
+	it("list 默认与 --all/--offline/--retired 透传 status 过滤；互斥冲突拒绝", async () => {
+		const requests: string[] = [];
+		const { port } = await listen(jsonResponder([], requests));
+		const { paths, processEnv } = await commandContext(port);
+		const logs: string[] = [];
+
+		await runClientsCommand("list", [], { paths, processEnv, log: (m) => logs.push(m) });
+		expect(requests).toContain("GET /api/clients");
+
+		await runClientsCommand("list", ["--offline"], { paths, processEnv, log: (m) => logs.push(m) });
+		expect(requests).toContain("GET /api/clients?status=offline");
+
+		await runClientsCommand("list", ["--retired"], { paths, processEnv, log: (m) => logs.push(m) });
+		expect(requests).toContain("GET /api/clients?status=retired");
+		expect(logs.join("\n")).toContain("仅已退役");
+
+		await runClientsCommand("list", ["--all"], { paths, processEnv, log: (m) => logs.push(m) });
+		expect(requests).toContain("GET /api/clients?status=all");
+
+		await expect(
+			runClientsCommand("list", ["--offline", "--retired"], { paths, processEnv }),
+		).rejects.toThrow("Clients 命令");
+	});
+
+	it("retire 默认预检不落改；--dry-run 显式预览；--yes --cleanup-resources 执行", async () => {
+		const zeroResources = {
+			frpMappings: 0,
+			activeAgentPlacements: 0,
+			activeFeatures: 0,
+			gitSshTargets: 0,
+			activeJobs: 0,
+			activeTerminalSessions: 0,
+			tailnetOperations: 0,
+		};
+		const pool = [clientInfo({ online: false })];
+		const routes = [
+			{ p: "/api/clients?status=all", b: pool },
+			{ p: "/api/clients?status=retired", b: [] },
+			{
+				p: "/api/clients/client-1/retire-preview",
+				b: { clientId: "client-1", canRetire: true, blockedReason: null, resources: zeroResources },
+			},
+			{
+				p: "/api/clients/client-1/retire",
+				b: {
+					clientId: "client-1",
+					retiredName: "workstation",
+					retiredAt: "2026-12-05T00:00:00.000Z",
+					retiredByName: "tester",
+					retireReason: "机器报废",
+					cleanup: { mode: "full" },
+				},
+			},
+		];
+
+		const requests: string[] = [];
+		const { port } = await listen(
+			jsonResponder(
+				routes.map((r) => ({
+					match: (method: string, url: string) =>
+						method === "GET" ? url === r.p || url.startsWith("/api/releases") : url === r.p,
+					body: r.b,
+				})),
+				requests,
+			),
+		);
+		const { paths, processEnv } = await commandContext(port);
+
+		const dryLogs: string[] = [];
+		await runClientsCommand("retire", ["workstation", "--dry-run"], {
+			paths,
+			processEnv,
+			log: (m) => dryLogs.push(m),
+		});
+		expect(dryLogs.join("\n")).toContain("可退役");
+		expect(requests.join("\n")).not.toContain("POST /api/clients/client-1/retire\n");
+		expect(requests.some((entry) => entry.startsWith("POST "))).toBe(false);
+
+		const unconfirmedLogs: string[] = [];
+		await runClientsCommand("retire", ["workstation"], {
+			paths,
+			processEnv,
+			log: (m) => unconfirmedLogs.push(m),
+		});
+		expect(unconfirmedLogs.join("\n")).toContain("需要 --yes");
+		expect(requests.some((entry) => entry.startsWith("POST "))).toBe(false);
+
+		const execLogs: string[] = [];
+		await runClientsCommand(
+			"retire",
+			["workstation", "--yes", "--cleanup-resources", "--reason=机器报废"],
+			{ paths, processEnv, log: (m) => execLogs.push(m) },
+		);
+		expect(requests).toContain("POST /api/clients/client-1/retire");
+		expect(execLogs.join("\n")).toContain("已退役 workstation");
+	});
+
+	it("restore 调用恢复端点并输出别名策略", async () => {
+		const requests: string[] = [];
+		const { port } = await listen(
+			jsonResponder(
+				[
+					{ p: "/api/clients?status=all", b: [] },
+					{
+						p: "/api/clients?status=retired",
+						b: [clientInfo({ online: false, retiredAt: "2026-11-01T00:00:00.000Z" })],
+					},
+					{
+						p: "/api/clients/client-1/restore",
+						b: { clientId: "client-1", name: "workstation", nameRestored: true },
+					},
+				].map((r) => ({
+					match: (_method: string, url: string) => url === r.p,
+					body: r.b,
+				})),
+				requests,
+			),
+		);
+		const { paths, processEnv } = await commandContext(port);
+		const logs: string[] = [];
+
+		await runClientsCommand("restore", ["workstation"], {
+			paths,
+			processEnv,
+			log: (m) => logs.push(m),
+		});
+		expect(requests).toContain("POST /api/clients/client-1/restore");
+		expect(logs.join("\n")).toContain("复用退役前别名");
+	});
+
+	it("prune 无 --yes 输出预览；--yes 执行并输出明细", async () => {
+		const previewBody = {
+			offlineDays: 30,
+			totalOfflineActive: 2,
+			candidates: [
+				{
+					clientId: "c2",
+					name: "offline-old",
+					hostname: "offline-old",
+					os: "win32",
+					clientVersion: "0.26.5",
+					offlineDays: 45,
+					lastSeenAt: "2026-10-20T00:00:00.000Z",
+					online: false,
+					cleanupRequired: false,
+					resources: {
+						frpMappings: 0,
+						activeAgentPlacements: 0,
+						activeFeatures: 0,
+						gitSshTargets: 0,
+						activeJobs: 0,
+						activeTerminalSessions: 0,
+						tailnetOperations: 0,
+					},
+				},
+			],
+		};
+		const runBody = {
+			offlineDays: 30,
+			retired: [{ clientId: "c2", retiredName: "offline-old" }],
+			skipped: [],
+			failed: [],
+		};
+		const paths = { preview: "/api/clients/prune/preview", run: "/api/clients/prune/run" };
+		const requests: string[] = [];
+		const { port } = await listen(
+			jsonResponder(
+				[
+					{ p: paths.preview, b: previewBody },
+					{ p: paths.run, b: runBody },
+				].map((r) => ({
+					match: (_method: string, url: string) => url === r.p,
+					body: r.b,
+				})),
+				requests,
+			),
+		);
+		const { paths: cfgPaths, processEnv } = await commandContext(port);
+
+		const previewLogs: string[] = [];
+		await runClientsCommand("prune", ["--offline-days=30"], {
+			paths: cfgPaths,
+			processEnv,
+			log: (m) => previewLogs.push(m),
+		});
+		expect(previewLogs.join("\n")).toContain("候选 1 台");
+		expect(previewLogs.join("\n")).toContain("需要 --yes");
+		expect(requests.some((entry) => entry.startsWith("POST /api/clients/prune/run"))).toBe(false);
+
+		const runLogs: string[] = [];
+		await runClientsCommand(
+			"prune",
+			["--offline-days=30", "--yes", "--cleanup-resources"],
+			{ paths: cfgPaths, processEnv, log: (m) => runLogs.push(m) },
+		);
+		expect(requests).toContain("POST /api/clients/prune/run");
+		expect(runLogs.join("\n")).toContain("批量清理完成：退役 1");
+
+		await expect(
+			runClientsCommand("prune", ["--offline-days=0"], { paths: cfgPaths, processEnv }),
+		).rejects.toThrow("取值范围");
+	});
+
+	it("purge 无 --yes 只提示；--yes 执行 DELETE", async () => {
+		const routes = [
+			{ p: "/api/clients?status=all", b: [] },
+			{
+				p: "/api/clients?status=retired",
+				b: [clientInfo({ online: false, retiredAt: "2026-11-01T00:00:00.000Z" })],
+			},
+			{ p: "/api/clients/client-1", b: { clientId: "client-1", removed: true } },
+		].map((r) => ({
+			match: (method: string, url: string) =>
+				url === r.p && (r.p.endsWith("/client-1") ? method === "DELETE" : method === "GET"),
+			body: r.b,
+		}));
+
+		const requests: string[] = [];
+		const { port } = await listen(jsonResponder(routes, requests));
+		const { paths, processEnv } = await commandContext(port);
+
+		const noticeLogs: string[] = [];
+		await runClientsCommand("purge", ["client-1"], {
+			paths,
+			processEnv,
+			log: (m) => noticeLogs.push(m),
+		});
+		expect(noticeLogs.join("\n")).toContain("需要 --yes");
+		expect(requests.some((entry) => entry.startsWith("DELETE "))).toBe(false);
+
+		const execLogs: string[] = [];
+		await runClientsCommand("purge", ["client-1", "--yes"], {
+			paths,
+			processEnv,
+			log: (m) => execLogs.push(m),
+		});
+		expect(requests).toContain("DELETE /api/clients/client-1");
+		expect(execLogs.join("\n")).toContain("已物理清除");
+	});
+});

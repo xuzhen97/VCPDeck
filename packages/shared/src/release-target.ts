@@ -286,7 +286,7 @@ export function selectClientReleaseArchive(
  */
 export function selectServerReleaseTarget(
 	release: ReleaseInfo,
-	os: NodeJS.Platform | string,
+	os: string,
 	launcherFeatures?: readonly string[],
 ): ReleaseTargetSelection | undefined {
 	if (launcherFeatures?.includes("universal-layout")) {

@@ -28,7 +28,7 @@ TODO、工作流、聊天和 VCPToolBox 桥接目前没有落地数据模型，�
 | Identity | `id` | SQLite | 操作者身份；admin 只额外管理身份 |
 | Credential | `id` | SQLite | Bearer Token 摘要和生命周期 |
 | AuthSession | `id` | SQLite | 浏览器会话摘要和过期时间 |
-| Client | `id` / `clientId` | SQLite + 在线 Socket | 持久属性在 DB；在线 lease 由当前 socket 决定 |
+| Client | `id` / `clientId` | SQLite + 在线 Socket | 持久属性在 DB；在线 lease 由当前 socket 决定；退役/批量清理治理见 §4.5（ADR-0070） |
 | Job | `id` / `jobId` | SQLite | 远程操作的统一调度和审计信封 |
 | JobLogEvent | `id`（即 `seq`） | SQLite | Job 生命周期与诊断事件链；只存事实与白名单字段，不存命令、路径或输出正文 |
 | AgentPlacement | `id` | SQLite | 逻辑 agent 到目标 Client 的受控启动配置；`agentId` 不是 Client 主机名 |
@@ -103,6 +103,14 @@ Capability 是能力声明，不是用户权限：
 - `notes` 承载网络细节（动态 IP、NAT、端口限制）与其他 Agent/操作者需要的关键上下文；不得写入密码、密钥或令牌；
 - `updatedAt` 由 Server 写入；注解是说明性事实，未验证可达性，不参与授权，也不构成连通性保证；
 - 写入口为 `PUT /api/clients/:clientId/annotations`（全量替换，空对象清除）。
+
+### 4.5 退役、批量清理与物理清除（ADR-0070）
+
+- `retiredAt` 非 null 表示该 Client 已退役：活跃视图（`listOnline`/`listAll`、发版页迁移汇总与 Launcher 盘点）统一按 `retiredAt: null` 过滤；`GET /api/clients?status=online|offline|all|retired`（缺省 `online` 保持历史行为）暴露治理视图；
+- 退役只允许离线机（单事务 CAS `online=false && retiredAt=null`）：同步 `retiredName = name ?? hostname` 且 `name = null`（SQLite UNIQUE 允许多个 NULL，全局唯一别名立即释放）；`cleanupResources=true` 时在同一事务删除 FrpMapping/GitSshTarget/TailnetClientOperation、禁用 AgentPlacement、归档 Feature、悬挂 Job 收敛为 `error/CLIENT_RETIRED`、非终态 TerminalSession 收敛为 `interrupted`、结算 TailnetCredential；历史审计表一律保留，历史显示名回退 `name → retiredName → hostname`；
+- 已退役 Client 携合法 PSK 重新 REGISTER（ADR-0001/0038 边界内）时自动复活：清空退役列，优先复用 `retiredName`，被占用则按 nextAvailableName 分配唯一名；`restore` 手动恢复语义相同；
+- 批量 Prune（preview/run，离线阈值 1–3650 天）双段式：run 以 preview 候选集为上限（`clientIds` 只能裁剪）、单进程互斥、逐机走与单机相同的 CAS 事务并返回 retired/skipped/failed 明细；没有后台静默定时删除；
+- 物理 Purge 仅当已退役且 11 张历史引用表（Job、AgentSession/Run/Audit、TerminalSession/Audit、SessionHostInstance/Audit、AgentPlacement 的 Task、Feature、File）计数全为 0 才允许，否则 409 `CLIENT_PURGE_BLOCKED` 附阻塞明细。
 
 ## 5. Job
 

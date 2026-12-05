@@ -759,9 +759,9 @@ export class ReleaseService {
 				client?: {
 					findMany?: (args: {
 						where: { id: { in: string[] } };
-						select: { id: true; name: true; hostname: true };
+						select: { id: true; name: true; retiredName: true; hostname: true };
 					}) => Promise<
-						Array<{ id: string; name: string | null; hostname: string }>
+						Array<{ id: string; name: string | null; retiredName?: string | null; hostname: string }>
 					>;
 				};
 			}
@@ -769,10 +769,10 @@ export class ReleaseService {
 		if (!clientDelegate?.findMany) return releases;
 		const rows = await clientDelegate.findMany({
 			where: { id: { in: clientIds } },
-			select: { id: true, name: true, hostname: true },
+			select: { id: true, name: true, retiredName: true, hostname: true },
 		});
 		const nameMap = new Map(
-			rows.map((row) => [row.id, row.name ?? row.hostname]),
+			rows.map((row) => [row.id, row.name ?? row.retiredName ?? row.hostname]),
 		);
 		return releases.map((release) => {
 			const entries = Object.entries(release.clientStates);

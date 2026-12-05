@@ -48,7 +48,7 @@
 | --- | --- |
 | `/api/auth` | 登录、登出、当前身份、Credential |
 | `/api/identities` | admin 身份管理 |
-| `/api/clients` | 在线 Client、别名、操作者注解和终端子资源 |
+| `/api/clients` | 在线 Client、别名、操作者注解、生命周期治理与终端子资源 |
 | `/api/jobs` | Job 创建、分页查询、详情、取消和日志事件链 |
 | `/api/files` | 文件上传/导出会话及进度 |
 | `/api/storage` | 签名能力、文件流、Provider 配置和 Storage Share 管理 |
@@ -265,6 +265,8 @@ REST 端点均要求 Cookie/Bearer，**不得标为 `@Public()`**：
 Client 能力名为 `tailnet.manage`，并声明 `capabilityDetails.tailnet = { protocolVersion: 1 }`；旧 Client 缺该能力时按“不支持”处理，不降级为普通 `exec` 或明文传 key。`register` 可携带可选的 `tailnet` 摘要，管理 Job 的结果也携带同一 `snapshot`；Server 严格解析后保存最近一次观测，缺省表示旧 Client 未报告，不代表机器未入网。
 
 Tailnet 观测走独立的 `GET /api/tailnet/clients/:clientId`；原有 `GET /api/clients` 仍只返回在线机器数组，不为 Tailnet 改成对象或混入远端可达性探测。
+
+Client 生命周期治理（ADR-0070）：`GET /api/clients` 默认只返回在线且未退役机器，可选 `?status=online|offline|retired|all`；退役走 `GET /api/clients/:clientId/retire-preview` 与 `POST /api/clients/:clientId/retire`（仅离线机，存在活跃资源占用时须显式 `cleanupResources`），`POST /api/clients/:clientId/restore` 恢复回离线池；批量 `POST /api/clients/prune/preview`（按离线天数）与 `POST /api/clients/prune/run`（可携带 `clientIds` 锁定预览集，返回逐机 retired/skipped/failed 明细）；`DELETE /api/clients/:clientId` 仅物理清除已退役且全部历史引用表为零的记录。退役即释放全局唯一别名（`name` 置空、显示名入 `retiredName`），历史 Job/Release/Feature 沿 `retiredName` 回退显示；已退役机器携带合法 PSK 重连时自动复活并优先复用原别名。
 
 ### 2.13 MCP Server 与懒加载网关协议
 

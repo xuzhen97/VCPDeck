@@ -20,6 +20,13 @@ function makeController() {
 	const clientService = {
 		rename: vi.fn(),
 		updateAnnotations: vi.fn(),
+		listByStatus: vi.fn(),
+		previewRetire: vi.fn(),
+		retire: vi.fn(),
+		restore: vi.fn(),
+		purge: vi.fn(),
+		previewPrune: vi.fn(),
+		runPrune: vi.fn(),
 	} as never;
 	const gateway = {
 		sendDispatch: vi.fn(),
@@ -54,6 +61,13 @@ function makeController() {
 		clientService: clientService as {
 			rename: ReturnType<typeof vi.fn>;
 			updateAnnotations: ReturnType<typeof vi.fn>;
+			listByStatus: ReturnType<typeof vi.fn>;
+			previewRetire: ReturnType<typeof vi.fn>;
+			retire: ReturnType<typeof vi.fn>;
+			restore: ReturnType<typeof vi.fn>;
+			purge: ReturnType<typeof vi.fn>;
+			previewPrune: ReturnType<typeof vi.fn>;
+			runPrune: ReturnType<typeof vi.fn>;
 		},
 	};
 }
@@ -563,5 +577,110 @@ describe("EventsController file.* payload 严格校验", () => {
 		expect(
 			(jobService as unknown as { create: ReturnType<typeof vi.fn> }).create,
 		).not.toHaveBeenCalled();
+	});
+});
+
+describe("EventsController Client 生命周期（ADR-0070）", () => {
+	const actor = { identityId: "identity-1", displayName: "op", source: "web" };
+
+	it("listClients 缺省走 online 视图；非法 status 直接 400", async () => {
+		const { controller, clientService } = makeController();
+		await controller.listClients(undefined);
+		expect(clientService.listByStatus).toHaveBeenCalledWith("online");
+		await controller.listClients("retired");
+		expect(clientService.listByStatus).toHaveBeenLastCalledWith("retired");
+		await expect(controller.listClients("ghost")).rejects.toMatchObject({
+			response: { code: "INVALID_CLIENT_STATUS" },
+			status: 400,
+		});
+	});
+
+	it("retireClient 解析输入并转发 actor；业务错误映射为 HttpException", async () => {
+		const { controller, clientService } = makeController();
+		clientService.retire.mockResolvedValue({ clientId: "c1", retiredName: "nas" });
+		await expect(
+			controller.retireClient(
+				"c1",
+				{ cleanupResources: true, reason: "机器报废" },
+				actor as never,
+			),
+		).resolves.toEqual({ clientId: "c1", retiredName: "nas" });
+		expect(clientService.retire).toHaveBeenCalledWith(
+			"c1",
+			{ cleanupResources: true, reason: "机器报废" },
+			actor,
+		);
+
+		clientService.retire.mockRejectedValue(
+			Object.assign(new Error("online"), {
+				code: "CLIENT_ONLINE",
+				statusCode: 409,
+			}),
+		);
+		await expect(
+			controller.retireClient("c1", {}, actor as never),
+		).rejects.toMatchObject({
+			response: { code: "CLIENT_ONLINE" },
+			status: 409,
+		});
+	});
+
+	it("retire / prune 非法输入拒绝为 400 且不触及 service", async () => {
+		const { controller, clientService } = makeController();
+		await expect(
+			controller.retireClient("c1", { cleanupResources: "yes" }, actor as never),
+		).rejects.toMatchObject({
+			response: { code: "INVALID_CLIENT_LIFECYCLE_INPUT" },
+			status: 400,
+		});
+		await expect(
+			controller.pruneRun({ offlineDays: 0 }, actor as never),
+		).rejects.toMatchObject({
+			response: { code: "INVALID_CLIENT_LIFECYCLE_INPUT" },
+		});
+		expect(clientService.retire).not.toHaveBeenCalled();
+		expect(clientService.runPrune).not.toHaveBeenCalled();
+	});
+
+	it("restore / purge / retire-preview 直通转发与错误映射", async () => {
+		const { controller, clientService } = makeController();
+		clientService.restore.mockResolvedValue({ clientId: "c1" });
+		clientService.purge.mockResolvedValue({ removed: true });
+		await controller.restoreClient("c1");
+		expect(clientService.restore).toHaveBeenCalledWith("c1");
+		await controller.purgeClient("c1");
+		expect(clientService.purge).toHaveBeenCalledWith("c1");
+		await controller.retirePreview("c1");
+		expect(clientService.previewRetire).toHaveBeenCalledWith("c1");
+
+		clientService.restore.mockRejectedValue(
+			Object.assign(new Error("not retired"), {
+				code: "CLIENT_NOT_RETIRED",
+				statusCode: 409,
+			}),
+		);
+		await expect(controller.restoreClient("c1")).rejects.toMatchObject({
+			response: { code: "CLIENT_NOT_RETIRED" },
+			status: 409,
+		});
+	});
+
+	it("prune preview / run 映射到对应服务", async () => {
+		const { controller, clientService } = makeController();
+		await controller.prunePreview({ offlineDays: 7 });
+		expect(clientService.previewPrune).toHaveBeenCalledWith(7);
+		clientService.runPrune.mockResolvedValue({
+			retired: [],
+			skipped: [],
+			failed: [],
+		});
+		await controller.pruneRun(
+			{ offlineDays: 7, cleanupResources: true },
+			actor as never,
+		);
+		expect(clientService.runPrune).toHaveBeenCalledWith(
+			{ offlineDays: 7, cleanupResources: true },
+			actor,
+		);
 	});
 });

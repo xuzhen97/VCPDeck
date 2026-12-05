@@ -60,7 +60,9 @@ ADR 记录会长期影响系统结构、数据、协议、安全或运维的决�
 
 ## 当前决策索引
 
-新增决策：[ADR-0065](./0065-istoreos-musl-procd-client.md)（Accepted，部分实施）：iStoreOS Client 采用 musl/procd/root 与持久状态目录，新增 Client-only 平台构件；局部扩展/取代 ADR-0012、0023、0027 的适用条款，现有 Windows/systemd 行为不变。iStoreOS 24.10.8 的 0.23.20 安装、procd-root 上线、干净卸载/重装与在线验收已通过；重启/冷启动及完整交付条件仍待验。
+新增决策：[ADR-0070](./0070-offline-client-retirement-and-cleanup.md)（Accepted，2026-12-05）：离线 Client 引入退役（Retire）与零关联物理 Purge：`Client` 扩展 `retiredAt/retiredName/retiredByName/retireReason` 列；CAS 退役释放全局唯一别名并可选收敛 FRP/Agent/Feature/GitSSH/悬挂运行态（历史审计一律保留）；已退役机带合法 PSK 重连自动复活；按离线天数双段式批量 Prune；REST/SDK/驾驶台/CLI/MCP 全端入口。
+
+上一批决策：[ADR-0065](./0065-istoreos-musl-procd-client.md)（Accepted，部分实施）：iStoreOS Client 采用 musl/procd/root 与持久状态目录，新增 Client-only 平台构件；局部扩展/取代 ADR-0012、0023、0027 的适用条款，现有 Windows/systemd 行为不变。iStoreOS 24.10.8 的 0.23.20 安装、procd-root 上线、干净卸载/重装与在线验收已通过；重启/冷启动及完整交付条件仍待验。
 
 状态为 Rejected 或 Superseded 的行，其摘要仅描述历史决策，不代表当前实施目标。ADR-0049 批准退役方向，不表示当前代码已退出专用能力。
 
@@ -131,3 +133,4 @@ ADR 记录会长期影响系统结构、数据、协议、安全或运维的决�
 | [0067](./0067-universal-release-and-target-side-dependencies.md) | Proposed | 两阶段收敛单一 `universal` 发布包与目标机依赖缓存：阶段 1（`0.25.0`）先交付 esbuild minify、移除未用 `frps`/重复 `.gz`/多余 `.d.ts`/`.js.map`/跨平台 `@libsql` 绑定、CLI 跨文件 3 路增量并发上传（单文件分片因阿里云盘 `PartNotSequential` 按序直传）与多 Client 并发推送（`markClientState` 每版本串行锁防竞态）、按最小 `size` 选 delta，并在 Launcher/Client 休眠接入 `universal-layout`、`deps-cache` 与 `launcherFeatures` 能力上报；阶段 2（全集群 Launcher 就绪后）切换默认 `--layout=universal` 单包与 Server `npm ci` 共享缓存 |
 | [0068](./0068-mcp-server-and-lazy-gateway.md) | Accepted | VCPDeck 内置 `McpModule` 同时作为 MCP Server（`/api/mcp/:profile` Streamable HTTP）与懒加载 MCP Gateway（V1 聚焦 `Tools`、先接入 `builtin`/`streamable-http`/`sse`）：复用既有 Bearer Token 单信任域与独立 AES-256-GCM 根密钥，默认 `lazy-meta` 4 元工具 + Schema 瘦身 + 输出防爆，并提供 `vcpdeck mcp stdio` 桥接旧客户端 |
 | [0069](./0069-release-scope-server-only.md) | Accepted | Release 新增显式作用域 `scope: "all" | "server-only"`（默认 `all`）：`server-only` 发版在 Server 自更新完成后直接进入 `done`、跳过全部 Client 推送并拒绝 `retryClient`；`isCatchUpTarget` 排除 `server-only`，使离线补更与 `OUTDATED` 保持锚定在最近一次 `all` Release，零破坏既有 Client/Launcher 协议 |
+| [0070](./0070-offline-client-retirement-and-cleanup.md) | Accepted | Client 退役/收尾生命周期：expand-only 新增 4 个退役列与复合索引；CAS 退役（仅离线机）释放唯一别名并事务收敛活跃占用（`cleanupResources` 显式门，历史审计保留）；已退役机重连自动复活、可 `restore`；按离线天数双段式批量 Prune（单进程互斥）；11 张历史引用表全 0 才允许物理 Purge；`GET /api/clients?status=` 过滤与 retire/restore/prune/purge 全端入口（REST/SDK/Web/CLI/MCP） |

@@ -2,6 +2,19 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
+## [Unreleased] - 2026-12-05
+
+### Added
+
+- **离线 Client 退役、批量清理与零关联物理清除（[ADR-0070](docs/adr/0070-offline-client-retirement-and-cleanup.md)）**：
+  - `Client` 新增可空 `retiredAt`/`retiredName`/`retiredByName`/`retireReason` 列与 `@@index([retiredAt, online])`（expand-only 迁移，升级零破坏）；退役瞬间以 `name = null` 释放全局唯一别名（SQLite UNIQUE 允许多个 NULL），`retiredName` 保留退役前别名快照。
+  - REST/SDK：`GET /api/clients?status=online|offline|all|retired`（缺省 `online` 保持历史行为）、`GET /api/clients/:clientId/retire-preview`、`POST .../retire | restore`、`DELETE /api/clients/:clientId`、`POST /api/clients/prune/preview | prune/run`；稳定错误码 `CLIENT_ONLINE` / `CLIENT_ALREADY_RETIRED` / `CLIENT_NOT_RETIRED` / `CLIENT_HAS_ACTIVE_RESOURCES` / `CLIENT_PURGE_BLOCKED` / `CLIENT_PRUNE_BUSY`。
+  - Server：单机退役为单事务 CAS（仅 `online=false && retiredAt=null`），可选 `cleanupResources=true` 时同事务清理 FRP 映射、Git SSH 目标、Tailnet 在途操作并结算保留凭据、禁用 AgentPlacement、归档 Feature（`retired`）、悬挂 Job 收敛 `error/CLIENT_RETIRED` 与非终态终端会话 `interrupted`；历史审计表一律保留，Job / Feature / Release 显示名回退 `name → retiredName → hostname`，退役成功后回收 Git SSH 进程内租约防幽灵下发。
+  - 已退役机携合法 PSK 重新注册自动复活（复用或重取唯一别名）；批量 Prune 双段式（preview 锁定候选 + run 单进程互斥、逐机 retired/skipped/failed 明细）；物理 Purge 仅在 11 张历史引用表全 0 时允许，否则 409 附阻塞明细。
+  - 驾驶台：机器页新增在线/离线/已退役视图、单机退役预检确认弹窗与批量清理弹窗；发版页 Launcher 盘点离线行快捷清理；已退役档案卡提供恢复与双击确认的物理清除。
+  - CLI：`vcpdeck clients list --all|--offline|--retired`、`clients retire [--dry-run] [--cleanup-resources] [--reason=…] [--yes]`、`clients restore`、`clients prune --offline-days=<1-3650>`、`clients purge [--yes]`；Bash/PowerShell 补全同步。
+  - MCP：`list_machines` 新增 `includeRetired`；新增 `preview_retire_machine`（read）与 `retire_machine` / `restore_machine` / `prune_offline_machines`（默认 dryRun）/ `purge_retired_machine`（write）。
+
 ## [0.29.0] - 2026-12-02
 
 ### Added

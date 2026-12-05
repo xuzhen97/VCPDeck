@@ -29,6 +29,14 @@ model Client {
   socketId          String?
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
+  /// ── ADR-0070 退役生命周期 ──（expand-only 可空列）
+  /// retiredAt 非 null 即已退役；活跃视图统一按 retiredAt: null 过滤。
+  /// 退役瞬间 retiredName = name ?? hostname 且 name = null：
+  /// SQLite 的 UNIQUE 索引允许多个 NULL，从而立刻释放全局唯一别名（新机可复用原名）。
+  retiredAt         DateTime?
+  retiredName       String?
+  retiredByName     String?
+  retireReason      String?
   jobs               Job[]
   frpMappings        FrpMapping[]
   terminalSessions   TerminalSession[]
@@ -36,6 +44,9 @@ model Client {
   agentPlacements    AgentPlacement[]
   sessionHostInstances SessionHostInstance[]
   features           Feature[]
+
+  /// 退役视图（retiredAt 非空）与活跃视图（retiredAt + online 收敛）的高频查询路径（ADR-0070）
+  @@index([retiredAt, online])
 }
 
 model Job {
