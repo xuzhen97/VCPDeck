@@ -41,3 +41,25 @@ describe("auth.loginSession", () => {
 		).rejects.toThrow("session cookie");
 	});
 });
+
+describe("auth.tokens.reveal", () => {
+	it("向 POST /api/auth/tokens/:id/reveal 发送按需查看请求", async () => {
+		const request = vi.fn(async () => ({
+			id: "tok-1",
+			label: "CLI",
+			token: "vcp_revealed",
+			revokedAt: null,
+		}));
+		const api = createAuthApi({ request } as never);
+		await expect(api.tokens.reveal("tok/1")).resolves.toMatchObject({
+			id: "tok-1",
+			token: "vcp_revealed",
+		});
+		expect(request).toHaveBeenCalledWith(
+			"POST",
+			"/api/auth/tokens/tok%2F1/reveal",
+			undefined,
+			undefined,
+		);
+	});
+});

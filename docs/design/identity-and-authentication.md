@@ -169,13 +169,15 @@ Cookie 当前属性：
 ```text
 POST   /api/auth/tokens
 GET    /api/auth/tokens
+POST   /api/auth/tokens/:id/reveal
 DELETE /api/auth/tokens/:id
 ```
 
-- 创建只返回一次明文；
-- list 不返回 tokenHash 或明文；
+- 创建返回一次明文，同时使用独立根密钥（`data/auth/token-secret.key`）AES-256-GCM 加密托管写入 `Credential.encryptedToken`（[ADR-0072](../adr/0072-encrypted-token-custody-for-reveal.md)）；
+- list 不返回 `tokenHash`、密文或明文，仅返回 `canReveal: boolean`；
+- reveal 仅限本人 **Web Cookie 会话**（`actor.source === "web"`）按需调用并带 `Cache-Control: no-store`，Bearer Token 调用返回 `403 AUTH_SESSION_REQUIRED`；历史升级前仅存 `tokenHash` 的记录 `canReveal = false`、调 reveal 返回 `409 AUTH_TOKEN_NOT_REVEALABLE`；
 - revoke 只能操作 Actor 自己的 Credential；
-- 已撤销 Credential 保留记录；
+- 已撤销 Credential 保留记录与既有 `encryptedToken`（已撤销后仍可按需查看与复制，但认证立即失效）；
 - `POST /api/auth/logout` 只撤销当前 Browser Session；若请求通过 Bearer 认证，actor.sessionId 为 null，logout 不会撤销该 Credential；Bearer 应使用 DELETE token 端点撤销。
 
 当前 Token 创建、label 和列表接口没有严格 Shared 运行时 parser，Credential 也没有创建时过期策略和使用时间更新。

@@ -821,6 +821,16 @@ export interface UpdateMeRequest {
 	currentPassword: string;
 }
 
+/** Token 加密托管与查看相关稳定错误码（ADR-0072）。 */
+export const AuthTokenErrorCode = {
+	SESSION_REQUIRED: "AUTH_SESSION_REQUIRED",
+	NOT_FOUND: "AUTH_TOKEN_NOT_FOUND",
+	NOT_REVEALABLE: "AUTH_TOKEN_NOT_REVEALABLE",
+	KEY_UNAVAILABLE: "AUTH_TOKEN_KEY_UNAVAILABLE",
+} as const;
+export type AuthTokenErrorCode =
+	(typeof AuthTokenErrorCode)[keyof typeof AuthTokenErrorCode];
+
 export interface CreateTokenRequest {
 	label: string;
 }
@@ -832,12 +842,21 @@ export interface TokenInfo {
 	expiresAt: string | null;
 	revokedAt: string | null;
 	createdAt: string;
+	/** 服务端是否托管了该 Token 的可解密密文（历史仅哈希记录为 false）。 */
+	canReveal: boolean;
 }
 
 export interface CreateTokenResponse {
 	id: string;
 	token: string;
 	label: string;
+}
+
+export interface RevealTokenResponse {
+	id: string;
+	label: string;
+	token: string;
+	revokedAt: string | null;
 }
 
 // ── 存储后端类型 ──

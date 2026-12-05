@@ -31,6 +31,12 @@ function renderSettings(
 		// 直接渲染 SettingsPage 时面板同步挂载，列表必须在渲染前就位
 		list: vi.fn().mockResolvedValue(options.tokens ?? []),
 		create: vi.fn().mockResolvedValue(token),
+		reveal: vi.fn().mockResolvedValue({
+			id: "t1",
+			label: "CLI",
+			token: "vcp_revealed_secret",
+			revokedAt: null,
+		}),
 		revoke: vi.fn().mockResolvedValue({ ok: true }),
 	};
 	const tailnet = {
@@ -159,14 +165,59 @@ function renderSettings(
 }
 
 describe("SettingsPage", () => {
-	it("shows a newly created token only until its dialog closes", async () => {
+	it("allows copying a newly created token and closing the dialog", async () => {
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		Object.defineProperty(navigator, "clipboard", {
+			configurable: true,
+			value: { writeText },
+		});
 		const { tokens } = renderSettings();
 		await userEvent.type(await screen.findByLabelText("Token 标签"), "CLI");
 		await userEvent.click(screen.getByRole("button", { name: "创建 Token" }));
 		expect(tokens.create).toHaveBeenCalledWith({ label: "CLI" });
 		expect(await screen.findByText("vcp_secret_once")).toBeVisible();
+		await userEvent.click(screen.getByRole("button", { name: "复制 Token" }));
+		expect(writeText).toHaveBeenCalledWith("vcp_secret_once");
 		await userEvent.click(screen.getByRole("button", { name: "我已保存" }));
 		expect(screen.queryByText("vcp_secret_once")).not.toBeInTheDocument();
+	});
+
+	it("reveals, hides, and copies revealable tokens including revoked ones", async () => {
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		Object.defineProperty(navigator, "clipboard", {
+			configurable: true,
+			value: { writeText },
+		});
+		const { tokens } = renderSettings(true, "/settings/tokens", {
+			tokens: [
+				{
+					id: "t-revoked",
+					label: "Old-Revoked",
+					lastUsedAt: null,
+					expiresAt: null,
+					revokedAt: "2026-08-01T00:00:00.000Z",
+					createdAt: "2026-07-26T00:00:00.000Z",
+					canReveal: true,
+				},
+				{
+					id: "t-legacy",
+					label: "Legacy-Hash",
+					lastUsedAt: null,
+					expiresAt: null,
+					revokedAt: null,
+					createdAt: "2026-07-20T00:00:00.000Z",
+					canReveal: false,
+				},
+			],
+		});
+		expect(await screen.findByText("历史仅哈希记录，不支持查看明文")).toBeVisible();
+		await userEvent.click(screen.getByRole("button", { name: "查看 Token" }));
+		expect(tokens.reveal).toHaveBeenCalledWith("t-revoked");
+		expect(await screen.findByText("vcp_revealed_secret")).toBeVisible();
+		await userEvent.click(screen.getByRole("button", { name: "复制 Token" }));
+		expect(writeText).toHaveBeenCalledWith("vcp_revealed_secret");
+		await userEvent.click(screen.getByRole("button", { name: "隐藏 Token" }));
+		expect(screen.queryByText("vcp_revealed_secret")).not.toBeInTheDocument();
 	});
 
 	it("requires confirmation before revoking a token", async () => {
@@ -179,6 +230,7 @@ describe("SettingsPage", () => {
 					expiresAt: null,
 					revokedAt: null,
 					createdAt: "2026-07-26T00:00:00.000Z",
+					canReveal: true,
 				},
 			],
 		});

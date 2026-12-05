@@ -378,7 +378,7 @@ Service 内部使用 `USERNAME_TAKEN` 和 `AUTH_INVALID`，但当前 Controller/
 }
 ```
 
-明文 Token 只返回一次。Frontend 只应短暂显示并提供复制；离开页面后不能再次读取。
+Token 已通过服务端独立根密钥加密托管（[ADR-0072](./adr/0072-encrypted-token-custody-for-reveal.md)），创建后仍可在 Web 控制台列表按需查看与复制（早期历史仅存哈希的记录除外）。
 
 ### 5.6 Token 列表
 
@@ -395,12 +395,13 @@ Service 内部使用 `USERNAME_TAKEN` 和 `AUTH_INVALID`，但当前 Controller/
     "lastUsedAt": null,
     "expiresAt": null,
     "revokedAt": null,
-    "createdAt": "2026-07-26T00:00:00.000Z"
+    "createdAt": "2026-07-26T00:00:00.000Z",
+    "canReveal": true
   }
 ]
 ```
 
-列表不返回明文 Token。
+列表不返回明文或密文，只返回 `canReveal` 标记；需通过本人 Web Cookie 会话调用 `POST /api/auth/tokens/:id/reveal` 按需获取明文（Bearer Token 调用返回 `403 AUTH_SESSION_REQUIRED`）。
 
 ### 5.7 撤销 Token
 

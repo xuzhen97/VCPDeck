@@ -45,9 +45,9 @@ Server 是控制面信任中心，但仍必须把 REST body、Socket payload、�
 
 ### 4.1 用户身份
 
-- 密码使用 bcrypt；Session/Credential 为服务端 opaque token，数据库只保存 SHA-256 摘要；
+- 密码使用 bcrypt；Session 为服务端 opaque token（仅存 SHA-256 摘要），新建 Credential 在保留 `tokenHash` 校验链的同时经独立根密钥（`data/auth/token-secret.key`，`VCPDECK_AUTH_TOKEN_KEY_FILE` 只读覆盖）AES-256-GCM 加密托管写入 `encryptedToken`（[ADR-0072](./adr/0072-encrypted-token-custody-for-reveal.md)）；
 - Cookie 为 HttpOnly、SameSite=Strict；生产必须 `Secure=true` 并使用 HTTPS；
-- Token 明文只在创建时返回一次；当前新 Credential 无默认过期、lastUsedAt 不更新；
+- `GET /api/auth/tokens` 仅返回 `canReveal` 标记不直接暴露明文；按需查看端点 `POST /api/auth/tokens/:id/reveal` 仅允许本人 Web Cookie 会话调用（拒绝 Bearer Token，防单 Token 泄露拖取全量凭据）；历史升级前仅哈希记录仍不可查看；当前新 Credential 无默认过期、lastUsedAt 不更新；
 - 禁用 Identity 会撤销 Session并阻止认证，但未撤销 Credential 会在重新启用后恢复有效；
 - 修改密码不撤销既有 Session/Token，`/app` 既有 Socket 也不会因后续禁用/撤销被主动断开；
 - 最后 admin 当前可被禁用，Bootstrap 又会把 disabled admin 计为已存在，存在管理面锁死风险；

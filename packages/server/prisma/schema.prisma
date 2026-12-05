@@ -254,15 +254,17 @@ model Identity {
 }
 
 model Credential {
-  id         String    @id
-  identityId String
-  identity   Identity  @relation(fields: [identityId], references: [id])
-  label      String
-  tokenHash  String    @unique
-  lastUsedAt DateTime?
-  expiresAt  DateTime?
-  revokedAt  DateTime?
-  createdAt  DateTime  @default(now())
+  id             String    @id
+  identityId     String
+  identity       Identity  @relation(fields: [identityId], references: [id])
+  label          String
+  tokenHash      String    @unique
+  /// ADR-0072: 使用服务端独立根密钥 AES-256-GCM 加密托管的 Token 密文；历史仅哈希记录为 null
+  encryptedToken String?
+  lastUsedAt     DateTime?
+  expiresAt      DateTime?
+  revokedAt      DateTime?
+  createdAt      DateTime  @default(now())
 }
 
 model AuthSession {

@@ -2,6 +2,15 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
+## [Unreleased]
+
+### Added
+
+- **访问 Token 服务端加密托管与按需查看复制（[ADR-0072](docs/adr/0072-encrypted-token-custody-for-reveal.md)）**：
+  - `Credential` 新增可空 `encryptedToken` 列（expand-only 迁移）；新建 Token 使用版本目录外独立根密钥 `<VCPDECK_APP_DIR|cwd>/data/auth/token-secret.key`（支持 `VCPDECK_AUTH_TOKEN_KEY_FILE` 只读覆盖）做 AES-256-GCM 加密保存，SQLite 不落明文，历史仅哈希记录不受影响且安全标示为不可查看。
+  - 列表 `GET /api/auth/tokens` 返回 `canReveal` 标记（已撤销 Token 保留密文，仍允许核对查看）；新增显式查看端点 `POST /api/auth/tokens/:id/reveal`（仅限本人 Web Cookie 会话调用，拒绝 Bearer Token 以防单凭据泄露扩大半径）。
+  - 控制台 `/settings/tokens` 新增创建弹窗「复制 Token」按钮，以及列表中「查看 / 隐藏 / 复制 Token」操作，对历史仅哈希记录给出明确不可查看提示。
+
 ## [0.31.0] - 2026-12-06
 
 ### Added

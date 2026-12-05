@@ -1,6 +1,21 @@
-import { Controller, Post, Get, Put, Delete, Body, Res, Param, Inject } from "@nestjs/common";
+import {
+  Controller,
+  Post,
+  Get,
+  Put,
+  Delete,
+  Body,
+  Res,
+  Param,
+  Inject,
+  Header,
+  HttpCode,
+  HttpException,
+  InternalServerErrorException,
+} from "@nestjs/common";
 import type { Response } from "express";
 import { AuthService } from "./auth.service.js";
+import { AuthTokenCustodyError } from "./token-secret-custody.js";
 import { Public } from "./public.decorator.js";
 import { Actor } from "./actor.decorator.js";
 import type {
@@ -12,7 +27,19 @@ import type {
   CreateTokenRequest,
   TokenInfo,
   CreateTokenResponse,
+  RevealTokenResponse,
 } from "@vcpdeck/shared";
+
+function toAuthTokenHttpError(error: unknown): HttpException {
+  if (error instanceof HttpException) return error;
+  if (error instanceof AuthTokenCustodyError) {
+    return new HttpException(
+      { code: error.code, message: error.message },
+      error.statusCode,
+    );
+  }
+  return new InternalServerErrorException("Token 托管操作失败");
+}
 
 const COOKIE_SECURE = process.env.VCPDECK_COOKIE_SECURE !== "false";
 const SESSION_TTL = parseInt(process.env.VCPDECK_SESSION_TTL_SECONDS || "604800", 10) * 1000;
@@ -71,13 +98,30 @@ export class AuthController {
   }
 
   @Post("tokens")
+  @Header("Cache-Control", "no-store")
   async createToken(@Actor() actor: ActorContext, @Body() body: CreateTokenRequest): Promise<CreateTokenResponse> {
-    return this.authService.createToken(actor, body.label);
+    try {
+      return await this.authService.createToken(actor, body.label);
+    } catch (error) {
+      throw toAuthTokenHttpError(error);
+    }
   }
 
   @Get("tokens")
+  @Header("Cache-Control", "no-store")
   async listTokens(@Actor() actor: ActorContext): Promise<TokenInfo[]> {
     return this.authService.listTokens(actor);
+  }
+
+  @Post("tokens/:id/reveal")
+  @HttpCode(200)
+  @Header("Cache-Control", "no-store")
+  async revealToken(@Actor() actor: ActorContext, @Param("id") id: string): Promise<RevealTokenResponse> {
+    try {
+      return await this.authService.revealToken(actor, id);
+    } catch (error) {
+      throw toAuthTokenHttpError(error);
+    }
   }
 
   @Delete("tokens/:id")

@@ -1,9 +1,9 @@
 # ADR-0011：使用服务端 opaque 认证会话与 ActorContext
 
-- 状态：Accepted
+- 状态：Accepted（决策 3 的 Credential 存储策略由 [ADR-0072](./0072-encrypted-token-custody-for-reveal.md) 扩展修订）
 - 日期：2026-08-15（补录当前已实施决策）
 - 决策者：项目维护者
-- 关联：[`docs/design/identity-and-authentication.md`](../design/identity-and-authentication.md)、[`docs/security.md`](../security.md)、[`ADR-0009`](./0009-trusted-operator-security-domain.md)
+- 关联：[`docs/design/identity-and-authentication.md`](../design/identity-and-authentication.md)、[`docs/security.md`](../security.md)、[`ADR-0009`](./0009-trusted-operator-security-domain.md)、[`ADR-0072`](./0072-encrypted-token-custody-for-reveal.md)
 
 ## 背景
 

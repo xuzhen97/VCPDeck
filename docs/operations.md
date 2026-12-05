@@ -169,7 +169,8 @@ Job 路径之外仍有较自由的 `console.*`，接入集中日志前应进行�
 6. Launcher state/current/apps（至少保留当前和上一版本）；
 7. FRPS 独立配置；
 8. Tailnet 根密钥文件（缺省 `<VCPDECK_APP_DIR | 工作目录>/data/tailnet/root.key`，或显式 `VCPDECK_TAILNET_KEY_FILE`）——必须与 SQLite **同批次**备份且分开存放；只恢复数据库无法解密已导入的 Tailnet 凭据；
-9. Release 签名私钥与托管构建资产（`<VCPDECK_APP_DIR | 工作目录>/data/release/` 下的 `signing.key`、`musl-pty/` 与 `baselines/`，或显式 `VCPDECK_RELEASE_SIGNING_KEY_FILE`）——`signing.key` 与存量机器 Launcher 公钥配对，丢失将导致不能直接为存量集群签发新版本。
+9. Release 签名私钥与托管构建资产（`<VCPDECK_APP_DIR | 工作目录>/data/release/` 下的 `signing.key`、`musl-pty/` 与 `baselines/`，或显式 `VCPDECK_RELEASE_SIGNING_KEY_FILE`）——`signing.key` 与存量机器 Launcher 公钥配对，丢失将导致不能直接为存量集群签发新版本；
+10. Auth Token 托管根密钥（缺省 `<VCPDECK_APP_DIR | 工作目录>/data/auth/token-secret.key`，或显式 `VCPDECK_AUTH_TOKEN_KEY_FILE`）——必须与 SQLite **同批次**备份且分开存放；丢失将导致已加密保存的新版 Token 无法再查看明文（不影响已有 `tokenHash` 认证）。
 
 推荐一致性顺序：
 

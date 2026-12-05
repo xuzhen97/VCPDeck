@@ -5,6 +5,7 @@ import type {
 	IdentityInfo,
 	LoginRequest,
 	LoginResponse,
+	RevealTokenResponse,
 	TokenInfo,
 	UpdateMeRequest,
 } from "@vcpdeck/shared";
@@ -58,6 +59,13 @@ export function createAuthApi(
 					"POST",
 					"/api/auth/tokens",
 					input,
+					signal,
+				),
+			reveal: (id: string, signal?: AbortSignal) =>
+				client.request<RevealTokenResponse>(
+					"POST",
+					`/api/auth/tokens/${encodeURIComponent(id)}/reveal`,
+					undefined,
 					signal,
 				),
 			revoke: (id: string, signal?: AbortSignal) =>
