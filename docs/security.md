@@ -51,7 +51,7 @@ Server 是控制面信任中心，但仍必须把 REST body、Socket payload、�
 - 禁用 Identity 会撤销 Session并阻止认证，但未撤销 Credential 会在重新启用后恢复有效；
 - 修改密码不撤销既有 Session/Token，`/app` 既有 Socket 也不会因后续禁用/撤销被主动断开；
 - 最后 admin 当前可被禁用，Bootstrap 又会把 disabled admin 计为已存在，存在管理面锁死风险；
-- admin-only 范围当前只有身份管理；认证详情见 [`design/identity-and-authentication.md`](./design/identity-and-authentication.md)。
+- admin-only 范围当前包含身份管理与 Server 本机 `stdio` MCP 上游配置（[ADR-0073](./adr/0073-mcp-server-local-stdio-upstreams.md)）；认证详情见 [`design/identity-and-authentication.md`](./design/identity-and-authentication.md)。
 
 ### 4.2 CLI 环境与凭据
 
@@ -98,6 +98,7 @@ Linux A2 新安装的 `vcpdeck` 专用账户持有 `NOPASSWD: ALL`，是 **root 
 - FRP 当前把 authToken/dashboardPassword 明文存入 SQLite 并通过 REST 返回，authToken 还进入 Job payload 和 Client TOML；同一 Client 单 frpc 与 Server 多实例模型不一致，详见 [`design/frp.md`](./design/frp.md)；
 - 文件路径长期必须防止 traversal、symlink/junction 越界和平台路径差异；当前普通文件 Job 的 `rootDir` 未绑定 `file.roots`，`resolveSafePath()` 还会吞掉 symlink 越界异常并缺少不存在目标父链校验，Files root 目前不是完整授权边界；
 - 未知事件、字段、状态和错误码应拒绝，不做宽松猜测。
+- **Server 本机 `stdio` MCP 上游**：仅 `admin` 可创建/修改/删除，且可经 `VCPDECK_MCP_STDIO_ENABLED=false` 全局关闭；子进程环境变量仅继承宿主最小安全白名单并显式屏蔽 `VCPDECK_*`/`DATABASE_URL`，`secretEnv` 沿用独立根密钥 AES-256-GCM 加密并在诊断片段中脱敏，不开启 `shell: true`，空闲与关闭时清理完整进程树。
 - **Git SSH 受管密钥不全局生效**：Client 只为 VCPDeck 自己创建的 Job、Terminal、子进程注入 `GIT_SSH_COMMAND`（指向受限 `ssh_config`），不修改整机或用户 SSH 配置，也不把私钥正文放进环境变量；未安装受管密钥时会移除继承来的 `GIT_SSH_COMMAND`。同账户进程仍可读取可用私钥，因此这不是同账户隔离。Server 侧的加密根密钥在首次生成时自动创建于版本目录外的数据根（受限权限），不再要求操作者手工生成文件；已有密文而根密钥缺失/损坏/错绑时拒绝生成与换代，不会静默换钥。该根密钥与 SQLite 同机，**只保护单独泄露的数据库备份/文件**，不构成整机或数据根失陷后的保密保证，两者必须配对备份。
 
 ## 6. 数据最小化

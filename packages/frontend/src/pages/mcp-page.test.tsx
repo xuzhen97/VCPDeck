@@ -66,10 +66,15 @@ function mockSdk(): VcpDeckClient {
 							transport: "builtin",
 							enabled: true,
 							url: null,
+							command: null,
+							args: [],
+							cwd: null,
 							timeoutMs: 30000,
 							publicHeaders: {},
 							hasSecrets: false,
 							secretHeaderNames: [],
+							publicEnv: {},
+							secretEnvNames: [],
 							healthStatus: "healthy",
 							lastSyncedAt: "2026-12-01T00:00:00.000Z",
 							lastErrorCode: null,
@@ -84,6 +89,7 @@ function mockSdk(): VcpDeckClient {
 					pageSize: 100,
 					totalPages: 1,
 				}),
+				create: vi.fn().mockResolvedValue({}),
 			},
 			auditLogs: {
 				list: vi.fn().mockResolvedValue({
@@ -215,6 +221,57 @@ describe("McpPage", () => {
 					upstreamSlug: undefined,
 				},
 				expect.any(AbortSignal),
+			);
+		});
+	});
+
+	it("imports standard mcpServers JSON into stdio upstream form and submits encrypted secretEnv", async () => {
+		const user = userEvent.setup();
+		const sdk = mockSdk();
+		render(
+			<SdkProvider client={sdk}>
+				<AuthProvider>
+					<McpPage />
+				</AuthProvider>
+			</SdkProvider>,
+		);
+
+		await user.click(screen.getByRole("button", { name: "上游服务（Upstreams）" }));
+		await waitFor(() => {
+			expect(screen.getByRole("button", { name: "接入上游 MCP" })).toBeInTheDocument();
+		});
+		await user.click(screen.getByRole("button", { name: "接入上游 MCP" }));
+		await user.click(screen.getByRole("button", { name: "粘贴 JSON 导入" }));
+
+		const jsonInput = screen.getByLabelText("mcpServers JSON");
+		await user.click(jsonInput);
+		await user.paste(
+			JSON.stringify({
+				mcpServers: {
+					github: {
+						command: "npx",
+						args: ["-y", "@modelcontextprotocol/server-github"],
+						env: { GITHUB_PERSONAL_ACCESS_TOKEN: "ghp_ui_secret" },
+					},
+				},
+			}),
+		);
+		await user.click(screen.getByRole("button", { name: "解析并填充" }));
+
+		expect(screen.getByLabelText("启动命令（Command）")).toHaveValue("npx");
+		await user.click(screen.getByRole("button", { name: "保存" }));
+
+		await waitFor(() => {
+			expect(sdk.mcp.upstreams.create).toHaveBeenCalledWith(
+				expect.objectContaining({
+					slug: "github",
+					name: "github",
+					transport: "stdio",
+					command: "npx",
+					args: ["-y", "@modelcontextprotocol/server-github"],
+					timeoutMs: 60000,
+					secretEnv: { GITHUB_PERSONAL_ACCESS_TOKEN: "ghp_ui_secret" },
+				}),
 			);
 		});
 	});

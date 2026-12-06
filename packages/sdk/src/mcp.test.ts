@@ -56,5 +56,28 @@ describe("sdk mcp api", () => {
 			"http://localhost:3001/api/mcp/default",
 			expect.objectContaining({ method: "POST" }),
 		);
+
+		await client.mcp.upstreams.create({
+			slug: "github",
+			name: "GitHub MCP",
+			transport: "stdio",
+			command: "npx",
+			args: ["-y", "@modelcontextprotocol/server-github"],
+			secretEnv: { GITHUB_PERSONAL_ACCESS_TOKEN: "ghp_tok" },
+		});
+		expect(fetchMock).toHaveBeenLastCalledWith(
+			"http://localhost:3001/api/mcp-admin/upstreams",
+			expect.objectContaining({
+				method: "POST",
+				body: JSON.stringify({
+					slug: "github",
+					name: "GitHub MCP",
+					transport: "stdio",
+					command: "npx",
+					args: ["-y", "@modelcontextprotocol/server-github"],
+					secretEnv: { GITHUB_PERSONAL_ACCESS_TOKEN: "ghp_tok" },
+				}),
+			}),
+		);
 	});
 });

@@ -1,17 +1,20 @@
-import type {
-	McpAuditLogInfo,
-	McpAuditStatus,
-	McpExposureMode,
-	McpExternalTransport,
-	McpProfileBindingInput,
-	McpProfileInfo,
-	McpResolvedToolsPreview,
-	McpToolInfo,
-	McpUpstreamInfo,
+import {
+	parseMcpServersJson,
+	type McpAuditLogInfo,
+	type McpAuditStatus,
+	type McpExposureMode,
+	type McpExternalTransport,
+	type McpProfileBindingInput,
+	type McpProfileInfo,
+	type McpResolvedToolsPreview,
+	type McpToolInfo,
+	type McpUpstreamInfo,
+	type ParsedStdioServerCandidate,
 } from "@vcpdeck/shared";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { useSdk } from "@/api/context";
 import { useResource } from "@/api/hooks/use-resource";
+import { useAuth } from "@/auth-context";
 import { ErrorState, LoadingState } from "@/components/async-state";
 import { PageHeading } from "@/components/page-heading";
 import { Button } from "@/components/ui/button";
@@ -44,6 +47,39 @@ function parseHeadersLines(raw: string): Record<string, string> {
 		out[key] = value;
 	}
 	return out;
+}
+
+function parseEnvLines(raw: string): Record<string, string> {
+	const out: Record<string, string> = {};
+	for (const line of raw.split(/\r?\n/)) {
+		const trimmed = line.trim();
+		if (!trimmed || trimmed.startsWith("#")) continue;
+		const idx = trimmed.indexOf("=");
+		if (idx <= 0) {
+			throw new Error(`环境变量格式无效（需要 KEY=VALUE）: ${trimmed}`);
+		}
+		const key = trimmed.slice(0, idx).trim();
+		const value = trimmed.slice(idx + 1);
+		if (!key) {
+			throw new Error(`环境变量名不能为空: ${trimmed}`);
+		}
+		out[key] = value;
+	}
+	return out;
+}
+
+function formatEnvLines(map: Record<string, string> | undefined): string {
+	if (!map) return "";
+	return Object.entries(map)
+		.map(([k, v]) => `${k}=${v}`)
+		.join("\n");
+}
+
+function parseArgsLines(raw: string): string[] {
+	return raw
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter((line) => line.length > 0);
 }
 
 function splitCommaList(raw: string): string[] {
@@ -688,7 +724,7 @@ function UpstreamsSection() {
 		<div className="space-y-4">
 			<div className="flex items-center justify-between gap-4">
 				<p className="text-sm text-muted-foreground">
-					支持内建 VCPDeck 控制面及远程 Streamable HTTP / Legacy SSE 上游；敏感 Headers 使用独立根密钥加密存储。
+					支持内建 VCPDeck 控制面、远程 Streamable HTTP / Legacy SSE 与本机 stdio 子进程上游；敏感凭据使用独立根密钥加密存储。
 				</p>
 				<Button onClick={() => setEditing("new")}>接入上游 MCP</Button>
 			</div>
@@ -722,9 +758,14 @@ function UpstreamsSection() {
 									{!u.enabled && <StatusPill tone="red">已停用</StatusPill>}
 								</div>
 								<p className="text-xs text-muted-foreground">
-									{u.url ?? "builtin://vcpdeck"} · 工具数 {u.toolCount}
+									{u.transport === "stdio"
+										? `cmd: ${[u.command, ...(u.args ?? [])].filter(Boolean).join(" ")}${u.cwd ? ` (cwd: ${u.cwd})` : ""}`
+										: (u.url ?? "builtin://vcpdeck")}{" "}
+									· 工具数 {u.toolCount}
 									{u.hasSecrets
-										? ` · 已加密凭据键: ${u.secretHeaderNames.join(", ")}`
+										? u.transport === "stdio"
+											? ` · 已加密环境变量: ${u.secretEnvNames.join(", ")}`
+											: ` · 已加密凭据键: ${u.secretHeaderNames.join(", ")}`
 										: ""}
 								</p>
 								{u.lastErrorMessage && (
@@ -814,6 +855,7 @@ function UpstreamEditorDialog({
 	onSaved: () => void;
 }) {
 	const sdk = useSdk();
+	const { identity } = useAuth();
 	const isBuiltin = initial?.transport === "builtin";
 	const [slug, setSlug] = useState(initial?.slug ?? "");
 	const [name, setName] = useState(initial?.name ?? "");
@@ -824,37 +866,134 @@ function UpstreamEditorDialog({
 			: "streamable-http",
 	);
 	const [url, setUrl] = useState(initial?.url ?? "");
-	const [timeoutMs, setTimeoutMs] = useState(String(initial?.timeoutMs ?? 30000));
+	const [command, setCommand] = useState(initial?.command ?? "");
+	const [argsRaw, setArgsRaw] = useState((initial?.args ?? []).join("\n"));
+	const [cwd, setCwd] = useState(initial?.cwd ?? "");
+	const [publicEnvRaw, setPublicEnvRaw] = useState(
+		formatEnvLines(initial?.publicEnv),
+	);
+	const [timeoutMs, setTimeoutMs] = useState(
+		String(initial?.timeoutMs ?? 30000),
+	);
 	const [secretHeadersRaw, setSecretHeadersRaw] = useState("");
+	const [secretEnvRaw, setSecretEnvRaw] = useState("");
 	const [clearSecrets, setClearSecrets] = useState(false);
 	const [enabled, setEnabled] = useState(initial?.enabled ?? true);
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+
+	const [jsonImportOpen, setJsonImportOpen] = useState(false);
+	const [jsonImportRaw, setJsonImportRaw] = useState("");
+	const [jsonCandidates, setJsonCandidates] = useState<ParsedStdioServerCandidate[]>([]);
+	const [selectedCandidateKey, setSelectedCandidateKey] = useState("");
+
+	const isStdio = transport === "stdio";
+	const stdioBlockedByRole =
+		!isBuiltin &&
+		(isStdio || initial?.transport === "stdio") &&
+		identity !== null &&
+		!identity.isAdmin;
+
+	function applyCandidate(candidate: ParsedStdioServerCandidate) {
+		setSlug(candidate.suggestedSlug);
+		setName(candidate.name);
+		setTransport("stdio");
+		setCommand(candidate.command);
+		setArgsRaw(candidate.args.join("\n"));
+		setCwd(candidate.cwd ?? "");
+		setSecretEnvRaw(formatEnvLines(candidate.env));
+		setPublicEnvRaw("");
+		if (timeoutMs === "30000") setTimeoutMs("60000");
+	}
+
+	function handleParseMcpJson() {
+		setError(null);
+		try {
+			const list = parseMcpServersJson(jsonImportRaw);
+			setJsonCandidates(list);
+			const first = list[0];
+			if (first) {
+				setSelectedCandidateKey(first.key);
+				applyCandidate(first);
+			}
+		} catch (err) {
+			setError(err instanceof Error ? err.message : String(err));
+		}
+	}
+
+	function handleTransportChange(next: McpExternalTransport) {
+		setTransport(next);
+		if (!initial) {
+			if (next === "stdio" && timeoutMs === "30000") {
+				setTimeoutMs("60000");
+			} else if (next !== "stdio" && timeoutMs === "60000") {
+				setTimeoutMs("30000");
+			}
+		}
+	}
 
 	async function submit(e: FormEvent) {
 		e.preventDefault();
 		setError(null);
 		setSaving(true);
 		try {
-			const parsedTimeout = Number.parseInt(timeoutMs, 10) || 30000;
+			const parsedTimeout = Number.parseInt(timeoutMs, 10) || (isStdio ? 60000 : 30000);
 			if (initial) {
-				const secretHeaders = clearSecrets
-					? null
-					: secretHeadersRaw.trim().length > 0
-						? parseHeadersLines(secretHeadersRaw)
-						: undefined;
-				await sdk.mcp.upstreams.update(initial.id, {
+				if (isBuiltin) {
+					await sdk.mcp.upstreams.update(initial.id, {
+						name,
+						description,
+						enabled,
+					});
+				} else if (isStdio) {
+					const secretEnv = clearSecrets
+						? null
+						: secretEnvRaw.trim().length > 0
+							? parseEnvLines(secretEnvRaw)
+							: undefined;
+					await sdk.mcp.upstreams.update(initial.id, {
+						name,
+						description,
+						enabled,
+						transport: "stdio",
+						command,
+						args: parseArgsLines(argsRaw),
+						cwd: cwd.trim() || null,
+						timeoutMs: parsedTimeout,
+						publicEnv: parseEnvLines(publicEnvRaw),
+						...(secretEnv !== undefined ? { secretEnv } : {}),
+					});
+				} else {
+					const secretHeaders = clearSecrets
+						? null
+						: secretHeadersRaw.trim().length > 0
+							? parseHeadersLines(secretHeadersRaw)
+							: undefined;
+					await sdk.mcp.upstreams.update(initial.id, {
+						name,
+						description,
+						enabled,
+						transport,
+						url,
+						timeoutMs: parsedTimeout,
+						...(secretHeaders !== undefined ? { secretHeaders } : {}),
+					});
+				}
+			} else if (isStdio) {
+				const secretEnv =
+					secretEnvRaw.trim().length > 0 ? parseEnvLines(secretEnvRaw) : {};
+				await sdk.mcp.upstreams.create({
+					slug,
 					name,
 					description,
+					transport: "stdio",
+					command,
+					args: parseArgsLines(argsRaw),
+					cwd: cwd.trim() || null,
+					timeoutMs: parsedTimeout,
 					enabled,
-					...(isBuiltin
-						? {}
-						: {
-								transport,
-								url,
-								timeoutMs: parsedTimeout,
-								...(secretHeaders !== undefined ? { secretHeaders } : {}),
-							}),
+					publicEnv: parseEnvLines(publicEnvRaw),
+					secretEnv,
 				});
 			} else {
 				const secretHeaders =
@@ -882,20 +1021,77 @@ function UpstreamEditorDialog({
 
 	return (
 		<Dialog open onOpenChange={(o) => !o && onClose()}>
-			<DialogContent className="max-w-lg">
-				<DialogTitle>{initial ? `编辑上游 ${initial.slug}` : "接入远程 MCP 上游"}</DialogTitle>
+			<DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
+				<DialogTitle>{initial ? `编辑上游 ${initial.slug}` : "接入 MCP 上游"}</DialogTitle>
 				<DialogDescription>
 					{isBuiltin
 						? "内建 VCPDeck 上游仅可调整显示名称、说明与开关。"
-						: "仅支持 http/https 上游，敏感认证 Header 加密入库后不再回显。"}
+						: isStdio
+							? "在 Server 本机按需拉起 stdio 子进程（仅管理员可配置），敏感环境变量加密入库后不再回显。"
+							: "支持 http/https 上游，敏感认证 Header 加密入库后不再回显。"}
 				</DialogDescription>
+
+				{!initial && (
+					<div className="mt-3 rounded-lg border border-border/70 bg-muted/20 p-3">
+						<div className="flex items-center justify-between">
+							<span className="text-xs font-medium">
+								标准 <code className="rounded bg-muted px-1">mcpServers</code> JSON 一键导入
+							</span>
+							<Button
+								type="button"
+								size="sm"
+								variant="outline"
+								onClick={() => setJsonImportOpen((v) => !v)}
+							>
+								{jsonImportOpen ? "收起" : "粘贴 JSON 导入"}
+							</Button>
+						</div>
+						{jsonImportOpen && (
+							<div className="mt-2 space-y-2">
+								<textarea
+									aria-label="mcpServers JSON"
+									rows={5}
+									className="w-full rounded-md border border-input bg-background p-2 font-mono text-xs"
+									placeholder={'{\n  "mcpServers": {\n    "github": {\n      "command": "npx",\n      "args": ["-y", "@modelcontextprotocol/server-github"],\n      "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "..." }\n    }\n  }\n}'}
+									value={jsonImportRaw}
+									onChange={(e) => setJsonImportRaw(e.target.value)}
+								/>
+								<div className="flex flex-wrap items-center gap-2">
+									<Button type="button" size="sm" onClick={handleParseMcpJson}>
+										解析并填充
+									</Button>
+									{jsonCandidates.length > 1 && (
+										<select
+											aria-label="选择导入服务"
+											className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+											value={selectedCandidateKey}
+											onChange={(e) => {
+												const nextKey = e.target.value;
+												setSelectedCandidateKey(nextKey);
+												const found = jsonCandidates.find((c) => c.key === nextKey);
+												if (found) applyCandidate(found);
+											}}
+										>
+											{jsonCandidates.map((c) => (
+												<option key={c.key} value={c.key}>
+													{c.key} ({c.command})
+												</option>
+											))}
+										</select>
+									)}
+								</div>
+							</div>
+						)}
+					</div>
+				)}
+
 				<form className="mt-4 space-y-3" onSubmit={submit}>
 					{!initial && (
 						<div className="space-y-1">
 							<Label htmlFor="up-slug">Slug（工具前缀）</Label>
 							<Input
 								id="up-slug"
-								placeholder="例如 nocturne_memory 或 siyuan"
+								placeholder="例如 nocturne_memory 或 github"
 								value={slug}
 								onChange={(e) => setSlug(e.target.value)}
 								required
@@ -929,11 +1125,12 @@ function UpstreamEditorDialog({
 										className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
 										value={transport}
 										onChange={(e) =>
-											setTransport(e.target.value as McpExternalTransport)
+											handleTransportChange(e.target.value as McpExternalTransport)
 										}
 									>
 										<option value="streamable-http">Streamable HTTP</option>
 										<option value="sse">Legacy HTTP + SSE</option>
+										<option value="stdio">本地子进程（Stdio）</option>
 									</select>
 								</div>
 								<div className="space-y-1">
@@ -948,42 +1145,122 @@ function UpstreamEditorDialog({
 									/>
 								</div>
 							</div>
-							<div className="space-y-1">
-								<Label htmlFor="up-url">上游 URL</Label>
-								<Input
-									id="up-url"
-									type="url"
-									placeholder="https://example.com/mcp"
-									value={url}
-									onChange={(e) => setUrl(e.target.value)}
-									required
-								/>
-							</div>
-							<div className="space-y-1">
-								<Label htmlFor="up-secrets">
-									敏感认证 Headers（每行 `Key: Value`
-									{initial?.hasSecrets ? "，留空保留原加密凭据" : ""}）
-								</Label>
-								<textarea
-									id="up-secrets"
-									rows={3}
-									className="w-full rounded-md border border-input bg-background p-2 font-mono text-xs"
-									placeholder={"Authorization: Bearer sk-..."}
-									value={secretHeadersRaw}
-									onChange={(e) => setSecretHeadersRaw(e.target.value)}
-									disabled={clearSecrets}
-								/>
-								{initial?.hasSecrets && (
-									<label className="flex items-center gap-2 text-xs text-muted-foreground">
-										<input
-											type="checkbox"
-											checked={clearSecrets}
-											onChange={(e) => setClearSecrets(e.target.checked)}
+
+							{isStdio ? (
+								<>
+									<div className="space-y-1">
+										<Label htmlFor="up-command">启动命令（Command）</Label>
+										<Input
+											id="up-command"
+											placeholder="例如 npx"
+											value={command}
+											onChange={(e) => setCommand(e.target.value)}
+											required
 										/>
-										<span>清空全部已有加密 Header</span>
-									</label>
-								)}
-							</div>
+									</div>
+									<div className="space-y-1">
+										<Label htmlFor="up-args">命令参数（每行一个参数）</Label>
+										<textarea
+											id="up-args"
+											rows={3}
+											className="w-full rounded-md border border-input bg-background p-2 font-mono text-xs"
+											placeholder={"-y\n@modelcontextprotocol/server-github"}
+											value={argsRaw}
+											onChange={(e) => setArgsRaw(e.target.value)}
+										/>
+									</div>
+									<div className="space-y-1">
+										<Label htmlFor="up-cwd">工作目录（可选 cwd）</Label>
+										<Input
+											id="up-cwd"
+											placeholder="留空则使用 Server 默认工作目录"
+											value={cwd}
+											onChange={(e) => setCwd(e.target.value)}
+										/>
+									</div>
+									<div className="space-y-1">
+										<Label htmlFor="up-public-env">普通环境变量（每行 `KEY=VALUE`）</Label>
+										<textarea
+											id="up-public-env"
+											rows={2}
+											className="w-full rounded-md border border-input bg-background p-2 font-mono text-xs"
+											placeholder={"NODE_ENV=production"}
+											value={publicEnvRaw}
+											onChange={(e) => setPublicEnvRaw(e.target.value)}
+										/>
+									</div>
+									<div className="space-y-1">
+										<Label htmlFor="up-secret-env">
+											敏感环境变量（每行 `KEY=VALUE`
+											{initial?.hasSecrets && initial.transport === "stdio"
+												? "，留空保留原加密凭据"
+												: ""}
+											）
+										</Label>
+										<textarea
+											id="up-secret-env"
+											rows={3}
+											className="w-full rounded-md border border-input bg-background p-2 font-mono text-xs"
+											placeholder={"GITHUB_PERSONAL_ACCESS_TOKEN=ghp_..."}
+											value={secretEnvRaw}
+											onChange={(e) => setSecretEnvRaw(e.target.value)}
+											disabled={clearSecrets}
+										/>
+										{initial?.hasSecrets && initial.transport === "stdio" && (
+											<label className="flex items-center gap-2 text-xs text-muted-foreground">
+												<input
+													type="checkbox"
+													checked={clearSecrets}
+													onChange={(e) => setClearSecrets(e.target.checked)}
+												/>
+												<span>清空全部已有加密环境变量</span>
+											</label>
+										)}
+									</div>
+								</>
+							) : (
+								<>
+									<div className="space-y-1">
+										<Label htmlFor="up-url">上游 URL</Label>
+										<Input
+											id="up-url"
+											type="url"
+											placeholder="https://example.com/mcp"
+											value={url}
+											onChange={(e) => setUrl(e.target.value)}
+											required
+										/>
+									</div>
+									<div className="space-y-1">
+										<Label htmlFor="up-secrets">
+											敏感认证 Headers（每行 `Key: Value`
+											{initial?.hasSecrets && initial.transport !== "stdio"
+												? "，留空保留原加密凭据"
+												: ""}
+											）
+										</Label>
+										<textarea
+											id="up-secrets"
+											rows={3}
+											className="w-full rounded-md border border-input bg-background p-2 font-mono text-xs"
+											placeholder={"Authorization: Bearer sk-..."}
+											value={secretHeadersRaw}
+											onChange={(e) => setSecretHeadersRaw(e.target.value)}
+											disabled={clearSecrets}
+										/>
+										{initial?.hasSecrets && initial.transport !== "stdio" && (
+											<label className="flex items-center gap-2 text-xs text-muted-foreground">
+												<input
+													type="checkbox"
+													checked={clearSecrets}
+													onChange={(e) => setClearSecrets(e.target.checked)}
+												/>
+												<span>清空全部已有加密 Header</span>
+											</label>
+										)}
+									</div>
+								</>
+							)}
 						</>
 					)}
 					<label className="flex items-center gap-2 text-sm">
@@ -994,12 +1271,17 @@ function UpstreamEditorDialog({
 						/>
 						<span>启用该上游</span>
 					</label>
+					{stdioBlockedByRole && (
+						<p className="rounded-md border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-400">
+							当前账号非管理员，仅管理员可创建或修改本机 stdio 上游。
+						</p>
+					)}
 					{error && <p className="text-sm text-rose-400">{error}</p>}
 					<div className="flex justify-end gap-2">
 						<Button type="button" variant="outline" onClick={onClose}>
 							取消
 						</Button>
-						<Button type="submit" disabled={saving}>
+						<Button type="submit" disabled={saving || stdioBlockedByRole}>
 							{saving ? "保存中…" : "保存"}
 						</Button>
 					</div>

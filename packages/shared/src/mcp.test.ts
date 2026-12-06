@@ -4,6 +4,7 @@ import {
 	McpProtocolError,
 	parseMcpJsonRpcRequest,
 	parseMcpProfileCreateInput,
+	parseMcpServersJson,
 	parseMcpUpstreamCreateInput,
 	parseMcpUpstreamUpdateInput,
 	validateUpstreamHttpUrl,
@@ -64,6 +65,101 @@ describe("shared mcp contracts", () => {
 
 		const cleared = parseMcpUpstreamUpdateInput({ secretHeaders: null });
 		expect(cleared.secretHeaders).toBeNull();
+	});
+
+	it("validates stdio upstream inputs and rejects mixed or unsafe fields", () => {
+		const stdioCreated = parseMcpUpstreamCreateInput({
+			slug: "github",
+			name: "GitHub MCP",
+			transport: "stdio",
+			command: "npx",
+			args: ["-y", "@modelcontextprotocol/server-github"],
+			secretEnv: { GITHUB_PERSONAL_ACCESS_TOKEN: "ghp_secret" },
+		});
+		expect(stdioCreated.transport).toBe("stdio");
+		expect(stdioCreated.command).toBe("npx");
+		expect(stdioCreated.args).toEqual(["-y", "@modelcontextprotocol/server-github"]);
+		expect(stdioCreated.timeoutMs).toBe(60_000);
+		expect(stdioCreated.secretEnv).toEqual({
+			GITHUB_PERSONAL_ACCESS_TOKEN: "ghp_secret",
+		});
+
+		expect(() =>
+			parseMcpUpstreamCreateInput({
+				slug: "github",
+				name: "GitHub",
+				transport: "stdio",
+				command: "npx",
+				url: "https://example.com/mcp",
+			}),
+		).toThrow(McpProtocolError);
+
+		expect(() =>
+			parseMcpUpstreamCreateInput({
+				slug: "github",
+				name: "GitHub",
+				transport: "stdio",
+				command: "npx",
+				secretEnv: { "INVALID-KEY": "1" },
+			}),
+		).toThrow(McpProtocolError);
+
+		expect(() =>
+			parseMcpUpstreamCreateInput({
+				slug: "github",
+				name: "GitHub",
+				transport: "stdio",
+				command: "npx\nrm -rf",
+			}),
+		).toThrow(McpProtocolError);
+
+		expect(() =>
+			parseMcpUpstreamCreateInput({
+				slug: "http-bad",
+				name: "HttpBad",
+				transport: "streamable-http",
+				url: "https://example.com/mcp",
+				command: "npx",
+			}),
+		).toThrow(McpProtocolError);
+
+		const clearedEnv = parseMcpUpstreamUpdateInput({ secretEnv: null });
+		expect(clearedEnv.secretEnv).toBeNull();
+	});
+
+	it("parses standard mcpServers JSON and single-server objects cleanly", () => {
+		const multi = parseMcpServersJson(
+			JSON.stringify({
+				mcpServers: {
+					GitHub: {
+						command: "npx",
+						args: ["-y", "@modelcontextprotocol/server-github"],
+						env: { GITHUB_PERSONAL_ACCESS_TOKEN: "ghp_123" },
+					},
+					"123_Tool": {
+						command: "node",
+						args: ["server.mjs"],
+					},
+				},
+			}),
+		);
+		expect(multi).toHaveLength(2);
+		expect(multi[0]).toEqual({
+			key: "GitHub",
+			suggestedSlug: "github",
+			name: "GitHub",
+			command: "npx",
+			args: ["-y", "@modelcontextprotocol/server-github"],
+			cwd: null,
+			env: { GITHUB_PERSONAL_ACCESS_TOKEN: "ghp_123" },
+		});
+		expect(multi[1]?.suggestedSlug).toBe("mcp-123_tool");
+
+		const single = parseMcpServersJson(
+			JSON.stringify({ command: "uvx", args: ["mcp-server-fetch"] }),
+		);
+		expect(single).toHaveLength(1);
+		expect(single[0]?.command).toBe("uvx");
 	});
 
 	it("parses profile create inputs with defaults and validates bindings", () => {

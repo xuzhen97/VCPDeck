@@ -1,4 +1,4 @@
-import { Module } from "@nestjs/common";
+import { Inject, Module, type OnModuleInit } from "@nestjs/common";
 import { A2aModule } from "../a2a/a2a.module.js";
 import { AgentRegistryModule } from "../agent-registry/agent-registry.module.js";
 import { ClientInstallerModule } from "../client-installer/client-installer.module.js";
@@ -20,7 +20,7 @@ import { McpCatalogService } from "./mcp-catalog.service.js";
 import { McpGatewayService } from "./mcp-gateway.service.js";
 import { McpProtocolController } from "./mcp-protocol.controller.js";
 
-/** MCP Server 与懒加载 MCP Gateway 模块（ADR-0068）。 */
+/** MCP Server 与懒加载 MCP Gateway 模块（ADR-0068 / ADR-0073）。 */
 @Module({
 	imports: [
 		PrismaModule,
@@ -47,4 +47,13 @@ import { McpProtocolController } from "./mcp-protocol.controller.js";
 	],
 	exports: [McpAdminService, McpGatewayService, McpCatalogService],
 })
-export class McpModule {}
+export class McpModule implements OnModuleInit {
+	constructor(
+		@Inject(McpBuiltinProvider) private readonly builtin: McpBuiltinProvider,
+		@Inject(McpAdminService) private readonly admin: McpAdminService,
+	) {}
+
+	onModuleInit(): void {
+		this.builtin.bindAdminOps(this.admin);
+	}
+}

@@ -1,19 +1,27 @@
 /**
- * 远程 MCP 上游传输客户端与懒连接池（ADR-0068）。
+ * 远程 / 本机 MCP 上游传输客户端与懒连接池（ADR-0068 / ADR-0073）。
  *
- * V1 实现 `streamable-http` 与 Legacy `sse` 两种远程 HTTP 传输，
- * 同时通过 `UpstreamMcpTransport` 抽象为后续 `stdio` / `client-relay` 预留扩展点。
+ * 实现 `streamable-http`、Legacy `sse` 与本机 `stdio` 三种外部上游传输，
+ * 通过 `UpstreamMcpTransport` 抽象统一编排与空闲回收。
  */
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
+import { createInterface, type Interface as ReadlineInterface } from "node:readline";
 import {
 	MCP_ERROR_CODES,
 	MCP_PROTOCOL_VERSIONS,
 	type McpCallToolResult,
-	type McpExternalTransport,
+	type McpHttpTransport,
 	type McpJsonRpcResponse,
 } from "@vcpdeck/shared";
 import { mcpServiceError } from "./mcp-crypto.js";
 import { parseSseStream } from "./mcp-sse-parser.js";
+import {
+	buildSafeChildEnv,
+	killStdioProcessTree,
+	redactStdioSecrets,
+	resolveStdioSpawnTarget,
+} from "./mcp-stdio-launcher.js";
 
 /** 从上游 `tools/list` 解析得到的原始工具条目。 */
 export interface UpstreamToolItem {
@@ -36,15 +44,30 @@ export interface UpstreamMcpTransport {
 
 export interface HttpUpstreamConfig {
 	upstreamId: string;
-	transport: McpExternalTransport;
+	transport: McpHttpTransport;
 	url: string;
 	timeoutMs: number;
 	headers: Record<string, string>;
 }
 
+export interface StdioUpstreamConfig {
+	upstreamId: string;
+	transport: "stdio";
+	command: string;
+	args: string[];
+	cwd: string | null;
+	timeoutMs: number;
+	publicEnv: Record<string, string>;
+	secretEnv: Record<string, string>;
+}
+
+export type UpstreamClientConfig = HttpUpstreamConfig | StdioUpstreamConfig;
+
 const CLIENT_INFO = { name: "vcpdeck-mcp-gateway", version: "1.0.0" };
 const MAX_TOOL_PAGES = 50;
 const IDLE_TTL_MS = 5 * 60_000;
+const MAX_STDIO_LINE_BYTES = 4 * 1024 * 1024;
+const MAX_STDIO_STDERR_BYTES = 4096;
 
 function mergeAbortSignals(
 	timeoutMs: number,
@@ -605,13 +628,409 @@ export class LegacySseUpstreamClient implements UpstreamMcpTransport {
 	}
 }
 
+/** 本机子进程（stdio）MCP 上游客户端（NDJSON 逐行 JSON-RPC 2.0）。 */
+export class StdioUpstreamClient implements UpstreamMcpTransport {
+	private child: ChildProcessWithoutNullStreams | null = null;
+	private rl: ReadlineInterface | null = null;
+	private initialized = false;
+	private startPromise: Promise<void> | null = null;
+	private closing = false;
+	private nextRpcId = 1;
+	private stderrTail = "";
+	private readonly secretValues: string[];
+	private readonly pending = new Map<
+		number,
+		{ resolve: (res: McpJsonRpcResponse) => void; reject: (err: Error) => void }
+	>();
+
+	constructor(
+		private readonly cfg: StdioUpstreamConfig,
+		private readonly hostEnv: NodeJS.ProcessEnv = process.env,
+		private readonly platform: NodeJS.Platform = process.platform,
+	) {
+		this.secretValues = Object.values(cfg.secretEnv);
+	}
+
+	private appendStderr(chunk: Buffer | string): void {
+		const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+		if (!text) return;
+		const combined = this.stderrTail + text;
+		this.stderrTail =
+			combined.length > MAX_STDIO_STDERR_BYTES
+				? combined.slice(-MAX_STDIO_STDERR_BYTES)
+				: combined;
+	}
+
+	private formatStderrHint(): string {
+		const cleaned = redactStdioSecrets(this.stderrTail.trim(), this.secretValues);
+		if (!cleaned) return "";
+		const snippet = cleaned.length > 400 ? cleaned.slice(-400) : cleaned;
+		return `（stderr: ${snippet.replace(/\s+/g, " ")}）`;
+	}
+
+	private rejectAllPending(error: Error): void {
+		for (const [id, waiter] of this.pending) {
+			this.pending.delete(id);
+			waiter.reject(error);
+		}
+	}
+
+	private resetProcessState(): void {
+		try {
+			this.rl?.close();
+		} catch {
+			/* ignore */
+		}
+		this.rl = null;
+		this.child = null;
+		this.initialized = false;
+	}
+
+	private async ensureStarted(signal?: AbortSignal): Promise<void> {
+		if (this.initialized && this.child && this.child.exitCode === null && !this.closing) {
+			return;
+		}
+		if (this.startPromise) return this.startPromise;
+
+		this.startPromise = (async () => {
+			this.closing = false;
+			this.stderrTail = "";
+			const childEnv = buildSafeChildEnv(
+				this.hostEnv,
+				this.cfg.publicEnv,
+				this.cfg.secretEnv,
+			);
+			const target = resolveStdioSpawnTarget({
+				command: this.cfg.command,
+				args: this.cfg.args,
+				platform: this.platform,
+				env: childEnv,
+			});
+
+			let child: ChildProcessWithoutNullStreams;
+			try {
+				child = spawn(target.command, target.args, {
+					cwd: this.cfg.cwd ?? undefined,
+					env: childEnv,
+					stdio: ["pipe", "pipe", "pipe"],
+					detached: this.platform !== "win32",
+					windowsHide: true,
+					windowsVerbatimArguments: target.windowsVerbatimArguments,
+				});
+			} catch (error) {
+				throw mcpServiceError(
+					MCP_ERROR_CODES.UPSTREAM_UNREACHABLE,
+					`启动 stdio 上游失败: ${redactStdioSecrets((error as Error).message, this.secretValues)}`,
+					502,
+				);
+			}
+
+			this.child = child;
+			// 子进程脱离后不阻止父事件循环关闭，实际生命周期由连接池和 close() 管理
+			if (this.platform !== "win32") {
+				child.unref();
+			}
+
+			child.stderr.on("data", (chunk: Buffer) => {
+				this.appendStderr(chunk);
+			});
+
+			const spawnErrorPromise = new Promise<never>((_resolve, reject) => {
+				child.once("error", (err) => {
+					const wrapped = mcpServiceError(
+						MCP_ERROR_CODES.UPSTREAM_UNREACHABLE,
+						`stdio 上游启动错误: ${redactStdioSecrets(err.message, this.secretValues)}${this.formatStderrHint()}`,
+						502,
+					);
+					this.resetProcessState();
+					this.rejectAllPending(wrapped);
+					reject(wrapped);
+				});
+			});
+
+			child.once("exit", (code, sig) => {
+				const reason = sig ? `signal ${sig}` : `code ${code ?? "null"}`;
+				const err = mcpServiceError(
+					MCP_ERROR_CODES.UPSTREAM_UNREACHABLE,
+					`stdio 上游进程已退出 (${reason})${this.formatStderrHint()}`,
+					502,
+				);
+				this.resetProcessState();
+				this.rejectAllPending(err);
+			});
+
+			const rl = createInterface({
+				input: child.stdout,
+				crlfDelay: Infinity,
+			});
+			this.rl = rl;
+			rl.on("line", (line) => {
+				const trimmed = line.trim();
+				if (!trimmed) return;
+				if (Buffer.byteLength(trimmed, "utf8") > MAX_STDIO_LINE_BYTES) {
+					this.rejectAllPending(
+						mcpServiceError(
+							MCP_ERROR_CODES.UPSTREAM_PROTOCOL_ERROR,
+							"stdio 上游单行输出超过 4 MiB 上限",
+							502,
+						),
+					);
+					void this.close();
+					return;
+				}
+				let msg: McpJsonRpcResponse;
+				try {
+					const parsed = JSON.parse(trimmed) as unknown;
+					if (typeof parsed !== "object" || parsed === null) return;
+					msg = parsed as McpJsonRpcResponse;
+				} catch {
+					// 忽略子进程启动阶段可能输出的非 JSON 日志行
+					return;
+				}
+				if (typeof msg.id === "number") {
+					const waiter = this.pending.get(msg.id);
+					if (waiter) {
+						this.pending.delete(msg.id);
+						waiter.resolve(msg);
+					}
+				}
+			});
+
+			try {
+				await Promise.race([
+					this.sendRpcRaw(
+						"initialize",
+						{
+							protocolVersion: MCP_PROTOCOL_VERSIONS[0],
+							capabilities: {},
+							clientInfo: CLIENT_INFO,
+						},
+						signal,
+					),
+					spawnErrorPromise,
+				]);
+				this.sendNotificationRaw("notifications/initialized", {});
+				this.initialized = true;
+			} catch (error) {
+				await this.close();
+				throw error;
+			}
+		})();
+
+		try {
+			await this.startPromise;
+		} finally {
+			this.startPromise = null;
+		}
+	}
+
+	private sendNotificationRaw(
+		method: string,
+		params: Record<string, unknown>,
+	): void {
+		if (!this.child || !this.child.stdin.writable) return;
+		this.child.stdin.write(
+			`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`,
+		);
+	}
+
+	private async sendRpcRaw(
+		method: string,
+		params: Record<string, unknown>,
+		signal?: AbortSignal,
+	): Promise<unknown> {
+		const child = this.child;
+		if (!child || !child.stdin.writable) {
+			throw mcpServiceError(
+				MCP_ERROR_CODES.UPSTREAM_UNREACHABLE,
+				`stdio 上游未就绪${this.formatStderrHint()}`,
+				502,
+			);
+		}
+		if (signal?.aborted) {
+			throw mcpServiceError(
+				MCP_ERROR_CODES.UPSTREAM_UNREACHABLE,
+				"请求已取消",
+				499,
+			);
+		}
+
+		const id = this.nextRpcId++;
+		const waitResponse = new Promise<McpJsonRpcResponse>((resolve, reject) => {
+			const timer = setTimeout(() => {
+				this.pending.delete(id);
+				reject(
+					mcpServiceError(
+						MCP_ERROR_CODES.UPSTREAM_UNREACHABLE,
+						`stdio 上游响应超时${this.formatStderrHint()}`,
+						504,
+					),
+				);
+			}, this.cfg.timeoutMs);
+
+			const onAbort = () => {
+				clearTimeout(timer);
+				this.pending.delete(id);
+				reject(
+					mcpServiceError(
+						MCP_ERROR_CODES.UPSTREAM_UNREACHABLE,
+						"请求已取消",
+						499,
+					),
+				);
+			};
+			signal?.addEventListener("abort", onAbort, { once: true });
+
+			this.pending.set(id, {
+				resolve: (msg) => {
+					clearTimeout(timer);
+					signal?.removeEventListener("abort", onAbort);
+					resolve(msg);
+				},
+				reject: (err) => {
+					clearTimeout(timer);
+					signal?.removeEventListener("abort", onAbort);
+					reject(err);
+				},
+			});
+		});
+
+		try {
+			await new Promise<void>((resolve, reject) => {
+				child.stdin.write(
+					`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`,
+					(err) => (err ? reject(err) : resolve()),
+				);
+			});
+		} catch (error) {
+			const waiter = this.pending.get(id);
+			if (waiter) {
+				this.pending.delete(id);
+				waiter.reject(
+					mcpServiceError(
+						MCP_ERROR_CODES.UPSTREAM_UNREACHABLE,
+						`写入 stdio 上游失败: ${(error as Error).message}`,
+						502,
+					),
+				);
+			}
+		}
+
+		const msg = await waitResponse;
+		if (msg.error) {
+			throw mcpServiceError(
+				MCP_ERROR_CODES.UPSTREAM_PROTOCOL_ERROR,
+				redactStdioSecrets(
+					msg.error.message || "上游 MCP 返回错误",
+					this.secretValues,
+				),
+				502,
+			);
+		}
+		return msg.result;
+	}
+
+	async listTools(signal?: AbortSignal): Promise<UpstreamToolItem[]> {
+		await this.ensureStarted(signal);
+		const all: UpstreamToolItem[] = [];
+		let cursor: string | undefined;
+		for (let page = 0; page < MAX_TOOL_PAGES; page++) {
+			const res = await this.sendRpcRaw(
+				"tools/list",
+				cursor ? { cursor } : {},
+				signal,
+			);
+			const parsed = parseToolItems(res);
+			all.push(...parsed.tools);
+			if (!parsed.nextCursor) break;
+			cursor = parsed.nextCursor;
+		}
+		return all;
+	}
+
+	async callTool(
+		rawName: string,
+		args: Record<string, unknown>,
+		signal?: AbortSignal,
+	): Promise<McpCallToolResult> {
+		await this.ensureStarted(signal);
+		const res = await this.sendRpcRaw(
+			"tools/call",
+			{ name: rawName, arguments: args },
+			signal,
+		);
+		return normalizeCallResult(res);
+	}
+
+	async close(): Promise<void> {
+		if (this.closing && !this.child) return;
+		this.closing = true;
+		const child = this.child;
+		this.rejectAllPending(
+			mcpServiceError(
+				MCP_ERROR_CODES.UPSTREAM_UNREACHABLE,
+				"stdio 上游连接已关闭",
+				502,
+			),
+		);
+		if (!child) {
+			this.resetProcessState();
+			return;
+		}
+		const pid = child.pid;
+		const exited = new Promise<void>((resolve) => {
+			if (child.exitCode !== null || child.signalCode !== null) {
+				resolve();
+				return;
+			}
+			const timer = setTimeout(resolve, 300);
+			child.once("exit", () => {
+				clearTimeout(timer);
+				resolve();
+			});
+		});
+		try {
+			child.stdin.end();
+		} catch {
+			/* ignore */
+		}
+		await exited;
+		if (pid && child.exitCode === null && child.signalCode === null) {
+			await killStdioProcessTree(pid, { platform: this.platform }).catch(() => {});
+		}
+		this.resetProcessState();
+	}
+}
+
 interface PoolEntry {
 	digest: string;
 	transport: UpstreamMcpTransport;
 	lastUsedAt: number;
+	inFlight: number;
 }
 
-/** 懒连接池：按需建连、配置变更失效、空闲 TTL 自动回收。 */
+function createTransportConfigDigest(cfg: UpstreamClientConfig): string {
+	if (cfg.transport === "stdio") {
+		return createHash("sha256")
+			.update(
+				JSON.stringify([
+					cfg.transport,
+					cfg.command,
+					cfg.args,
+					cfg.cwd,
+					cfg.timeoutMs,
+					cfg.publicEnv,
+					cfg.secretEnv,
+				]),
+			)
+			.digest("hex");
+	}
+	return createHash("sha256")
+		.update(JSON.stringify([cfg.transport, cfg.url, cfg.timeoutMs, cfg.headers]))
+		.digest("hex");
+}
+
+/** 懒连接池：按需建连、配置变更失效、在途保护与空闲 TTL 自动回收。 */
 export class McpUpstreamClientPool {
 	private readonly entries = new Map<string, PoolEntry>();
 	private reaper: ReturnType<typeof setInterval> | null = null;
@@ -630,29 +1049,54 @@ export class McpUpstreamClientPool {
 		this.reaper.unref();
 	}
 
-	acquire(cfg: HttpUpstreamConfig): UpstreamMcpTransport {
-		const digest = createHash("sha256")
-			.update(JSON.stringify([cfg.transport, cfg.url, cfg.timeoutMs, cfg.headers]))
-			.digest("hex");
-		const existing = this.entries.get(cfg.upstreamId);
-		if (existing && existing.digest === digest) {
-			existing.lastUsedAt = Date.now();
-			return existing.transport;
-		}
-		if (existing) {
-			void existing.transport.close();
+	acquire(cfg: UpstreamClientConfig): UpstreamMcpTransport {
+		const digest = createTransportConfigDigest(cfg);
+		let entry = this.entries.get(cfg.upstreamId);
+		if (entry && entry.digest !== digest) {
+			void entry.transport.close();
 			this.entries.delete(cfg.upstreamId);
+			entry = undefined;
 		}
-		const transport =
-			cfg.transport === "sse"
-				? new LegacySseUpstreamClient(cfg, this.fetcher)
-				: new StreamableHttpUpstreamClient(cfg, this.fetcher);
-		this.entries.set(cfg.upstreamId, {
-			digest,
-			transport,
-			lastUsedAt: Date.now(),
-		});
-		return transport;
+		if (!entry) {
+			const transport: UpstreamMcpTransport =
+				cfg.transport === "stdio"
+					? new StdioUpstreamClient(cfg)
+					: cfg.transport === "sse"
+						? new LegacySseUpstreamClient(cfg, this.fetcher)
+						: new StreamableHttpUpstreamClient(cfg, this.fetcher);
+			entry = {
+				digest,
+				transport,
+				lastUsedAt: Date.now(),
+				inFlight: 0,
+			};
+			this.entries.set(cfg.upstreamId, entry);
+		}
+		entry.lastUsedAt = Date.now();
+		const targetEntry = entry;
+		return {
+			listTools: async (signal) => {
+				targetEntry.inFlight++;
+				targetEntry.lastUsedAt = Date.now();
+				try {
+					return await targetEntry.transport.listTools(signal);
+				} finally {
+					targetEntry.inFlight = Math.max(0, targetEntry.inFlight - 1);
+					targetEntry.lastUsedAt = Date.now();
+				}
+			},
+			callTool: async (rawName, args, signal) => {
+				targetEntry.inFlight++;
+				targetEntry.lastUsedAt = Date.now();
+				try {
+					return await targetEntry.transport.callTool(rawName, args, signal);
+				} finally {
+					targetEntry.inFlight = Math.max(0, targetEntry.inFlight - 1);
+					targetEntry.lastUsedAt = Date.now();
+				}
+			},
+			close: () => targetEntry.transport.close(),
+		};
 	}
 
 	async invalidate(upstreamId: string): Promise<void> {
@@ -665,6 +1109,7 @@ export class McpUpstreamClientPool {
 	async evictExpired(now = Date.now()): Promise<void> {
 		const expired: UpstreamMcpTransport[] = [];
 		for (const [id, entry] of this.entries) {
+			if (entry.inFlight > 0) continue;
 			if (now - entry.lastUsedAt > IDLE_TTL_MS) {
 				this.entries.delete(id);
 				expired.push(entry.transport);

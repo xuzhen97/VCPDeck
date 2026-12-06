@@ -9,6 +9,7 @@ import {
 	JobType,
 	MCP_AUDIT_STATUSES,
 	MCP_ERROR_CODES,
+	MCP_EXTERNAL_TRANSPORTS,
 	JobStatus,
 	parseA2aJsonRpcRequest,
 	parseAgentPlacementInput,
@@ -114,7 +115,56 @@ async function callA2aRpc(
 	return (res as { result?: unknown }).result;
 }
 
-/** 构建扩展控制面 MCP 工具目录（40 项）。 */
+function requireAdminActor(actor: ActorContext, actionLabel: string): void {
+	if (!actor.isAdmin) {
+		throw mcpServiceError(
+			"FORBIDDEN",
+			`仅管理员可执行${actionLabel}`,
+			403,
+		);
+	}
+}
+
+function asOptionalStringArray(
+	value: unknown,
+	field: string,
+): string[] | undefined {
+	if (value === undefined) return undefined;
+	if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+		throw mcpServiceError(
+			MCP_ERROR_CODES.INVALID_TOOL_ARGS,
+			`${field} 必须是字符串数组`,
+			400,
+		);
+	}
+	return value as string[];
+}
+
+function asOptionalStringMap(
+	value: unknown,
+	field: string,
+): Record<string, string> | undefined {
+	if (value === undefined) return undefined;
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		throw mcpServiceError(
+			MCP_ERROR_CODES.INVALID_TOOL_ARGS,
+			`${field} 必须是键值对对象`,
+			400,
+		);
+	}
+	for (const [k, v] of Object.entries(value)) {
+		if (typeof v !== "string") {
+			throw mcpServiceError(
+				MCP_ERROR_CODES.INVALID_TOOL_ARGS,
+				`${field}["${k}"] 必须是字符串`,
+				400,
+			);
+		}
+	}
+	return value as Record<string, string>;
+}
+
+/** 构建扩展控制面 MCP 工具目录（46 项）。 */
 export function buildExtendedBuiltinSpecs(
 	ctx: BuiltinOpsContext,
 ): BuiltinToolSpec[] {
@@ -1302,6 +1352,258 @@ export function buildExtendedBuiltinSpecs(
 					pageSize,
 					totalPages: Math.max(1, Math.ceil(total / pageSize)),
 				};
+			},
+		},
+
+		// ── MCP 网关自助管理与一键导入（Agent 自动配置 MCP） ──
+		{
+			rawName: "list_mcp_upstreams",
+			riskLevel: "read",
+			description:
+				"分页列出网关内所有已注册 MCP 上游（builtin/http/sse/stdio）、健康状态、工具数及脱敏后的凭据键名。",
+			inputSchema: {
+				type: "object",
+				properties: {
+					page: { type: "integer", description: "页码（默认 1）" },
+					pageSize: { type: "integer", description: "每页条数（1–100，默认 20）" },
+				},
+			},
+			handler: async (args) => {
+				const admin = requireService(ctx.getMcpAdmin?.(), "McpAdminService");
+				const page = asOptionalInt(args.page, 1, 1, 1000);
+				const pageSize = asOptionalInt(args.pageSize, 20, 1, 100);
+				return admin.listUpstreams(page, pageSize);
+			},
+		},
+		{
+			rawName: "import_mcp_servers",
+			riskLevel: "write",
+			description:
+				"一键导入标准 mcpServers JSON 配置（如 GitHub stdio MCP），自动加密存储 env 凭据、同步工具目录并默认绑定至 default Profile（仅管理员）。导入后立即可在当前网关搜索调用。",
+			inputSchema: {
+				type: "object",
+				required: ["configJson"],
+				properties: {
+					configJson: {
+						description:
+							"标准 mcpServers JSON 字符串或对象（如 { mcpServers: { github: { command, args, env } } }）",
+					},
+					slug: {
+						type: "string",
+						description: "可选：仅当导入单个服务时覆盖生成的 slug",
+					},
+					profileSlug: {
+						type: "string",
+						description: "可选：绑定到的目标 Profile slug（默认 default）",
+					},
+					bindToProfile: {
+						type: "boolean",
+						description: "是否自动绑定至目标 Profile（默认 true）",
+					},
+					sync: {
+						type: "boolean",
+						description: "导入后是否立即同步工具目录（默认 true）",
+					},
+					overwrite: {
+						type: "boolean",
+						description: "同名 slug 已存在时是否覆盖更新（默认 false）",
+					},
+				},
+			},
+			handler: async (args, actor) => {
+				requireAdminActor(actor, "导入 MCP 服务配置");
+				const admin = requireService(ctx.getMcpAdmin?.(), "McpAdminService");
+				const rawCfg = args.configJson;
+				if (
+					typeof rawCfg !== "string" &&
+					(typeof rawCfg !== "object" || rawCfg === null || Array.isArray(rawCfg))
+				) {
+					throw mcpServiceError(
+						MCP_ERROR_CODES.INVALID_TOOL_ARGS,
+						"configJson 必须是 JSON 字符串或配置对象",
+						400,
+					);
+				}
+				return admin.importStdioServers(
+					{
+						configJson: rawCfg as string | Record<string, unknown>,
+						slug: asOptionalString(args.slug),
+						profileSlug: asOptionalString(args.profileSlug),
+						bindToProfile:
+							typeof args.bindToProfile === "boolean"
+								? args.bindToProfile
+								: undefined,
+						sync: typeof args.sync === "boolean" ? args.sync : undefined,
+						overwrite: args.overwrite === true,
+					},
+					actor,
+				);
+			},
+		},
+		{
+			rawName: "upsert_mcp_upstream",
+			riskLevel: "write",
+			description:
+				"按 slug 创建或更新单个外部 MCP 上游（支持 streamable-http / sse / stdio），自动加密敏感凭据、可选立即同步并绑定至 Profile（仅管理员）。",
+			inputSchema: {
+				type: "object",
+				required: ["slug", "transport"],
+				properties: {
+					slug: { type: "string", description: "唯一标识前缀（小写字母/数字/短横线）" },
+					name: { type: "string", description: "显示名称（新建时必填，缺省回退 slug）" },
+					description: { type: "string", description: "可选说明" },
+					transport: {
+						type: "string",
+						enum: [...MCP_EXTERNAL_TRANSPORTS],
+						description: "传输协议：streamable-http / sse / stdio",
+					},
+					url: { type: "string", description: "HTTP/SSE 上游 URL" },
+					command: { type: "string", description: "stdio 上游启动命令（如 npx）" },
+					args: {
+						type: "array",
+						items: { type: "string" },
+						description: "stdio 上游参数数组",
+					},
+					cwd: { type: "string", description: "可选 stdio 工作目录" },
+					timeoutMs: { type: "integer", description: "超时毫秒（1000–300000）" },
+					enabled: { type: "boolean", description: "是否启用（默认 true）" },
+					publicHeaders: { type: "object", description: "明文 HTTP Headers" },
+					secretHeaders: { type: "object", description: "加密存储的敏感 HTTP Headers" },
+					publicEnv: { type: "object", description: "明文 stdio 环境变量" },
+					secretEnv: { type: "object", description: "加密存储的敏感 stdio 环境变量" },
+					sync: { type: "boolean", description: "保存后是否立即同步（默认 true）" },
+					profileSlug: { type: "string", description: "自动绑定目标 Profile（默认 default）" },
+					bindToProfile: { type: "boolean", description: "是否自动绑定 Profile（默认 true）" },
+				},
+			},
+			handler: async (args, actor) => {
+				requireAdminActor(actor, "配置 MCP 上游");
+				const admin = requireService(ctx.getMcpAdmin?.(), "McpAdminService");
+				const slug = asRequiredString(args.slug, "slug");
+				const transport = asRequiredString(args.transport, "transport");
+				const raw: Record<string, unknown> = {
+					slug,
+					name: asOptionalString(args.name) ?? slug,
+					transport,
+					...(args.description !== undefined
+						? { description: asOptionalString(args.description) ?? "" }
+						: {}),
+					...(asOptionalString(args.url) ? { url: asOptionalString(args.url) } : {}),
+					...(asOptionalString(args.command)
+						? { command: asOptionalString(args.command) }
+						: {}),
+					...(args.args !== undefined
+						? { args: asOptionalStringArray(args.args, "args") }
+						: {}),
+					...(args.cwd !== undefined
+						? { cwd: args.cwd === null ? null : asOptionalString(args.cwd) ?? null }
+						: {}),
+					...(typeof args.timeoutMs === "number" ? { timeoutMs: args.timeoutMs } : {}),
+					...(typeof args.enabled === "boolean" ? { enabled: args.enabled } : {}),
+					...(args.publicHeaders !== undefined
+						? { publicHeaders: asOptionalStringMap(args.publicHeaders, "publicHeaders") }
+						: {}),
+					...(args.secretHeaders !== undefined
+						? { secretHeaders: asOptionalStringMap(args.secretHeaders, "secretHeaders") }
+						: {}),
+					...(args.publicEnv !== undefined
+						? { publicEnv: asOptionalStringMap(args.publicEnv, "publicEnv") }
+						: {}),
+					...(args.secretEnv !== undefined
+						? { secretEnv: asOptionalStringMap(args.secretEnv, "secretEnv") }
+						: {}),
+				};
+				return admin.upsertUpstream(
+					{
+						raw,
+						sync: typeof args.sync === "boolean" ? args.sync : undefined,
+						profileSlug: asOptionalString(args.profileSlug),
+						bindToProfile:
+							typeof args.bindToProfile === "boolean"
+								? args.bindToProfile
+								: undefined,
+					},
+					actor,
+				);
+			},
+		},
+		{
+			rawName: "sync_mcp_upstream",
+			riskLevel: "write",
+			description: "触发指定 MCP 上游（id 或 slug）重新连接并刷新工具目录缓存（仅管理员）。",
+			inputSchema: {
+				type: "object",
+				required: ["upstream"],
+				properties: {
+					upstream: { type: "string", description: "上游 id 或 slug" },
+				},
+			},
+			handler: async (args, actor) => {
+				requireAdminActor(actor, "同步 MCP 上游");
+				const admin = requireService(ctx.getMcpAdmin?.(), "McpAdminService");
+				const upstream = asRequiredString(args.upstream, "upstream");
+				return admin.syncUpstream(upstream);
+			},
+		},
+		{
+			rawName: "delete_mcp_upstream",
+			riskLevel: "write",
+			description: "删除指定外部 MCP 上游（id 或 slug）并清理对应运行进程与缓存（仅管理员）。",
+			inputSchema: {
+				type: "object",
+				required: ["upstream"],
+				properties: {
+					upstream: { type: "string", description: "上游 id 或 slug" },
+				},
+			},
+			handler: async (args, actor) => {
+				requireAdminActor(actor, "删除 MCP 上游");
+				const admin = requireService(ctx.getMcpAdmin?.(), "McpAdminService");
+				const ref = asRequiredString(args.upstream, "upstream");
+				const found = await admin.findUpstreamByIdOrSlug(ref);
+				return admin.deleteUpstream(found.id, actor);
+			},
+		},
+		{
+			rawName: "bind_mcp_profile",
+			riskLevel: "write",
+			description:
+				"将指定上游绑定或裁剪进目标 Profile（支持 allowTools/denyTools glob 规则）或解绑（仅管理员）。",
+			inputSchema: {
+				type: "object",
+				required: ["upstream"],
+				properties: {
+					profile: {
+						type: "string",
+						description: "目标 Profile id 或 slug（默认 default）",
+					},
+					upstream: { type: "string", description: "上游 id 或 slug" },
+					allowTools: {
+						type: "array",
+						items: { type: "string" },
+						description: "允许暴露的工具 glob 白名单（空数组表示允许全部）",
+					},
+					denyTools: {
+						type: "array",
+						items: { type: "string" },
+						description: "拒绝暴露的工具 glob 黑名单（优先于白名单）",
+					},
+					remove: {
+						type: "boolean",
+						description: "设为 true 时从目标 Profile 中移除该上游绑定",
+					},
+				},
+			},
+			handler: async (args, actor) => {
+				requireAdminActor(actor, "修改 MCP Profile 绑定");
+				const admin = requireService(ctx.getMcpAdmin?.(), "McpAdminService");
+				const profile = asOptionalString(args.profile) ?? "default";
+				const upstream = asRequiredString(args.upstream, "upstream");
+				return admin.bindUpstreamToProfile(profile, upstream, {
+					allowTools: asOptionalStringArray(args.allowTools, "allowTools"),
+					denyTools: asOptionalStringArray(args.denyTools, "denyTools"),
+					remove: args.remove === true,
+				});
 			},
 		},
 	];

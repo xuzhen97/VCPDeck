@@ -12,7 +12,7 @@ import {
 	isMcpToolAllowed,
 	type McpCallToolResult,
 	type McpExposureMode,
-	type McpExternalTransport,
+	type McpHttpTransport,
 	type McpProfileBindingInfo,
 	type McpSyncResult,
 	type McpToolInfo,
@@ -40,13 +40,21 @@ import {
 } from "./mcp-schema-compactor.js";
 import {
 	McpUpstreamClientPool,
+	type UpstreamMcpTransport,
 	type UpstreamToolItem,
 } from "./mcp-upstream-client.js";
 
+/** 控制面本机 stdio MCP 总开关环境变量名（默认开启，设为 "false" 时禁用）。 */
+export const MCP_STDIO_ENABLED_ENV = "VCPDECK_MCP_STDIO_ENABLED";
+
 export interface StoredUpstreamConfig {
 	url: string | null;
+	command: string | null;
+	args: string[];
+	cwd: string | null;
 	timeoutMs: number;
 	publicHeaders: Record<string, string>;
+	publicEnv: Record<string, string>;
 }
 
 export interface ResolvedProfileContext {
@@ -69,20 +77,32 @@ export function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T
 	}
 }
 
+function parseStringMap(raw: unknown): Record<string, string> {
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+		return {};
+	}
+	const out: Record<string, string> = {};
+	for (const [k, v] of Object.entries(raw)) {
+		if (typeof v === "string") out[k] = v;
+	}
+	return out;
+}
+
 export function parseUpstreamConfig(raw: string): StoredUpstreamConfig {
 	const parsed = safeJsonParse<Partial<StoredUpstreamConfig>>(raw, {});
 	return {
 		url: typeof parsed.url === "string" ? parsed.url : null,
+		command: typeof parsed.command === "string" ? parsed.command : null,
+		args: Array.isArray(parsed.args)
+			? parsed.args.filter((item): item is string => typeof item === "string")
+			: [],
+		cwd: typeof parsed.cwd === "string" ? parsed.cwd : null,
 		timeoutMs:
 			typeof parsed.timeoutMs === "number"
 				? parsed.timeoutMs
 				: MCP_LIMITS.defaultTimeoutMs,
-		publicHeaders:
-			typeof parsed.publicHeaders === "object" &&
-			parsed.publicHeaders !== null &&
-			!Array.isArray(parsed.publicHeaders)
-				? parsed.publicHeaders
-				: {},
+		publicHeaders: parseStringMap(parsed.publicHeaders),
+		publicEnv: parseStringMap(parsed.publicEnv),
 	};
 }
 
@@ -186,8 +206,24 @@ export class McpCatalogService implements OnModuleDestroy {
 		return mcpCipherFromKey(created);
 	}
 
-	/** 解密上游敏感 Headers。 */
-	async decryptSecretHeaders(
+	/** 检查当前是否允许运行 Server 本机 stdio MCP 上游。 */
+	isStdioEnabled(): boolean {
+		return this.env[MCP_STDIO_ENABLED_ENV] !== "false";
+	}
+
+	/** 当 `VCPDECK_MCP_STDIO_ENABLED=false` 时 fail closed 拒绝 stdio 操作。 */
+	assertStdioEnabled(): void {
+		if (!this.isStdioEnabled()) {
+			throw mcpServiceError(
+				MCP_ERROR_CODES.STDIO_DISABLED,
+				"服务端已禁用本机 stdio MCP 上游（VCPDECK_MCP_STDIO_ENABLED=false）",
+				403,
+			);
+		}
+	}
+
+	/** 解密上游敏感键值映射（Header 或 Env）。 */
+	async decryptSecretMap(
 		ciphertext: string | null,
 		keyVersion: number | null,
 	): Promise<Record<string, string>> {
@@ -202,13 +238,13 @@ export class McpCatalogService implements OnModuleDestroy {
 		return out;
 	}
 
-	/** 加密上游敏感 Headers。 */
-	async encryptSecretHeaders(headers: Record<string, string>): Promise<{
+	/** 加密上游敏感键值映射（Header 或 Env）。 */
+	async encryptSecretMap(entries: Record<string, string>): Promise<{
 		secretCiphertext: string | null;
 		secretKeyVersion: number | null;
 		secretHeaderNames: string;
 	}> {
-		const keys = Object.keys(headers);
+		const keys = Object.keys(entries);
 		if (keys.length === 0) {
 			return {
 				secretCiphertext: null,
@@ -217,12 +253,77 @@ export class McpCatalogService implements OnModuleDestroy {
 			};
 		}
 		const cipher = await this.requireCipher();
-		const enc = cipher.encrypt(JSON.stringify(headers));
+		const enc = cipher.encrypt(JSON.stringify(entries));
 		return {
 			secretCiphertext: enc.ciphertext,
 			secretKeyVersion: enc.keyVersion,
 			secretHeaderNames: JSON.stringify(keys),
 		};
+	}
+
+	/** 兼容别名：解密上游敏感 Headers。 */
+	async decryptSecretHeaders(
+		ciphertext: string | null,
+		keyVersion: number | null,
+	): Promise<Record<string, string>> {
+		return this.decryptSecretMap(ciphertext, keyVersion);
+	}
+
+	/** 兼容别名：加密上游敏感 Headers。 */
+	async encryptSecretHeaders(headers: Record<string, string>): Promise<{
+		secretCiphertext: string | null;
+		secretKeyVersion: number | null;
+		secretHeaderNames: string;
+	}> {
+		return this.encryptSecretMap(headers);
+	}
+
+	private async acquireExternalClient(upstream: {
+		id: string;
+		transport: string;
+		configJson: string;
+		secretCiphertext: string | null;
+		secretKeyVersion: number | null;
+	}): Promise<UpstreamMcpTransport> {
+		const cfg = parseUpstreamConfig(upstream.configJson);
+		const secrets = await this.decryptSecretMap(
+			upstream.secretCiphertext,
+			upstream.secretKeyVersion,
+		);
+		if (upstream.transport === "stdio") {
+			this.assertStdioEnabled();
+			if (!cfg.command) {
+				throw mcpServiceError(
+					MCP_ERROR_CODES.UPSTREAM_PROTOCOL_ERROR,
+					"stdio 上游缺少 command 配置",
+					400,
+				);
+			}
+			return this.pool.acquire({
+				upstreamId: upstream.id,
+				transport: "stdio",
+				command: cfg.command,
+				args: cfg.args,
+				cwd: cfg.cwd,
+				timeoutMs: cfg.timeoutMs,
+				publicEnv: cfg.publicEnv,
+				secretEnv: secrets,
+			});
+		}
+		if (!cfg.url) {
+			throw mcpServiceError(
+				MCP_ERROR_CODES.UPSTREAM_PROTOCOL_ERROR,
+				"上游缺少 URL 配置",
+				400,
+			);
+		}
+		return this.pool.acquire({
+			upstreamId: upstream.id,
+			transport: upstream.transport as McpHttpTransport,
+			url: cfg.url,
+			timeoutMs: cfg.timeoutMs,
+			headers: { ...cfg.publicHeaders, ...secrets },
+		});
 	}
 
 	/** 同步上游工具目录（含并发去重、Schema 瘦身与健康状态回写）。 */
@@ -257,26 +358,8 @@ export class McpCatalogService implements OnModuleDestroy {
 			) {
 				rawTools = this.builtin.listTools();
 			} else {
-				const cfg = parseUpstreamConfig(upstream.configJson);
-				if (!cfg.url) {
-					throw mcpServiceError(
-						MCP_ERROR_CODES.UPSTREAM_PROTOCOL_ERROR,
-						"上游缺少 URL 配置",
-						400,
-					);
-				}
-				const secrets = await this.decryptSecretHeaders(
-					upstream.secretCiphertext,
-					upstream.secretKeyVersion,
-				);
 				await this.pool.invalidate(upstream.id);
-				const client = this.pool.acquire({
-					upstreamId: upstream.id,
-					transport: upstream.transport as McpExternalTransport,
-					url: cfg.url,
-					timeoutMs: cfg.timeoutMs,
-					headers: { ...cfg.publicHeaders, ...secrets },
-				});
+				const client = await this.acquireExternalClient(upstream);
 				rawTools = await client.listTools();
 			}
 		} catch (error) {
@@ -540,25 +623,7 @@ export class McpCatalogService implements OnModuleDestroy {
 						503,
 					);
 				}
-				const cfg = parseUpstreamConfig(upstream.configJson);
-				if (!cfg.url) {
-					throw mcpServiceError(
-						MCP_ERROR_CODES.UPSTREAM_PROTOCOL_ERROR,
-						"上游缺少 URL 配置",
-						502,
-					);
-				}
-				const secrets = await this.decryptSecretHeaders(
-					upstream.secretCiphertext,
-					upstream.secretKeyVersion,
-				);
-				const client = this.pool.acquire({
-					upstreamId: upstream.id,
-					transport: upstream.transport as McpExternalTransport,
-					url: cfg.url,
-					timeoutMs: cfg.timeoutMs,
-					headers: { ...cfg.publicHeaders, ...secrets },
-				});
+				const client = await this.acquireExternalClient(upstream);
 				rawResult = await client.callTool(tool.rawName, args, signal);
 			}
 		} catch (error) {

@@ -4671,11 +4671,12 @@ var require_mcp = __commonJS({
   "../shared/dist/mcp.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
-    exports2.McpProtocolError = exports2.MCP_LIMITS = exports2.MCP_ERROR_CODES = exports2.MCP_META_TOOL_NAMES = exports2.MCP_DEFAULT_PROFILE_SLUG = exports2.MCP_DEFAULT_PROFILE_ID = exports2.MCP_BUILTIN_UPSTREAM_SLUG = exports2.MCP_BUILTIN_UPSTREAM_ID = exports2.MCP_AUDIT_STATUSES = exports2.MCP_UPSTREAM_HEALTH_STATUSES = exports2.MCP_TOOL_RISK_LEVELS = exports2.MCP_EXPOSURE_MODES = exports2.MCP_EXTERNAL_TRANSPORTS = exports2.MCP_UPSTREAM_TRANSPORTS = exports2.MCP_PROTOCOL_VERSIONS = void 0;
+    exports2.McpProtocolError = exports2.MCP_LIMITS = exports2.MCP_ERROR_CODES = exports2.MCP_META_TOOL_NAMES = exports2.MCP_DEFAULT_PROFILE_SLUG = exports2.MCP_DEFAULT_PROFILE_ID = exports2.MCP_BUILTIN_UPSTREAM_SLUG = exports2.MCP_BUILTIN_UPSTREAM_ID = exports2.MCP_AUDIT_STATUSES = exports2.MCP_UPSTREAM_HEALTH_STATUSES = exports2.MCP_TOOL_RISK_LEVELS = exports2.MCP_EXPOSURE_MODES = exports2.MCP_HTTP_TRANSPORTS = exports2.MCP_EXTERNAL_TRANSPORTS = exports2.MCP_UPSTREAM_TRANSPORTS = exports2.MCP_PROTOCOL_VERSIONS = void 0;
     exports2.isValidMcpSlug = isValidMcpSlug;
     exports2.validateUpstreamHttpUrl = validateUpstreamHttpUrl;
     exports2.compileMcpGlob = compileMcpGlob;
     exports2.isMcpToolAllowed = isMcpToolAllowed;
+    exports2.parseMcpServersJson = parseMcpServersJson2;
     exports2.parseMcpUpstreamCreateInput = parseMcpUpstreamCreateInput2;
     exports2.parseMcpUpstreamUpdateInput = parseMcpUpstreamUpdateInput2;
     exports2.parseMcpProfileCreateInput = parseMcpProfileCreateInput2;
@@ -4685,9 +4686,15 @@ var require_mcp = __commonJS({
     exports2.MCP_UPSTREAM_TRANSPORTS = [
       "builtin",
       "streamable-http",
-      "sse"
+      "sse",
+      "stdio"
     ];
-    exports2.MCP_EXTERNAL_TRANSPORTS = ["streamable-http", "sse"];
+    exports2.MCP_EXTERNAL_TRANSPORTS = [
+      "streamable-http",
+      "sse",
+      "stdio"
+    ];
+    exports2.MCP_HTTP_TRANSPORTS = ["streamable-http", "sse"];
     exports2.MCP_EXPOSURE_MODES = ["lazy-meta", "eager"];
     exports2.MCP_TOOL_RISK_LEVELS = ["read", "write", "unknown"];
     exports2.MCP_UPSTREAM_HEALTH_STATUSES = [
@@ -4717,7 +4724,8 @@ var require_mcp = __commonJS({
       TOOL_NOT_FOUND: "MCP_TOOL_NOT_FOUND",
       TOOL_DENIED: "MCP_TOOL_DENIED",
       INVALID_TOOL_ARGS: "MCP_INVALID_TOOL_ARGS",
-      BUILTIN_IMMUTABLE: "MCP_BUILTIN_IMMUTABLE"
+      BUILTIN_IMMUTABLE: "MCP_BUILTIN_IMMUTABLE",
+      STDIO_DISABLED: "MCP_STDIO_DISABLED"
     };
     exports2.MCP_LIMITS = {
       slugPattern: /^[a-z][a-z0-9_-]{0,31}$/,
@@ -4730,6 +4738,15 @@ var require_mcp = __commonJS({
       minTimeoutMs: 1e3,
       maxTimeoutMs: 3e5,
       defaultTimeoutMs: 3e4,
+      stdioDefaultTimeoutMs: 6e4,
+      maxCommandLength: 512,
+      maxArgsCount: 64,
+      maxArgLength: 2048,
+      maxCwdLength: 1024,
+      maxEnvCount: 64,
+      maxEnvNameLength: 128,
+      maxEnvValueLength: 8192,
+      envNamePattern: /^[A-Za-z_][A-Za-z0-9_]*$/,
       minOutputBytes: 1024,
       defaultOutputBytes: 16384,
       maxOutputBytes: 262144,
@@ -4911,6 +4928,139 @@ var require_mcp = __commonJS({
       }
       return out;
     }
+    function parseCommandString(value2) {
+      if (typeof value2 !== "string") {
+        throw new McpProtocolError("command \u5FC5\u987B\u662F\u5B57\u7B26\u4E32", -32602);
+      }
+      const trimmed = value2.trim();
+      if (trimmed.length === 0 || trimmed.length > exports2.MCP_LIMITS.maxCommandLength) {
+        throw new McpProtocolError(`command \u957F\u5EA6\u5FC5\u987B\u5728 1\u2013${exports2.MCP_LIMITS.maxCommandLength} \u4E4B\u95F4`, -32602);
+      }
+      if (/[\0\r\n]/.test(trimmed)) {
+        throw new McpProtocolError("command \u4E0D\u80FD\u5305\u542B\u7A7A\u5B57\u8282\u6216\u6362\u884C\u7B26", -32602);
+      }
+      return trimmed;
+    }
+    function parseCommandArgsList(value2) {
+      if (!Array.isArray(value2)) {
+        throw new McpProtocolError("args \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6570\u7EC4", -32602);
+      }
+      if (value2.length > exports2.MCP_LIMITS.maxArgsCount) {
+        throw new McpProtocolError(`args \u4E0D\u80FD\u8D85\u8FC7 ${exports2.MCP_LIMITS.maxArgsCount} \u9879`, -32602);
+      }
+      const out = [];
+      for (const item of value2) {
+        if (typeof item !== "string") {
+          throw new McpProtocolError("args[] \u5FC5\u987B\u662F\u5B57\u7B26\u4E32", -32602);
+        }
+        if (item.length > exports2.MCP_LIMITS.maxArgLength) {
+          throw new McpProtocolError(`args[] \u5355\u9879\u957F\u5EA6\u4E0D\u80FD\u8D85\u8FC7 ${exports2.MCP_LIMITS.maxArgLength}`, -32602);
+        }
+        if (item.includes("\0")) {
+          throw new McpProtocolError("args[] \u4E0D\u80FD\u5305\u542B\u7A7A\u5B57\u8282", -32602);
+        }
+        out.push(item);
+      }
+      return out;
+    }
+    function parseOptionalCwd(value2) {
+      if (value2 === void 0)
+        return void 0;
+      if (value2 === null)
+        return null;
+      if (typeof value2 !== "string") {
+        throw new McpProtocolError("cwd \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6216 null", -32602);
+      }
+      const trimmed = value2.trim();
+      if (trimmed.length === 0)
+        return null;
+      if (trimmed.length > exports2.MCP_LIMITS.maxCwdLength) {
+        throw new McpProtocolError(`cwd \u4E0D\u80FD\u8D85\u8FC7 ${exports2.MCP_LIMITS.maxCwdLength} \u5B57\u7B26`, -32602);
+      }
+      if (/[\0\r\n]/.test(trimmed)) {
+        throw new McpProtocolError("cwd \u4E0D\u80FD\u5305\u542B\u7A7A\u5B57\u8282\u6216\u6362\u884C\u7B26", -32602);
+      }
+      return trimmed;
+    }
+    function parseEnvMap(value2, field) {
+      if (!isPlainObject(value2)) {
+        throw new McpProtocolError(`${field} \u5FC5\u987B\u662F\u952E\u503C\u5BF9\u5BF9\u8C61`, -32602);
+      }
+      const entries = Object.entries(value2);
+      if (entries.length > exports2.MCP_LIMITS.maxEnvCount) {
+        throw new McpProtocolError(`${field} \u4E0D\u80FD\u8D85\u8FC7 ${exports2.MCP_LIMITS.maxEnvCount} \u9879`, -32602);
+      }
+      const out = {};
+      for (const [rawKey, rawVal] of entries) {
+        const key = rawKey.trim();
+        if (key.length === 0 || key.length > exports2.MCP_LIMITS.maxEnvNameLength || !exports2.MCP_LIMITS.envNamePattern.test(key)) {
+          throw new McpProtocolError(`${field} \u5305\u542B\u975E\u6CD5\u73AF\u5883\u53D8\u91CF\u540D: ${rawKey}`, -32602);
+        }
+        if (typeof rawVal !== "string" || rawVal.length > exports2.MCP_LIMITS.maxEnvValueLength || rawVal.includes("\0")) {
+          throw new McpProtocolError(`${field}["${key}"] \u503C\u975E\u6CD5`, -32602);
+        }
+        out[key] = rawVal;
+      }
+      return out;
+    }
+    function normalizeMcpSlugCandidate(rawKey) {
+      let slug = rawKey.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/_{2,}/g, "_").replace(/-+/g, "-").replace(/^[-_]+|[-_]+$/g, "");
+      if (!slug || !/^[a-z]/.test(slug)) {
+        slug = `mcp-${slug || "server"}`.replace(/[-_]+$/g, "");
+      }
+      if (slug === exports2.MCP_BUILTIN_UPSTREAM_SLUG) {
+        slug = "vcpdeck-ext";
+      }
+      if (slug.length > 32) {
+        slug = slug.slice(0, 32).replace(/[-_]+$/g, "");
+      }
+      return slug || "mcp-server";
+    }
+    function parseSingleStdioEntry(key, raw) {
+      if (!isPlainObject(raw)) {
+        throw new McpProtocolError(`MCP \u914D\u7F6E "${key}" \u5FC5\u987B\u662F\u5BF9\u8C61`, -32602);
+      }
+      const command = parseCommandString(raw.command);
+      const args = raw.args === void 0 ? [] : parseCommandArgsList(raw.args);
+      const cwd = parseOptionalCwd(raw.cwd) ?? null;
+      const env = raw.env === void 0 ? {} : parseEnvMap(raw.env, "env");
+      return {
+        key,
+        suggestedSlug: normalizeMcpSlugCandidate(key),
+        name: key,
+        command,
+        args,
+        cwd,
+        env
+      };
+    }
+    function parseMcpServersJson2(rawText) {
+      let parsed;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        throw new McpProtocolError("JSON \u683C\u5F0F\u65E0\u6548", -32602);
+      }
+      if (!isPlainObject(parsed)) {
+        throw new McpProtocolError("MCP \u914D\u7F6E\u6839\u8282\u70B9\u5FC5\u987B\u662F JSON \u5BF9\u8C61", -32602);
+      }
+      if (typeof parsed.command === "string") {
+        return [parseSingleStdioEntry("mcp-server", parsed)];
+      }
+      const serversNode = isPlainObject(parsed.mcpServers) ? parsed.mcpServers : parsed;
+      const entries = Object.entries(serversNode);
+      if (entries.length === 0) {
+        throw new McpProtocolError("\u672A\u5728\u914D\u7F6E\u4E2D\u627E\u5230\u4EFB\u4F55 MCP \u670D\u52A1\u6761\u76EE", -32602);
+      }
+      const out = [];
+      for (const [key, val] of entries) {
+        if (!isPlainObject(val) || val.command === void 0) {
+          throw new McpProtocolError(`\u670D\u52A1 "${key}" \u7F3A\u5C11 command \u5B57\u6BB5\uFF08\u5F53\u524D\u4EC5\u652F\u6301\u5BFC\u5165 stdio MCP \u914D\u7F6E\uFF09`, -32602);
+        }
+        out.push(parseSingleStdioEntry(key, val));
+      }
+      return out;
+    }
     function parseMcpUpstreamCreateInput2(raw) {
       if (!isPlainObject(raw)) {
         throw new McpProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61", -32602);
@@ -4924,16 +5074,49 @@ var require_mcp = __commonJS({
       if (typeof raw.transport !== "string" || !exports2.MCP_EXTERNAL_TRANSPORTS.includes(raw.transport)) {
         throw new McpProtocolError(`transport \u5FC5\u987B\u662F ${exports2.MCP_EXTERNAL_TRANSPORTS.join(" \u6216 ")}`, -32602);
       }
+      const transport = raw.transport;
+      const enabled = parseOptionalBoolean(raw.enabled, "enabled") ?? true;
+      if (transport === "stdio") {
+        if (raw.url !== void 0 && raw.url !== null && raw.url !== "") {
+          throw new McpProtocolError("stdio \u4E0A\u6E38\u4E0D\u5141\u8BB8\u8BBE\u7F6E url", -32602);
+        }
+        const hasHeaders = isPlainObject(raw.publicHeaders) && Object.keys(raw.publicHeaders).length > 0 || isPlainObject(raw.secretHeaders) && Object.keys(raw.secretHeaders).length > 0;
+        if (hasHeaders) {
+          throw new McpProtocolError("stdio \u4E0A\u6E38\u4E0D\u652F\u6301 HTTP Headers", -32602);
+        }
+        const command = parseCommandString(raw.command);
+        const args = raw.args === void 0 ? [] : parseCommandArgsList(raw.args);
+        const cwd = parseOptionalCwd(raw.cwd) ?? null;
+        const timeoutMs2 = parseTimeoutMs(raw.timeoutMs) ?? exports2.MCP_LIMITS.stdioDefaultTimeoutMs;
+        const publicEnv = raw.publicEnv === void 0 ? {} : parseEnvMap(raw.publicEnv, "publicEnv");
+        const secretEnv = raw.secretEnv === void 0 ? {} : parseEnvMap(raw.secretEnv, "secretEnv");
+        return {
+          slug,
+          name,
+          description,
+          transport,
+          command,
+          args,
+          cwd,
+          timeoutMs: timeoutMs2,
+          enabled,
+          publicEnv,
+          secretEnv
+        };
+      }
+      const hasStdioFields = raw.command !== void 0 || Array.isArray(raw.args) && raw.args.length > 0 || raw.cwd !== void 0 && raw.cwd !== null && raw.cwd !== "" || isPlainObject(raw.publicEnv) && Object.keys(raw.publicEnv).length > 0 || isPlainObject(raw.secretEnv) && Object.keys(raw.secretEnv).length > 0;
+      if (hasStdioFields) {
+        throw new McpProtocolError(`${transport} \u4E0A\u6E38\u4E0D\u652F\u6301 command/args/env \u5B57\u6BB5`, -32602);
+      }
       const url2 = validateUpstreamHttpUrl(raw.url);
       const timeoutMs = parseTimeoutMs(raw.timeoutMs) ?? exports2.MCP_LIMITS.defaultTimeoutMs;
-      const enabled = parseOptionalBoolean(raw.enabled, "enabled") ?? true;
       const publicHeaders = raw.publicHeaders === void 0 ? {} : parseHeadersMap(raw.publicHeaders, "publicHeaders");
       const secretHeaders = raw.secretHeaders === void 0 ? {} : parseHeadersMap(raw.secretHeaders, "secretHeaders");
       return {
         slug,
         name,
         description,
-        transport: raw.transport,
+        transport,
         url: url2,
         timeoutMs,
         enabled,
@@ -4961,6 +5144,15 @@ var require_mcp = __commonJS({
       if (raw.url !== void 0) {
         out.url = validateUpstreamHttpUrl(raw.url);
       }
+      if (raw.command !== void 0) {
+        out.command = parseCommandString(raw.command);
+      }
+      if (raw.args !== void 0) {
+        out.args = parseCommandArgsList(raw.args);
+      }
+      if (raw.cwd !== void 0) {
+        out.cwd = parseOptionalCwd(raw.cwd) ?? null;
+      }
       if (raw.timeoutMs !== void 0) {
         out.timeoutMs = parseTimeoutMs(raw.timeoutMs);
       }
@@ -4972,6 +5164,18 @@ var require_mcp = __commonJS({
       }
       if (raw.secretHeaders !== void 0) {
         out.secretHeaders = raw.secretHeaders === null ? null : parseHeadersMap(raw.secretHeaders, "secretHeaders");
+      }
+      if (raw.publicEnv !== void 0) {
+        out.publicEnv = parseEnvMap(raw.publicEnv, "publicEnv");
+      }
+      if (raw.secretEnv !== void 0) {
+        out.secretEnv = raw.secretEnv === null ? null : parseEnvMap(raw.secretEnv, "secretEnv");
+      }
+      if (out.transport === "stdio" && out.url !== void 0) {
+        throw new McpProtocolError("stdio \u4E0A\u6E38\u4E0D\u5141\u8BB8\u8BBE\u7F6E url", -32602);
+      }
+      if ((out.transport === "streamable-http" || out.transport === "sse") && (out.command !== void 0 || out.args !== void 0 && out.args.length > 0 || out.cwd !== void 0 && out.cwd !== null)) {
+        throw new McpProtocolError(`${out.transport} \u4E0A\u6E38\u4E0D\u652F\u6301 command/args/cwd`, -32602);
       }
       return out;
     }
@@ -17573,8 +17777,8 @@ function mcpUsage() {
     "",
     "  \u4E0A\u6E38\u670D\u52A1\u7BA1\u7406:",
     "    vcpdeck mcp upstreams list [--env=<name>] [--json]",
-    "    vcpdeck mcp upstreams add --slug=<slug> --name=<name> --transport=streamable-http|sse --url=<url> [--description=<text>] [--timeout=<ms>] [--disabled] [--public-header=<K:V>]... [--secret-headers-file=<path> | --secret-headers-stdin] [--sync] [--env=<name>] [--json]",
-    "    vcpdeck mcp upstreams update <idOrSlug> [--name=<name>] [--description=<text>] [--transport=streamable-http|sse] [--url=<url>] [--timeout=<ms>] [--enable|--disable] [--public-header=<K:V>]... [--secret-headers-file=<path> | --secret-headers-stdin | --clear-secrets] [--env=<name>] [--json]",
+    "    vcpdeck mcp upstreams add --slug=<slug> --name=<name> --transport=streamable-http|sse|stdio [--url=<url> | --command=<cmd>] [--arg=<arg>]... [--cwd=<dir>] [--description=<text>] [--timeout=<ms>] [--disabled] [--public-header=<K:V>]... [--secret-headers-file=<path> | --secret-headers-stdin] [--public-env=<K=V>]... [--secret-env-file=<path> | --secret-env-stdin] [--from-mcp-json=<path> [--server-key=<name>]] [--sync] [--env=<name>] [--json]",
+    "    vcpdeck mcp upstreams update <idOrSlug> [--name=<name>] [--description=<text>] [--transport=streamable-http|sse|stdio] [--url=<url>] [--command=<cmd>] [--arg=<arg>]... [--cwd=<dir>] [--timeout=<ms>] [--enable|--disable] [--public-header=<K:V>]... [--secret-headers-file=<path> | --secret-headers-stdin] [--public-env=<K=V>]... [--secret-env-file=<path> | --secret-env-stdin] [--clear-secrets] [--env=<name>] [--json]",
     "    vcpdeck mcp upstreams delete <idOrSlug> [--env=<name>] [--json]",
     "    vcpdeck mcp upstreams sync <idOrSlug> [--env=<name>] [--json]",
     "    vcpdeck mcp upstreams tools <idOrSlug> [--query=<text>] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
@@ -17590,8 +17794,8 @@ function mcpUsage() {
     "    vcpdeck mcp audit [--profile=<slug>] [--upstream=<slug>] [--status=ok|error|denied] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
     "",
     "\u5B89\u5168\u8BF4\u660E:",
-    "  \u654F\u611F\u8BA4\u8BC1 Headers \u53EA\u5141\u8BB8\u7ECF --secret-headers-file \u6216 --secret-headers-stdin\uFF08\u975E TTY \u91CD\u5B9A\u5411\uFF09\u4F20\u5165\uFF0C",
-    "  \u7981\u6B62\u5199\u5165\u547D\u4EE4\u884C\u53C2\u6570\uFF1B\u652F\u6301 JSON \u5BF9\u8C61\u6216\u6BCF\u884C 'Key: Value' \u683C\u5F0F\u3002"
+    "  \u654F\u611F\u8BA4\u8BC1 Headers \u4E0E\u654F\u611F\u73AF\u5883\u53D8\u91CF\u53EA\u5141\u8BB8\u7ECF --secret-*-file \u6216 --secret-*-stdin\uFF08\u975E TTY \u91CD\u5B9A\u5411\uFF09\u4F20\u5165\uFF0C",
+    "  \u7981\u6B62\u5199\u5165\u547D\u4EE4\u884C\u53C2\u6570\uFF1BHeaders \u652F\u6301 JSON \u5BF9\u8C61\u6216\u6BCF\u884C 'Key: Value'\uFF0C\u73AF\u5883\u53D8\u91CF\u652F\u6301 JSON \u5BF9\u8C61\u6216\u6BCF\u884C 'KEY=VALUE'\u3002"
   ].join("\n");
 }
 function envOption(options) {
@@ -17669,6 +17873,55 @@ function parsePublicHeaderFlags(values) {
   }
   return out;
 }
+function parseEnvText(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed)
+    return {};
+  if (trimmed.startsWith("{")) {
+    const parsed = JSON.parse(trimmed);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      throw new Error("\u73AF\u5883\u53D8\u91CF JSON \u5FC5\u987B\u662F\u952E\u503C\u5BF9\u8C61");
+    }
+    const out2 = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v !== "string") {
+        throw new Error(`\u73AF\u5883\u53D8\u91CF ${k} \u7684\u503C\u5FC5\u987B\u662F\u5B57\u7B26\u4E32`);
+      }
+      out2[k] = v;
+    }
+    return out2;
+  }
+  const out = {};
+  for (const line of trimmed.split(/\r?\n/)) {
+    const item = line.trim();
+    if (!item || item.startsWith("#"))
+      continue;
+    const idx = item.indexOf("=");
+    if (idx <= 0) {
+      throw new Error(`\u73AF\u5883\u53D8\u91CF\u683C\u5F0F\u65E0\u6548\uFF08\u9700\u8981 KEY=VALUE\uFF09: ${item}`);
+    }
+    const key = item.slice(0, idx).trim();
+    const value2 = item.slice(idx + 1);
+    if (!key) {
+      throw new Error(`\u73AF\u5883\u53D8\u91CF\u540D\u4E0D\u80FD\u4E3A\u7A7A: ${item}`);
+    }
+    out[key] = value2;
+  }
+  return out;
+}
+function parsePublicEnvFlags(values) {
+  if (!values || values.length === 0)
+    return {};
+  const out = {};
+  for (const raw of values) {
+    const idx = raw.indexOf("=");
+    if (idx <= 0) {
+      throw new Error(`--public-env \u683C\u5F0F\u65E0\u6548\uFF08\u9700\u8981 KEY=VALUE\uFF09: ${raw}`);
+    }
+    out[raw.slice(0, idx).trim()] = raw.slice(idx + 1);
+  }
+  return out;
+}
 async function readSecretHeadersFromOptions(options, context) {
   const clear = options["clear-secrets"] === true;
   const file = stringOption(options, "secret-headers-file");
@@ -17695,6 +17948,35 @@ async function readSecretHeadersFromOptions(options, context) {
       throw new Error("stdin \u672A\u63D0\u4F9B\u4EFB\u4F55\u654F\u611F Header");
     }
     return headers;
+  }
+  return void 0;
+}
+async function readSecretEnvFromOptions(options, context) {
+  const clear = options["clear-secrets"] === true;
+  const file = stringOption(options, "secret-env-file");
+  const fromStdin = options["secret-env-stdin"] === true;
+  const selectedCount = [clear, Boolean(file), fromStdin].filter(Boolean).length;
+  if (selectedCount > 1) {
+    throw new Error("--secret-env-file\u3001--secret-env-stdin \u4E0E --clear-secrets \u4E0D\u80FD\u540C\u65F6\u4F7F\u7528");
+  }
+  if (clear)
+    return null;
+  if (file) {
+    const raw = await (0, import_promises7.readFile)(file, "utf8");
+    return parseEnvText(raw);
+  }
+  if (fromStdin) {
+    const isTTY = context.stdinIsTTY ?? process.stdin.isTTY === true;
+    if (isTTY) {
+      throw new Error("--secret-env-stdin \u62D2\u7EDD\u7EC8\u7AEF\u4EA4\u4E92\u8F93\u5165\uFF1B\u8BF7\u4ECE\u53D7\u9650\u672C\u5730\u6587\u4EF6\u91CD\u5B9A\u5411\u4F20\u5165");
+    }
+    const stdin = context.stdin ?? process.stdin;
+    const raw = await readStreamLimited(stdin);
+    const envMap = parseEnvText(raw);
+    if (Object.keys(envMap).length === 0) {
+      throw new Error("stdin \u672A\u63D0\u4F9B\u4EFB\u4F55\u654F\u611F\u73AF\u5883\u53D8\u91CF");
+    }
+    return envMap;
   }
   return void 0;
 }
@@ -18064,8 +18346,8 @@ async function runUpstreamsCommand(action, rest, context, log) {
       transport: u.transport,
       status: u.enabled ? u.healthStatus : "disabled",
       tools: String(u.toolCount),
-      url: u.url ?? "builtin://vcpdeck"
-    })), ["slug", "name", "transport", "status", "tools", "url"]));
+      target: u.transport === "stdio" ? [u.command, ...u.args ?? []].filter(Boolean).join(" ") : u.url ?? "builtin://vcpdeck"
+    })), ["slug", "name", "transport", "status", "tools", "target"]));
     return;
   }
   if (action === "add") {
@@ -18076,25 +18358,68 @@ async function runUpstreamsCommand(action, rest, context, log) {
         "description",
         "transport",
         "url",
+        "command",
+        "cwd",
         "timeout",
         "secret-headers-file",
+        "secret-env-file",
+        "from-mcp-json",
+        "server-key",
         "env",
         "environment"
       ],
-      boolean: ["disabled", "secret-headers-stdin", "sync", "json"],
-      multiValue: ["public-header"]
+      boolean: [
+        "disabled",
+        "secret-headers-stdin",
+        "secret-env-stdin",
+        "sync",
+        "json"
+      ],
+      multiValue: ["public-header", "arg", "public-env"]
     });
+    const fromMcpJson = stringOption(parsed.options, "from-mcp-json");
+    const serverKey = stringOption(parsed.options, "server-key");
+    let imported;
+    if (fromMcpJson) {
+      const rawJson = await (0, import_promises7.readFile)(fromMcpJson, "utf8");
+      const candidates = (0, import_shared11.parseMcpServersJson)(rawJson);
+      if (serverKey) {
+        imported = candidates.find((c) => c.key === serverKey || c.suggestedSlug === serverKey);
+        if (!imported) {
+          throw new Error(`\u5728 ${fromMcpJson} \u4E2D\u672A\u627E\u5230 server "${serverKey}"\uFF08\u53EF\u7528: ${candidates.map((c) => c.key).join(", ")}\uFF09`);
+        }
+      } else if (candidates.length === 1) {
+        imported = candidates[0];
+      } else {
+        throw new Error(`${fromMcpJson} \u5305\u542B\u591A\u4E2A MCP \u670D\u52A1\uFF08${candidates.map((c) => c.key).join(", ")}\uFF09\uFF0C\u8BF7\u901A\u8FC7 --server-key=<name> \u6307\u5B9A`);
+      }
+    }
+    const transport = stringOption(parsed.options, "transport") ?? (imported ? "stdio" : void 0);
     const secretHeaders = await readSecretHeadersFromOptions(parsed.options, context);
+    const secretEnvFromFlags = await readSecretEnvFromOptions(parsed.options, context);
+    const mergedSecretEnv = imported || secretEnvFromFlags && secretEnvFromFlags !== null ? {
+      ...imported?.env ?? {},
+      ...secretEnvFromFlags && secretEnvFromFlags !== null ? secretEnvFromFlags : {}
+    } : void 0;
+    const isStdio = transport === "stdio";
     const input = (0, import_shared11.parseMcpUpstreamCreateInput)({
-      slug: stringOption(parsed.options, "slug"),
-      name: stringOption(parsed.options, "name"),
+      slug: stringOption(parsed.options, "slug") ?? imported?.suggestedSlug,
+      name: stringOption(parsed.options, "name") ?? imported?.name,
       ...stringOption(parsed.options, "description") !== void 0 ? { description: stringOption(parsed.options, "description") } : {},
-      transport: stringOption(parsed.options, "transport"),
-      url: stringOption(parsed.options, "url"),
+      transport,
+      ...isStdio ? {
+        command: stringOption(parsed.options, "command") ?? imported?.command,
+        args: parsed.multi.arg && parsed.multi.arg.length > 0 ? parsed.multi.arg : imported?.args ?? [],
+        cwd: stringOption(parsed.options, "cwd") ?? imported?.cwd ?? null,
+        publicEnv: parsePublicEnvFlags(parsed.multi["public-env"]),
+        ...mergedSecretEnv ? { secretEnv: mergedSecretEnv } : {}
+      } : {
+        url: stringOption(parsed.options, "url"),
+        publicHeaders: parsePublicHeaderFlags(parsed.multi["public-header"]),
+        ...secretHeaders && secretHeaders !== null ? { secretHeaders } : {}
+      },
       ...stringOption(parsed.options, "timeout") !== void 0 ? { timeoutMs: parseIntArg(stringOption(parsed.options, "timeout"), "timeout") } : {},
-      enabled: parsed.options.disabled !== true,
-      publicHeaders: parsePublicHeaderFlags(parsed.multi["public-header"]),
-      ...secretHeaders && secretHeaders !== null ? { secretHeaders } : {}
+      enabled: parsed.options.disabled !== true
     });
     const client = await getAuthenticatedClient(parsed.options, context);
     const created = await client.mcp.upstreams.create(input);
@@ -18113,8 +18438,11 @@ async function runUpstreamsCommand(action, rest, context, log) {
         "description",
         "transport",
         "url",
+        "command",
+        "cwd",
         "timeout",
         "secret-headers-file",
+        "secret-env-file",
         "env",
         "environment"
       ],
@@ -18122,10 +18450,11 @@ async function runUpstreamsCommand(action, rest, context, log) {
         "enable",
         "disable",
         "secret-headers-stdin",
+        "secret-env-stdin",
         "clear-secrets",
         "json"
       ],
-      multiValue: ["public-header"]
+      multiValue: ["public-header", "arg", "public-env"]
     });
     const targetRef = parsed.positionals[0];
     if (!targetRef)
@@ -18133,8 +18462,16 @@ async function runUpstreamsCommand(action, rest, context, log) {
     if (parsed.options.enable === true && parsed.options.disable === true) {
       throw new Error("--enable \u4E0E --disable \u4E0D\u80FD\u540C\u65F6\u4F7F\u7528");
     }
-    const secretHeaders = await readSecretHeadersFromOptions(parsed.options, context);
+    const client = await getAuthenticatedClient(parsed.options, context);
+    const target = await resolveUpstreamByRef(client, targetRef);
+    const nextTransport = stringOption(parsed.options, "transport") ?? target.transport;
+    const clearSecrets = parsed.options["clear-secrets"] === true;
+    const secretHeaders = nextTransport === "stdio" ? void 0 : await readSecretHeadersFromOptions(parsed.options, context);
+    const secretEnv = nextTransport === "stdio" ? await readSecretEnvFromOptions(parsed.options, context) : void 0;
+    if (clearSecrets && nextTransport !== "stdio" && secretEnv !== void 0) {
+    }
     const publicHeaders = parsed.multi["public-header"]?.length ? parsePublicHeaderFlags(parsed.multi["public-header"]) : void 0;
+    const publicEnv = parsed.multi["public-env"]?.length ? parsePublicEnvFlags(parsed.multi["public-env"]) : void 0;
     const patch = (0, import_shared11.parseMcpUpstreamUpdateInput)({
       ...stringOption(parsed.options, "name") !== void 0 ? { name: stringOption(parsed.options, "name") } : {},
       ...stringOption(parsed.options, "description") !== void 0 ? { description: stringOption(parsed.options, "description") } : {},
@@ -18142,13 +18479,16 @@ async function runUpstreamsCommand(action, rest, context, log) {
         transport: stringOption(parsed.options, "transport")
       } : {},
       ...stringOption(parsed.options, "url") !== void 0 ? { url: stringOption(parsed.options, "url") } : {},
+      ...stringOption(parsed.options, "command") !== void 0 ? { command: stringOption(parsed.options, "command") } : {},
+      ...parsed.multi.arg?.length ? { args: parsed.multi.arg } : {},
+      ...stringOption(parsed.options, "cwd") !== void 0 ? { cwd: stringOption(parsed.options, "cwd") } : {},
       ...stringOption(parsed.options, "timeout") !== void 0 ? { timeoutMs: parseIntArg(stringOption(parsed.options, "timeout"), "timeout") } : {},
       ...parsed.options.enable === true ? { enabled: true } : parsed.options.disable === true ? { enabled: false } : {},
       ...publicHeaders ? { publicHeaders } : {},
-      ...secretHeaders !== void 0 ? { secretHeaders } : {}
+      ...secretHeaders !== void 0 ? { secretHeaders } : {},
+      ...publicEnv ? { publicEnv } : {},
+      ...secretEnv !== void 0 ? { secretEnv } : {}
     });
-    const client = await getAuthenticatedClient(parsed.options, context);
-    const target = await resolveUpstreamByRef(client, targetRef);
     const updated = await client.mcp.upstreams.update(target.id, patch);
     if (parsed.options.json === true) {
       log(JSON.stringify(updated, null, 2));

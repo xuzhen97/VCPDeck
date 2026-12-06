@@ -4,7 +4,10 @@
 import {
 	MCP_ERROR_CODES,
 	type ActorContext,
+	type McpSyncResult,
 	type McpToolRiskLevel,
+	type McpUpstreamInfo,
+	type PaginatedResult,
 } from "@vcpdeck/shared";
 import type { A2aService } from "../a2a/a2a.service.js";
 import type { AgentRegistryService } from "../agent-registry/agent-registry.service.js";
@@ -35,6 +38,75 @@ export interface BuiltinToolSpec extends UpstreamToolItem {
 		actor: ActorContext,
 		signal?: AbortSignal,
 	) => Promise<unknown>;
+}
+
+/** 内建 MCP 网关自助管理操作契约（经 McpModule.onModuleInit 注入，避免与 Catalog 循环依赖）。 */
+export interface BuiltinMcpAdminOps {
+	listUpstreams(
+		page?: number,
+		pageSize?: number,
+	): Promise<PaginatedResult<McpUpstreamInfo>>;
+	findUpstreamByIdOrSlug(idOrSlug: string): Promise<McpUpstreamInfo>;
+	syncUpstream(idOrSlug: string): Promise<McpSyncResult>;
+	deleteUpstream(
+		id: string,
+		actor?: ActorContext,
+	): Promise<{ id: string; deleted: true }>;
+	bindUpstreamToProfile(
+		profileIdOrSlug: string,
+		upstreamIdOrSlug: string,
+		options?: {
+			allowTools?: string[];
+			denyTools?: string[];
+			remove?: boolean;
+			preserveExistingRules?: boolean;
+		},
+	): Promise<{
+		profileId: string;
+		profileSlug: string;
+		upstreamId: string;
+		upstreamSlug: string;
+		status: "added" | "updated" | "already_bound" | "removed" | "not_bound";
+		allowTools: string[];
+		denyTools: string[];
+	}>;
+	importStdioServers(
+		input: {
+			configJson: string | Record<string, unknown>;
+			slug?: string;
+			profileSlug?: string;
+			bindToProfile?: boolean;
+			sync?: boolean;
+			overwrite?: boolean;
+		},
+		actor?: ActorContext,
+	): Promise<{
+		total: number;
+		profileSlug: string | null;
+		items: Array<{
+			slug: string;
+			action: "created" | "updated";
+			upstream: McpUpstreamInfo;
+			sync: McpSyncResult | null;
+			syncError: string | null;
+			binding: unknown;
+		}>;
+	}>;
+	upsertUpstream(
+		input: {
+			raw: Record<string, unknown>;
+			sync?: boolean;
+			profileSlug?: string;
+			bindToProfile?: boolean;
+		},
+		actor?: ActorContext,
+	): Promise<{
+		action: "created" | "updated";
+		upstream: McpUpstreamInfo;
+		sync: McpSyncResult | null;
+		syncError: string | null;
+		binding: unknown;
+	}>;
 }
 
 /** 扩展工具组构建所需的服务与公共助手上下文。 */
@@ -71,6 +143,7 @@ export interface BuiltinOpsContext {
 	taskAudit?: TaskAuditService;
 	a2a?: A2aService;
 	prisma?: PrismaService;
+	getMcpAdmin?: () => BuiltinMcpAdminOps | undefined;
 }
 
 export function asOptionalString(value: unknown): string | undefined {

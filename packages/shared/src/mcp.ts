@@ -9,17 +9,26 @@
 export const MCP_PROTOCOL_VERSIONS = ["2025-03-26", "2024-11-05"] as const;
 export type McpProtocolVersion = (typeof MCP_PROTOCOL_VERSIONS)[number];
 
-/** V1 支持的上游传输类型；后续可扩展 stdio / client-relay。 */
+/** 支持的上游传输类型。 */
 export const MCP_UPSTREAM_TRANSPORTS = [
 	"builtin",
 	"streamable-http",
 	"sse",
+	"stdio",
 ] as const;
 export type McpUpstreamTransport = (typeof MCP_UPSTREAM_TRANSPORTS)[number];
 
 /** 外部可创建的传输类型（builtin 由控制面自动托管）。 */
-export const MCP_EXTERNAL_TRANSPORTS = ["streamable-http", "sse"] as const;
+export const MCP_EXTERNAL_TRANSPORTS = [
+	"streamable-http",
+	"sse",
+	"stdio",
+] as const;
 export type McpExternalTransport = (typeof MCP_EXTERNAL_TRANSPORTS)[number];
+
+/** 远程 HTTP 类传输类型。 */
+export const MCP_HTTP_TRANSPORTS = ["streamable-http", "sse"] as const;
+export type McpHttpTransport = (typeof MCP_HTTP_TRANSPORTS)[number];
 
 /** Profile 对外暴露模式：lazy-meta（默认省 Token）或 eager（直出全量工具）。 */
 export const MCP_EXPOSURE_MODES = ["lazy-meta", "eager"] as const;
@@ -72,6 +81,7 @@ export const MCP_ERROR_CODES = {
 	TOOL_DENIED: "MCP_TOOL_DENIED",
 	INVALID_TOOL_ARGS: "MCP_INVALID_TOOL_ARGS",
 	BUILTIN_IMMUTABLE: "MCP_BUILTIN_IMMUTABLE",
+	STDIO_DISABLED: "MCP_STDIO_DISABLED",
 } as const;
 export type McpErrorCode =
 	(typeof MCP_ERROR_CODES)[keyof typeof MCP_ERROR_CODES];
@@ -88,6 +98,15 @@ export const MCP_LIMITS = {
 	minTimeoutMs: 1000,
 	maxTimeoutMs: 300_000,
 	defaultTimeoutMs: 30_000,
+	stdioDefaultTimeoutMs: 60_000,
+	maxCommandLength: 512,
+	maxArgsCount: 64,
+	maxArgLength: 2048,
+	maxCwdLength: 1024,
+	maxEnvCount: 64,
+	maxEnvNameLength: 128,
+	maxEnvValueLength: 8192,
+	envNamePattern: /^[A-Za-z_][A-Za-z0-9_]*$/,
 	minOutputBytes: 1024,
 	defaultOutputBytes: 16_384,
 	maxOutputBytes: 262_144,
@@ -159,7 +178,7 @@ export function validateUpstreamHttpUrl(raw: unknown): string {
 
 // ── 管理面 DTO ──
 
-/** 上游列表与详情安全投影；绝不回显密文或敏感 Header 值。 */
+/** 上游列表与详情安全投影；绝不回显密文、敏感 Header 值或敏感环境变量值。 */
 export interface McpUpstreamInfo {
 	id: string;
 	slug: string;
@@ -168,10 +187,15 @@ export interface McpUpstreamInfo {
 	transport: McpUpstreamTransport;
 	enabled: boolean;
 	url: string | null;
+	command: string | null;
+	args: string[];
+	cwd: string | null;
 	timeoutMs: number;
 	publicHeaders: Record<string, string>;
 	hasSecrets: boolean;
 	secretHeaderNames: string[];
+	publicEnv: Record<string, string>;
+	secretEnvNames: string[];
 	healthStatus: McpUpstreamHealthStatus;
 	lastSyncedAt: string | null;
 	lastErrorCode: string | null;
@@ -187,11 +211,16 @@ export interface McpUpstreamCreateInput {
 	name: string;
 	description?: string;
 	transport: McpExternalTransport;
-	url: string;
+	url?: string;
+	command?: string;
+	args?: string[];
+	cwd?: string | null;
 	timeoutMs?: number;
 	enabled?: boolean;
 	publicHeaders?: Record<string, string>;
 	secretHeaders?: Record<string, string>;
+	publicEnv?: Record<string, string>;
+	secretEnv?: Record<string, string>;
 }
 
 /** 更新上游入参；builtin 上游仅允许调整部分说明/开关字段。 */
@@ -200,11 +229,28 @@ export interface McpUpstreamUpdateInput {
 	description?: string;
 	transport?: McpExternalTransport;
 	url?: string;
+	command?: string;
+	args?: string[];
+	cwd?: string | null;
 	timeoutMs?: number;
 	enabled?: boolean;
 	publicHeaders?: Record<string, string>;
 	/** 传入对象时按新密钥全量覆盖；传入 null 表示清空全部敏感 Header；省略则保留原密文。 */
 	secretHeaders?: Record<string, string> | null;
+	publicEnv?: Record<string, string>;
+	/** 传入对象时按新密钥全量覆盖；传入 null 表示清空全部敏感环境变量；省略则保留原密文。 */
+	secretEnv?: Record<string, string> | null;
+}
+
+/** 从标准 `mcpServers` JSON 解析出的 stdio 候选配置。 */
+export interface ParsedStdioServerCandidate {
+	key: string;
+	suggestedSlug: string;
+	name: string;
+	command: string;
+	args: string[];
+	cwd: string | null;
+	env: Record<string, string>;
 }
 
 /** 缓存的工具摘要与瘦身 Schema 信息。 */
@@ -573,6 +619,185 @@ function parseBindings(value: unknown): McpProfileBindingInput[] {
 	return out;
 }
 
+function parseCommandString(value: unknown): string {
+	if (typeof value !== "string") {
+		throw new McpProtocolError("command 必须是字符串", -32602);
+	}
+	const trimmed = value.trim();
+	if (trimmed.length === 0 || trimmed.length > MCP_LIMITS.maxCommandLength) {
+		throw new McpProtocolError(
+			`command 长度必须在 1–${MCP_LIMITS.maxCommandLength} 之间`,
+			-32602,
+		);
+	}
+	if (/[\0\r\n]/.test(trimmed)) {
+		throw new McpProtocolError("command 不能包含空字节或换行符", -32602);
+	}
+	return trimmed;
+}
+
+function parseCommandArgsList(value: unknown): string[] {
+	if (!Array.isArray(value)) {
+		throw new McpProtocolError("args 必须是字符串数组", -32602);
+	}
+	if (value.length > MCP_LIMITS.maxArgsCount) {
+		throw new McpProtocolError(
+			`args 不能超过 ${MCP_LIMITS.maxArgsCount} 项`,
+			-32602,
+		);
+	}
+	const out: string[] = [];
+	for (const item of value) {
+		if (typeof item !== "string") {
+			throw new McpProtocolError("args[] 必须是字符串", -32602);
+		}
+		if (item.length > MCP_LIMITS.maxArgLength) {
+			throw new McpProtocolError(
+				`args[] 单项长度不能超过 ${MCP_LIMITS.maxArgLength}`,
+				-32602,
+			);
+		}
+		if (item.includes("\0")) {
+			throw new McpProtocolError("args[] 不能包含空字节", -32602);
+		}
+		out.push(item);
+	}
+	return out;
+}
+
+function parseOptionalCwd(value: unknown): string | null | undefined {
+	if (value === undefined) return undefined;
+	if (value === null) return null;
+	if (typeof value !== "string") {
+		throw new McpProtocolError("cwd 必须是字符串或 null", -32602);
+	}
+	const trimmed = value.trim();
+	if (trimmed.length === 0) return null;
+	if (trimmed.length > MCP_LIMITS.maxCwdLength) {
+		throw new McpProtocolError(
+			`cwd 不能超过 ${MCP_LIMITS.maxCwdLength} 字符`,
+			-32602,
+		);
+	}
+	if (/[\0\r\n]/.test(trimmed)) {
+		throw new McpProtocolError("cwd 不能包含空字节或换行符", -32602);
+	}
+	return trimmed;
+}
+
+function parseEnvMap(value: unknown, field: string): Record<string, string> {
+	if (!isPlainObject(value)) {
+		throw new McpProtocolError(`${field} 必须是键值对对象`, -32602);
+	}
+	const entries = Object.entries(value);
+	if (entries.length > MCP_LIMITS.maxEnvCount) {
+		throw new McpProtocolError(
+			`${field} 不能超过 ${MCP_LIMITS.maxEnvCount} 项`,
+			-32602,
+		);
+	}
+	const out: Record<string, string> = {};
+	for (const [rawKey, rawVal] of entries) {
+		const key = rawKey.trim();
+		if (
+			key.length === 0 ||
+			key.length > MCP_LIMITS.maxEnvNameLength ||
+			!MCP_LIMITS.envNamePattern.test(key)
+		) {
+			throw new McpProtocolError(`${field} 包含非法环境变量名: ${rawKey}`, -32602);
+		}
+		if (
+			typeof rawVal !== "string" ||
+			rawVal.length > MCP_LIMITS.maxEnvValueLength ||
+			rawVal.includes("\0")
+		) {
+			throw new McpProtocolError(`${field}["${key}"] 值非法`, -32602);
+		}
+		out[key] = rawVal;
+	}
+	return out;
+}
+
+function normalizeMcpSlugCandidate(rawKey: string): string {
+	let slug = rawKey
+		.trim()
+		.toLowerCase()
+		.replace(/[^a-z0-9_-]+/g, "-")
+		.replace(/_{2,}/g, "_")
+		.replace(/-+/g, "-")
+		.replace(/^[-_]+|[-_]+$/g, "");
+	if (!slug || !/^[a-z]/.test(slug)) {
+		slug = `mcp-${slug || "server"}`.replace(/[-_]+$/g, "");
+	}
+	if (slug === MCP_BUILTIN_UPSTREAM_SLUG) {
+		slug = "vcpdeck-ext";
+	}
+	if (slug.length > 32) {
+		slug = slug.slice(0, 32).replace(/[-_]+$/g, "");
+	}
+	return slug || "mcp-server";
+}
+
+function parseSingleStdioEntry(
+	key: string,
+	raw: unknown,
+): ParsedStdioServerCandidate {
+	if (!isPlainObject(raw)) {
+		throw new McpProtocolError(`MCP 配置 "${key}" 必须是对象`, -32602);
+	}
+	const command = parseCommandString(raw.command);
+	const args = raw.args === undefined ? [] : parseCommandArgsList(raw.args);
+	const cwd = parseOptionalCwd(raw.cwd) ?? null;
+	const env = raw.env === undefined ? {} : parseEnvMap(raw.env, "env");
+	return {
+		key,
+		suggestedSlug: normalizeMcpSlugCandidate(key),
+		name: key,
+		command,
+		args,
+		cwd,
+		env,
+	};
+}
+
+/**
+ * 解析标准 `mcpServers` JSON（支持 `{ mcpServers: { ... } }`、单对象 `{ command, args, env }` 或 `{ key: { command, ... } }`）。
+ */
+export function parseMcpServersJson(
+	rawText: string,
+): ParsedStdioServerCandidate[] {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(rawText);
+	} catch {
+		throw new McpProtocolError("JSON 格式无效", -32602);
+	}
+	if (!isPlainObject(parsed)) {
+		throw new McpProtocolError("MCP 配置根节点必须是 JSON 对象", -32602);
+	}
+	if (typeof parsed.command === "string") {
+		return [parseSingleStdioEntry("mcp-server", parsed)];
+	}
+	const serversNode = isPlainObject(parsed.mcpServers)
+		? parsed.mcpServers
+		: parsed;
+	const entries = Object.entries(serversNode);
+	if (entries.length === 0) {
+		throw new McpProtocolError("未在配置中找到任何 MCP 服务条目", -32602);
+	}
+	const out: ParsedStdioServerCandidate[] = [];
+	for (const [key, val] of entries) {
+		if (!isPlainObject(val) || val.command === undefined) {
+			throw new McpProtocolError(
+				`服务 "${key}" 缺少 command 字段（当前仅支持导入 stdio MCP 配置）`,
+				-32602,
+			);
+		}
+		out.push(parseSingleStdioEntry(key, val));
+	}
+	return out;
+}
+
 /** 校验创建外部 MCP 上游的请求体。 */
 export function parseMcpUpstreamCreateInput(
 	raw: unknown,
@@ -595,9 +820,58 @@ export function parseMcpUpstreamCreateInput(
 			-32602,
 		);
 	}
+	const transport = raw.transport as McpExternalTransport;
+	const enabled = parseOptionalBoolean(raw.enabled, "enabled") ?? true;
+
+	if (transport === "stdio") {
+		if (raw.url !== undefined && raw.url !== null && raw.url !== "") {
+			throw new McpProtocolError("stdio 上游不允许设置 url", -32602);
+		}
+		const hasHeaders =
+			(isPlainObject(raw.publicHeaders) &&
+				Object.keys(raw.publicHeaders).length > 0) ||
+			(isPlainObject(raw.secretHeaders) &&
+				Object.keys(raw.secretHeaders).length > 0);
+		if (hasHeaders) {
+			throw new McpProtocolError("stdio 上游不支持 HTTP Headers", -32602);
+		}
+		const command = parseCommandString(raw.command);
+		const args = raw.args === undefined ? [] : parseCommandArgsList(raw.args);
+		const cwd = parseOptionalCwd(raw.cwd) ?? null;
+		const timeoutMs =
+			parseTimeoutMs(raw.timeoutMs) ?? MCP_LIMITS.stdioDefaultTimeoutMs;
+		const publicEnv =
+			raw.publicEnv === undefined ? {} : parseEnvMap(raw.publicEnv, "publicEnv");
+		const secretEnv =
+			raw.secretEnv === undefined ? {} : parseEnvMap(raw.secretEnv, "secretEnv");
+
+		return {
+			slug,
+			name,
+			description,
+			transport,
+			command,
+			args,
+			cwd,
+			timeoutMs,
+			enabled,
+			publicEnv,
+			secretEnv,
+		};
+	}
+
+	const hasStdioFields =
+		raw.command !== undefined ||
+		(Array.isArray(raw.args) && raw.args.length > 0) ||
+		(raw.cwd !== undefined && raw.cwd !== null && raw.cwd !== "") ||
+		(isPlainObject(raw.publicEnv) && Object.keys(raw.publicEnv).length > 0) ||
+		(isPlainObject(raw.secretEnv) && Object.keys(raw.secretEnv).length > 0);
+	if (hasStdioFields) {
+		throw new McpProtocolError(`${transport} 上游不支持 command/args/env 字段`, -32602);
+	}
+
 	const url = validateUpstreamHttpUrl(raw.url);
 	const timeoutMs = parseTimeoutMs(raw.timeoutMs) ?? MCP_LIMITS.defaultTimeoutMs;
-	const enabled = parseOptionalBoolean(raw.enabled, "enabled") ?? true;
 	const publicHeaders =
 		raw.publicHeaders === undefined
 			? {}
@@ -611,7 +885,7 @@ export function parseMcpUpstreamCreateInput(
 		slug,
 		name,
 		description,
-		transport: raw.transport as McpExternalTransport,
+		transport,
 		url,
 		timeoutMs,
 		enabled,
@@ -649,6 +923,15 @@ export function parseMcpUpstreamUpdateInput(
 	if (raw.url !== undefined) {
 		out.url = validateUpstreamHttpUrl(raw.url);
 	}
+	if (raw.command !== undefined) {
+		out.command = parseCommandString(raw.command);
+	}
+	if (raw.args !== undefined) {
+		out.args = parseCommandArgsList(raw.args);
+	}
+	if (raw.cwd !== undefined) {
+		out.cwd = parseOptionalCwd(raw.cwd) ?? null;
+	}
 	if (raw.timeoutMs !== undefined) {
 		out.timeoutMs = parseTimeoutMs(raw.timeoutMs);
 	}
@@ -663,6 +946,26 @@ export function parseMcpUpstreamUpdateInput(
 			raw.secretHeaders === null
 				? null
 				: parseHeadersMap(raw.secretHeaders, "secretHeaders");
+	}
+	if (raw.publicEnv !== undefined) {
+		out.publicEnv = parseEnvMap(raw.publicEnv, "publicEnv");
+	}
+	if (raw.secretEnv !== undefined) {
+		out.secretEnv =
+			raw.secretEnv === null
+				? null
+				: parseEnvMap(raw.secretEnv, "secretEnv");
+	}
+	if (out.transport === "stdio" && out.url !== undefined) {
+		throw new McpProtocolError("stdio 上游不允许设置 url", -32602);
+	}
+	if (
+		(out.transport === "streamable-http" || out.transport === "sse") &&
+		(out.command !== undefined ||
+			(out.args !== undefined && out.args.length > 0) ||
+			(out.cwd !== undefined && out.cwd !== null))
+	) {
+		throw new McpProtocolError(`${out.transport} 上游不支持 command/args/cwd`, -32602);
 	}
 	return out;
 }

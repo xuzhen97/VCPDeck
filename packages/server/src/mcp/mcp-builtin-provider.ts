@@ -40,6 +40,7 @@ import {
 	asOptionalInt,
 	asOptionalString,
 	asRequiredString,
+	type BuiltinMcpAdminOps,
 	type BuiltinToolSpec,
 } from "./mcp-builtin-types.js";
 import { mcpServiceError } from "./mcp-crypto.js";
@@ -77,6 +78,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 export class McpBuiltinProvider {
 	private readonly specs: BuiltinToolSpec[];
 	private readonly byName = new Map<string, BuiltinToolSpec>();
+	private mcpAdmin?: BuiltinMcpAdminOps;
 
 	constructor(
 		@Inject(ClientService) private readonly clients: ClientService,
@@ -130,6 +132,11 @@ export class McpBuiltinProvider {
 		for (const spec of this.specs) {
 			this.byName.set(spec.rawName, spec);
 		}
+	}
+
+	/** 绑定 MCP 网关管理服务（由 McpModule.onModuleInit 注入，避免循环依赖）。 */
+	bindAdminOps(ops: BuiltinMcpAdminOps): void {
+		this.mcpAdmin = ops;
 	}
 
 	/** 返回内建工具目录供同步写入缓存。 */
@@ -789,6 +796,7 @@ export class McpBuiltinProvider {
 				taskAudit: this.taskAudit,
 				a2a: this.a2a,
 				prisma: this.prisma,
+				getMcpAdmin: () => this.mcpAdmin,
 			}),
 		];
 	}

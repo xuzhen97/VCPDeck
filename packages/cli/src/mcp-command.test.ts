@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import type { VcpDeckClient } from "@vcpdeck/sdk";
@@ -12,10 +15,15 @@ function makeMockClient() {
 		transport: "streamable-http",
 		enabled: true,
 		url: "https://siyuan.example.com/mcp",
+		command: null,
+		args: [],
+		cwd: null,
 		timeoutMs: 30000,
 		publicHeaders: {},
 		hasSecrets: true,
 		secretHeaderNames: ["Authorization"],
+		publicEnv: {},
+		secretEnvNames: [],
 		healthStatus: "healthy",
 		lastSyncedAt: null,
 		lastErrorCode: null,
@@ -315,6 +323,76 @@ describe("vcpdeck mcp management and consumption commands", () => {
 
 		await runMcpCommand("upstreams", ["delete", "siyuan"], { client, log });
 		expect((client as any).mcp.upstreams.delete).toHaveBeenCalledWith("up-1");
+	});
+
+	it("adds stdio upstreams via flags or --from-mcp-json with secret env protection", async () => {
+		const client = makeMockClient();
+		const logs: string[] = [];
+		const log = (m: string) => logs.push(m);
+
+		const dir = await mkdtemp(join(tmpdir(), "vcp-cli-mcp-"));
+		const cfgPath = join(dir, "mcp.json");
+		await writeFile(
+			cfgPath,
+			JSON.stringify({
+				mcpServers: {
+					github: {
+						command: "npx",
+						args: ["-y", "@modelcontextprotocol/server-github"],
+						env: { GITHUB_PERSONAL_ACCESS_TOKEN: "ghp_from_json" },
+					},
+				},
+			}),
+			"utf8",
+		);
+
+		try {
+			await runMcpCommand(
+				"upstreams",
+				["add", `--from-mcp-json=${cfgPath}`, "--sync"],
+				{ client, log },
+			);
+			expect((client as any).mcp.upstreams.create).toHaveBeenCalledWith(
+				expect.objectContaining({
+					slug: "github",
+					name: "github",
+					transport: "stdio",
+					command: "npx",
+					args: ["-y", "@modelcontextprotocol/server-github"],
+					secretEnv: { GITHUB_PERSONAL_ACCESS_TOKEN: "ghp_from_json" },
+				}),
+			);
+
+			const stdin = new PassThrough();
+			stdin.end("GITHUB_PERSONAL_ACCESS_TOKEN=ghp_from_stdin\n");
+			await runMcpCommand(
+				"upstreams",
+				[
+					"add",
+					"--slug=gh-manual",
+					"--name=GitHub Manual",
+					"--transport=stdio",
+					"--command=npx",
+					"--arg=-y",
+					"--arg=@modelcontextprotocol/server-github",
+					"--public-env=NODE_ENV=production",
+					"--secret-env-stdin",
+				],
+				{ client, log, stdin, stdinIsTTY: false },
+			);
+			expect((client as any).mcp.upstreams.create).toHaveBeenLastCalledWith(
+				expect.objectContaining({
+					slug: "gh-manual",
+					transport: "stdio",
+					command: "npx",
+					args: ["-y", "@modelcontextprotocol/server-github"],
+					publicEnv: { NODE_ENV: "production" },
+					secretEnv: { GITHUB_PERSONAL_ACCESS_TOKEN: "ghp_from_stdin" },
+				}),
+			);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
 	});
 
 	it("creates/updates/previews/deletes profiles with --bind glob rules and lists audit logs", async () => {

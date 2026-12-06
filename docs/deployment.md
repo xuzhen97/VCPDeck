@@ -80,6 +80,7 @@ pnpm release --version=x.y.z
 | `VCPDECK_PORT` | `3001` | Server 监听端口（1–65535 整数）；改端口时必须同步配置 Client `VCPDECK_SERVER` 与 Server Launcher `VCPDECK_PROBE_URL` |
 | `PUBLIC_SHARE_BASE_URL` | 空（回退 `SERVER_URL`） | VCPDeckBridge 公开分享链接基地址；只接受 HTTP(S)，`ShareFile` 可用单次 `baseUrl` 覆盖，反向代理部署时应配置为外部公开地址 |
 | `MCP_PROFILE` | `default` | VCPDeckBridge 默认连接的 MCP 网关 Profile Slug（可通过单次命令 `profile` 参数覆盖） |
+| `VCPDECK_MCP_STDIO_ENABLED` | 未设时默认开启（`false` 时禁用） | 控制是否允许 Server 本机拉起 `stdio` MCP 上游子进程；设为 `false` 时拒绝新建、同步、调用及开启 `stdio` 上游 |
 
 **已知配置不一致：** 根目录和 `packages/server/.env.example` 目前写的是 `VCPDECK_CLIENT_PSK`，但 Server 与 Client 实际代码都读取 `VCPDECK_PSK`；`VCPDECK_CLIENT_PSK_FILE` 当前也未实现。部署必须设置 `VCPDECK_PSK`，不要依赖示例中的旧变量。
 

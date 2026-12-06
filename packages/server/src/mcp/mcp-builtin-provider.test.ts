@@ -333,10 +333,10 @@ function createProviderFixture() {
 }
 
 describe("McpBuiltinProvider", () => {
-	it("registers 58 unique control-plane tools within schema and 64-char naming bounds", () => {
+	it("registers 64 unique control-plane tools within schema and 64-char naming bounds", () => {
 		const { provider } = createProviderFixture();
 		const tools = provider.listTools();
-		expect(tools).toHaveLength(58);
+		expect(tools).toHaveLength(64);
 
 		const seen = new Set<string>();
 		for (const tool of tools) {
@@ -540,5 +540,51 @@ describe("McpBuiltinProvider", () => {
 			expect.objectContaining({ method: "SendMessage" }),
 			ACTOR,
 		);
+	});
+
+	it("supports admin-only gateway auto-config tools via bindAdminOps", async () => {
+		const { provider } = createProviderFixture();
+		const importMock = vi.fn(async () => ({
+			total: 1,
+			profileSlug: "default",
+			items: [{ slug: "github", action: "created" }],
+		}));
+		const listMock = vi.fn(async () => ({
+			data: [],
+			total: 0,
+			page: 1,
+			pageSize: 20,
+			totalPages: 1,
+		}));
+		provider.bindAdminOps({
+			listUpstreams: listMock,
+			findUpstreamByIdOrSlug: vi.fn(),
+			syncUpstream: vi.fn(),
+			deleteUpstream: vi.fn(),
+			bindUpstreamToProfile: vi.fn(),
+			importStdioServers: importMock as any,
+			upsertUpstream: vi.fn() as any,
+		});
+
+		const listRes = await provider.callTool("list_mcp_upstreams", {}, { ...ACTOR, isAdmin: false });
+		expect(listRes.isError).toBeUndefined();
+		expect(listMock).toHaveBeenCalledWith(1, 20);
+
+		const deniedRes = await provider.callTool(
+			"import_mcp_servers",
+			{ configJson: { mcpServers: { github: { command: "npx", args: [] } } } },
+			{ ...ACTOR, isAdmin: false },
+		);
+		expect(deniedRes.isError).toBe(true);
+		expect(deniedRes.content[0]!.text).toContain("仅管理员");
+		expect(importMock).not.toHaveBeenCalled();
+
+		const okRes = await provider.callTool(
+			"import_mcp_servers",
+			{ configJson: { mcpServers: { github: { command: "npx", args: [] } } } },
+			ACTOR,
+		);
+		expect(okRes.isError).toBeUndefined();
+		expect(importMock).toHaveBeenCalledTimes(1);
 	});
 });

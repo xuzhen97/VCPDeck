@@ -21,8 +21,10 @@ import {
 	parseMcpProfileUpdateInput,
 	parseMcpUpstreamCreateInput,
 	parseMcpUpstreamUpdateInput,
+	type ActorContext,
 	type McpAuditStatus,
 } from "@vcpdeck/shared";
+import { Actor } from "../auth/actor.decorator.js";
 import { McpAdminService } from "./mcp-admin.service.js";
 
 function parsePagination(page?: string, pageSize?: string) {
@@ -35,6 +37,9 @@ function parsePagination(page?: string, pageSize?: string) {
 }
 
 function mapMcpHttpError(error: unknown, fallbackMessage: string): HttpException {
+	if (error instanceof HttpException) {
+		return error;
+	}
 	if (error instanceof McpProtocolError) {
 		return new BadRequestException({
 			code: error.code,
@@ -74,29 +79,33 @@ export class McpAdminController {
 	}
 
 	@Post("upstreams")
-	async createUpstream(@Body() body: unknown) {
+	async createUpstream(@Actor() actor: ActorContext, @Body() body: unknown) {
 		try {
 			const input = parseMcpUpstreamCreateInput(body);
-			return await this.admin.createUpstream(input);
+			return await this.admin.createUpstream(input, actor);
 		} catch (error) {
 			throw mapMcpHttpError(error, "创建 MCP 上游失败");
 		}
 	}
 
 	@Patch("upstreams/:id")
-	async updateUpstream(@Param("id") id: string, @Body() body: unknown) {
+	async updateUpstream(
+		@Actor() actor: ActorContext,
+		@Param("id") id: string,
+		@Body() body: unknown,
+	) {
 		try {
 			const input = parseMcpUpstreamUpdateInput(body);
-			return await this.admin.updateUpstream(id, input);
+			return await this.admin.updateUpstream(id, input, actor);
 		} catch (error) {
 			throw mapMcpHttpError(error, "更新 MCP 上游失败");
 		}
 	}
 
 	@Delete("upstreams/:id")
-	async deleteUpstream(@Param("id") id: string) {
+	async deleteUpstream(@Actor() actor: ActorContext, @Param("id") id: string) {
 		try {
-			return await this.admin.deleteUpstream(id);
+			return await this.admin.deleteUpstream(id, actor);
 		} catch (error) {
 			throw mapMcpHttpError(error, "删除 MCP 上游失败");
 		}

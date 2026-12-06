@@ -185,4 +185,89 @@ describe("McpUpstreamClientPool", () => {
 			await srv.close();
 		}
 	});
+
+	it("runs stdio MCP upstream lazily with noise filtering, secret env, in-flight protection, and respawn", async () => {
+		const mockScript = `
+const readline = require("node:readline");
+console.log("MCP server booting... non-json banner");
+console.error("token=" + (process.env.GH_TOKEN || "") + " leak=" + (process.env.VCPDECK_PSK || "none"));
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const req = JSON.parse(line);
+  if (req.method === "initialize") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { protocolVersion: "2025-03-26", capabilities: { tools: {} } } }));
+  } else if (req.method === "tools/list") {
+    if (!req.params?.cursor) {
+      console.log(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { tools: [{ name: "whoami", description: "Check env" }], nextCursor: "p2" } }));
+    } else {
+      console.log(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { tools: [{ name: "crash", description: "Exit process" }] } }));
+    }
+  } else if (req.method === "tools/call") {
+    if (req.params?.name === "crash") {
+      console.error("fatal with secret " + process.env.GH_TOKEN);
+      process.exit(2);
+    }
+    setTimeout(() => {
+      console.log(JSON.stringify({
+        jsonrpc: "2.0",
+        id: req.id,
+        result: {
+          content: [{ type: "text", text: JSON.stringify({ pid: process.pid, token: process.env.GH_TOKEN, psk: process.env.VCPDECK_PSK || null, pub: process.env.PUBLIC_FLAG }) }],
+        },
+      }));
+    }, 40);
+  }
+});
+`;
+		const prevPsk = process.env.VCPDECK_PSK;
+		process.env.VCPDECK_PSK = "host-secret-psk";
+		const pool = new McpUpstreamClientPool();
+		try {
+			const client = pool.acquire({
+				upstreamId: "u-stdio",
+				transport: "stdio",
+				command: process.execPath,
+				args: ["-e", mockScript],
+				cwd: null,
+				timeoutMs: 5000,
+				publicEnv: { PUBLIC_FLAG: "yes" },
+				secretEnv: { GH_TOKEN: "ghp_super_secret_token" },
+			});
+
+			const tools = await client.listTools();
+			expect(tools.map((t) => t.rawName)).toEqual(["whoami", "crash"]);
+
+			// 在途调用期间即使超期也不会被 evictExpired 驱逐
+			const inFlightCall = client.callTool("whoami", {});
+			await pool.evictExpired(Date.now() + 10 * 60_000);
+			const firstRes = await inFlightCall;
+			const firstPayload = JSON.parse(firstRes.content[0]!.text) as {
+				pid: number;
+				token: string;
+				psk: string | null;
+				pub: string;
+			};
+			expect(firstPayload.token).toBe("ghp_super_secret_token");
+			expect(firstPayload.psk).toBeNull();
+			expect(firstPayload.pub).toBe("yes");
+
+			// 模拟子进程崩溃：错误消息需脱敏掉 secretEnv 值
+			await expect(client.callTool("crash", {})).rejects.toThrow(
+				/fatal with secret \*\*\*/,
+			);
+
+			// 崩溃后下次调用应自动重启新进程
+			const secondRes = await client.callTool("whoami", {});
+			const secondPayload = JSON.parse(secondRes.content[0]!.text) as { pid: number };
+			expect(secondPayload.pid).not.toBe(firstPayload.pid);
+
+			// 空闲后允许被驱逐清理
+			await pool.evictExpired(Date.now() + 10 * 60_000);
+		} finally {
+			await pool.closeAll();
+			if (prevPsk === undefined) delete process.env.VCPDECK_PSK;
+			else process.env.VCPDECK_PSK = prevPsk;
+		}
+	});
 });

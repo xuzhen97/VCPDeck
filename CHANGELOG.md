@@ -2,6 +2,17 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
+## [Unreleased]
+
+### Added
+
+- **MCP 网关支持 Server 本机 `stdio` 子进程上游（[ADR-0073](docs/adr/0073-mcp-server-local-stdio-upstreams.md)）**：
+  - `@vcpdeck/shared` 新增 `"stdio"` 传输、`command`/`args`/`cwd`/`publicEnv`/`secretEnv` 严格校验，以及标准 `mcpServers` JSON 解析器 `parseMcpServersJson`（默认将 `env` 归为加密凭据）。
+  - `@vcpdeck/server` 新增 `StdioUpstreamClient` 与跨平台启动/清理原语（`mcp-stdio-launcher.ts`）：按需懒启动子进程、5 分钟空闲回收与 `inFlight` 在途保护、Windows `.cmd`/`.bat` 安全包装（不用 `shell: true`）、POSIX/Win32 进程树清理、白名单环境变量隔离（屏蔽 `VCPDECK_*`/`DATABASE_URL`）、`stdout` 非 JSON 杂音容错与 `stderr` 密钥脱敏；仅 `admin` 可配置 `stdio` 上游，并受 `VCPDECK_MCP_STDIO_ENABLED` 总开关控制。
+  - `@vcpdeck/cli` 新增 `vcpdeck mcp upstreams add/update` 的 `--command`、`--arg`、`--cwd`、`--public-env`、`--secret-env-file`、`--secret-env-stdin` 及 `--from-mcp-json` 一键导入；驾驶台「MCP 网关 → 上游服务」新增 `本地子进程（Stdio）` 表单与「粘贴 `mcpServers` JSON 一键导入」面板。
+- **内建 MCP 网关自助配置工具（`builtin://vcpdeck` `58` → `64` 工具）**：
+  - 新增 `list_mcp_upstreams`、`import_mcp_servers`、`upsert_mcp_upstream`、`sync_mcp_upstream`、`delete_mcp_upstream`、`bind_mcp_profile`，通过 `McpModule.onModuleInit` 注入 `McpAdminService` 避免循环依赖；管理员 Agent 可直接通过 MCP 工具完成标准 `mcpServers` JSON 导入、加密入库、同步目录并默认绑定 `default` Profile，在 `lazy-meta` 下无需重启客户端即可于下一跳检索并调用新工具；同步更新 `skills/vcpdeck/SKILL.md`。
+
 ## [0.33.0] - 2026-12-06
 
 ### Changed

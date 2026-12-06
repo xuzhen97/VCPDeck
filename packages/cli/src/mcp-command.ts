@@ -15,6 +15,7 @@ import {
 	MCP_DEFAULT_PROFILE_SLUG,
 	parseMcpProfileCreateInput,
 	parseMcpProfileUpdateInput,
+	parseMcpServersJson,
 	parseMcpUpstreamCreateInput,
 	parseMcpUpstreamUpdateInput,
 	type McpAuditStatus,
@@ -62,8 +63,8 @@ function mcpUsage(): string {
 		"",
 		"  上游服务管理:",
 		"    vcpdeck mcp upstreams list [--env=<name>] [--json]",
-		"    vcpdeck mcp upstreams add --slug=<slug> --name=<name> --transport=streamable-http|sse --url=<url> [--description=<text>] [--timeout=<ms>] [--disabled] [--public-header=<K:V>]... [--secret-headers-file=<path> | --secret-headers-stdin] [--sync] [--env=<name>] [--json]",
-		"    vcpdeck mcp upstreams update <idOrSlug> [--name=<name>] [--description=<text>] [--transport=streamable-http|sse] [--url=<url>] [--timeout=<ms>] [--enable|--disable] [--public-header=<K:V>]... [--secret-headers-file=<path> | --secret-headers-stdin | --clear-secrets] [--env=<name>] [--json]",
+		"    vcpdeck mcp upstreams add --slug=<slug> --name=<name> --transport=streamable-http|sse|stdio [--url=<url> | --command=<cmd>] [--arg=<arg>]... [--cwd=<dir>] [--description=<text>] [--timeout=<ms>] [--disabled] [--public-header=<K:V>]... [--secret-headers-file=<path> | --secret-headers-stdin] [--public-env=<K=V>]... [--secret-env-file=<path> | --secret-env-stdin] [--from-mcp-json=<path> [--server-key=<name>]] [--sync] [--env=<name>] [--json]",
+		"    vcpdeck mcp upstreams update <idOrSlug> [--name=<name>] [--description=<text>] [--transport=streamable-http|sse|stdio] [--url=<url>] [--command=<cmd>] [--arg=<arg>]... [--cwd=<dir>] [--timeout=<ms>] [--enable|--disable] [--public-header=<K:V>]... [--secret-headers-file=<path> | --secret-headers-stdin] [--public-env=<K=V>]... [--secret-env-file=<path> | --secret-env-stdin] [--clear-secrets] [--env=<name>] [--json]",
 		"    vcpdeck mcp upstreams delete <idOrSlug> [--env=<name>] [--json]",
 		"    vcpdeck mcp upstreams sync <idOrSlug> [--env=<name>] [--json]",
 		"    vcpdeck mcp upstreams tools <idOrSlug> [--query=<text>] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
@@ -79,8 +80,8 @@ function mcpUsage(): string {
 		"    vcpdeck mcp audit [--profile=<slug>] [--upstream=<slug>] [--status=ok|error|denied] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
 		"",
 		"安全说明:",
-		"  敏感认证 Headers 只允许经 --secret-headers-file 或 --secret-headers-stdin（非 TTY 重定向）传入，",
-		"  禁止写入命令行参数；支持 JSON 对象或每行 'Key: Value' 格式。",
+		"  敏感认证 Headers 与敏感环境变量只允许经 --secret-*-file 或 --secret-*-stdin（非 TTY 重定向）传入，",
+		"  禁止写入命令行参数；Headers 支持 JSON 对象或每行 'Key: Value'，环境变量支持 JSON 对象或每行 'KEY=VALUE'。",
 	].join("\n");
 }
 
@@ -170,6 +171,58 @@ function parsePublicHeaderFlags(values: string[] | undefined): Record<string, st
 	return out;
 }
 
+function parseEnvText(raw: string): Record<string, string> {
+	const trimmed = raw.trim();
+	if (!trimmed) return {};
+	if (trimmed.startsWith("{")) {
+		const parsed = JSON.parse(trimmed) as unknown;
+		if (
+			typeof parsed !== "object" ||
+			parsed === null ||
+			Array.isArray(parsed)
+		) {
+			throw new Error("环境变量 JSON 必须是键值对象");
+		}
+		const out: Record<string, string> = {};
+		for (const [k, v] of Object.entries(parsed)) {
+			if (typeof v !== "string") {
+				throw new Error(`环境变量 ${k} 的值必须是字符串`);
+			}
+			out[k] = v;
+		}
+		return out;
+	}
+	const out: Record<string, string> = {};
+	for (const line of trimmed.split(/\r?\n/)) {
+		const item = line.trim();
+		if (!item || item.startsWith("#")) continue;
+		const idx = item.indexOf("=");
+		if (idx <= 0) {
+			throw new Error(`环境变量格式无效（需要 KEY=VALUE）: ${item}`);
+		}
+		const key = item.slice(0, idx).trim();
+		const value = item.slice(idx + 1);
+		if (!key) {
+			throw new Error(`环境变量名不能为空: ${item}`);
+		}
+		out[key] = value;
+	}
+	return out;
+}
+
+function parsePublicEnvFlags(values: string[] | undefined): Record<string, string> {
+	if (!values || values.length === 0) return {};
+	const out: Record<string, string> = {};
+	for (const raw of values) {
+		const idx = raw.indexOf("=");
+		if (idx <= 0) {
+			throw new Error(`--public-env 格式无效（需要 KEY=VALUE）: ${raw}`);
+		}
+		out[raw.slice(0, idx).trim()] = raw.slice(idx + 1);
+	}
+	return out;
+}
+
 async function readSecretHeadersFromOptions(
 	options: Record<string, string | true>,
 	context: McpCommandContext,
@@ -202,6 +255,42 @@ async function readSecretHeadersFromOptions(
 			throw new Error("stdin 未提供任何敏感 Header");
 		}
 		return headers;
+	}
+	return undefined;
+}
+
+async function readSecretEnvFromOptions(
+	options: Record<string, string | true>,
+	context: McpCommandContext,
+): Promise<Record<string, string> | null | undefined> {
+	const clear = options["clear-secrets"] === true;
+	const file = stringOption(options, "secret-env-file");
+	const fromStdin = options["secret-env-stdin"] === true;
+	const selectedCount = [clear, Boolean(file), fromStdin].filter(Boolean).length;
+	if (selectedCount > 1) {
+		throw new Error(
+			"--secret-env-file、--secret-env-stdin 与 --clear-secrets 不能同时使用",
+		);
+	}
+	if (clear) return null;
+	if (file) {
+		const raw = await readFile(file, "utf8");
+		return parseEnvText(raw);
+	}
+	if (fromStdin) {
+		const isTTY = context.stdinIsTTY ?? process.stdin.isTTY === true;
+		if (isTTY) {
+			throw new Error(
+				"--secret-env-stdin 拒绝终端交互输入；请从受限本地文件重定向传入",
+			);
+		}
+		const stdin = context.stdin ?? process.stdin;
+		const raw = await readStreamLimited(stdin);
+		const envMap = parseEnvText(raw);
+		if (Object.keys(envMap).length === 0) {
+			throw new Error("stdin 未提供任何敏感环境变量");
+		}
+		return envMap;
 	}
 	return undefined;
 }
@@ -673,9 +762,12 @@ async function runUpstreamsCommand(
 					transport: u.transport,
 					status: u.enabled ? u.healthStatus : "disabled",
 					tools: String(u.toolCount),
-					url: u.url ?? "builtin://vcpdeck",
+					target:
+						u.transport === "stdio"
+							? [u.command, ...(u.args ?? [])].filter(Boolean).join(" ")
+							: (u.url ?? "builtin://vcpdeck"),
 				})),
-				["slug", "name", "transport", "status", "tools", "url"],
+				["slug", "name", "transport", "status", "tools", "target"],
 			),
 		);
 		return;
@@ -689,32 +781,109 @@ async function runUpstreamsCommand(
 				"description",
 				"transport",
 				"url",
+				"command",
+				"cwd",
 				"timeout",
 				"secret-headers-file",
+				"secret-env-file",
+				"from-mcp-json",
+				"server-key",
 				"env",
 				"environment",
 			],
-			boolean: ["disabled", "secret-headers-stdin", "sync", "json"],
-			multiValue: ["public-header"],
+			boolean: [
+				"disabled",
+				"secret-headers-stdin",
+				"secret-env-stdin",
+				"sync",
+				"json",
+			],
+			multiValue: ["public-header", "arg", "public-env"],
 		});
+		const fromMcpJson = stringOption(parsed.options, "from-mcp-json");
+		const serverKey = stringOption(parsed.options, "server-key");
+
+		let imported:
+			| {
+					suggestedSlug: string;
+					name: string;
+					command: string;
+					args: string[];
+					cwd: string | null;
+					env: Record<string, string>;
+			  }
+			| undefined;
+		if (fromMcpJson) {
+			const rawJson = await readFile(fromMcpJson, "utf8");
+			const candidates = parseMcpServersJson(rawJson);
+			if (serverKey) {
+				imported = candidates.find(
+					(c) => c.key === serverKey || c.suggestedSlug === serverKey,
+				);
+				if (!imported) {
+					throw new Error(
+						`在 ${fromMcpJson} 中未找到 server "${serverKey}"（可用: ${candidates.map((c) => c.key).join(", ")}）`,
+					);
+				}
+			} else if (candidates.length === 1) {
+				imported = candidates[0];
+			} else {
+				throw new Error(
+					`${fromMcpJson} 包含多个 MCP 服务（${candidates.map((c) => c.key).join(", ")}），请通过 --server-key=<name> 指定`,
+				);
+			}
+		}
+
+		const transport = (stringOption(parsed.options, "transport") ??
+			(imported ? "stdio" : undefined)) as McpExternalTransport | undefined;
 		const secretHeaders = await readSecretHeadersFromOptions(
 			parsed.options,
 			context,
 		);
+		const secretEnvFromFlags = await readSecretEnvFromOptions(
+			parsed.options,
+			context,
+		);
+		const mergedSecretEnv =
+			imported || (secretEnvFromFlags && secretEnvFromFlags !== null)
+				? {
+						...(imported?.env ?? {}),
+						...(secretEnvFromFlags && secretEnvFromFlags !== null
+							? secretEnvFromFlags
+							: {}),
+					}
+				: undefined;
+
+		const isStdio = transport === "stdio";
 		const input = parseMcpUpstreamCreateInput({
-			slug: stringOption(parsed.options, "slug"),
-			name: stringOption(parsed.options, "name"),
+			slug: stringOption(parsed.options, "slug") ?? imported?.suggestedSlug,
+			name: stringOption(parsed.options, "name") ?? imported?.name,
 			...(stringOption(parsed.options, "description") !== undefined
 				? { description: stringOption(parsed.options, "description") }
 				: {}),
-			transport: stringOption(parsed.options, "transport") as McpExternalTransport,
-			url: stringOption(parsed.options, "url"),
+			transport,
+			...(isStdio
+				? {
+						command: stringOption(parsed.options, "command") ?? imported?.command,
+						args:
+							parsed.multi.arg && parsed.multi.arg.length > 0
+								? parsed.multi.arg
+								: (imported?.args ?? []),
+						cwd: stringOption(parsed.options, "cwd") ?? imported?.cwd ?? null,
+						publicEnv: parsePublicEnvFlags(parsed.multi["public-env"]),
+						...(mergedSecretEnv ? { secretEnv: mergedSecretEnv } : {}),
+					}
+				: {
+						url: stringOption(parsed.options, "url"),
+						publicHeaders: parsePublicHeaderFlags(parsed.multi["public-header"]),
+						...(secretHeaders && secretHeaders !== null
+							? { secretHeaders }
+							: {}),
+					}),
 			...(stringOption(parsed.options, "timeout") !== undefined
 				? { timeoutMs: parseIntArg(stringOption(parsed.options, "timeout"), "timeout") }
 				: {}),
 			enabled: parsed.options.disabled !== true,
-			publicHeaders: parsePublicHeaderFlags(parsed.multi["public-header"]),
-			...(secretHeaders && secretHeaders !== null ? { secretHeaders } : {}),
 		});
 		const client = await getAuthenticatedClient(parsed.options, context);
 		const created = await client.mcp.upstreams.create(input);
@@ -740,8 +909,11 @@ async function runUpstreamsCommand(
 				"description",
 				"transport",
 				"url",
+				"command",
+				"cwd",
 				"timeout",
 				"secret-headers-file",
+				"secret-env-file",
 				"env",
 				"environment",
 			],
@@ -749,22 +921,40 @@ async function runUpstreamsCommand(
 				"enable",
 				"disable",
 				"secret-headers-stdin",
+				"secret-env-stdin",
 				"clear-secrets",
 				"json",
 			],
-			multiValue: ["public-header"],
+			multiValue: ["public-header", "arg", "public-env"],
 		});
 		const targetRef = parsed.positionals[0];
 		if (!targetRef) throw new Error("请指定上游 id 或 slug");
 		if (parsed.options.enable === true && parsed.options.disable === true) {
 			throw new Error("--enable 与 --disable 不能同时使用");
 		}
-		const secretHeaders = await readSecretHeadersFromOptions(
-			parsed.options,
-			context,
-		);
+
+		const client = await getAuthenticatedClient(parsed.options, context);
+		const target = await resolveUpstreamByRef(client, targetRef);
+		const nextTransport = (stringOption(parsed.options, "transport") ??
+			target.transport) as McpExternalTransport;
+
+		const clearSecrets = parsed.options["clear-secrets"] === true;
+		const secretHeaders =
+			nextTransport === "stdio"
+				? undefined
+				: await readSecretHeadersFromOptions(parsed.options, context);
+		const secretEnv =
+			nextTransport === "stdio"
+				? await readSecretEnvFromOptions(parsed.options, context)
+				: undefined;
+		if (clearSecrets && nextTransport !== "stdio" && secretEnv !== undefined) {
+			// 互斥由下方统一处理
+		}
 		const publicHeaders = parsed.multi["public-header"]?.length
 			? parsePublicHeaderFlags(parsed.multi["public-header"])
+			: undefined;
+		const publicEnv = parsed.multi["public-env"]?.length
+			? parsePublicEnvFlags(parsed.multi["public-env"])
 			: undefined;
 
 		const patch = parseMcpUpstreamUpdateInput({
@@ -785,6 +975,13 @@ async function runUpstreamsCommand(
 			...(stringOption(parsed.options, "url") !== undefined
 				? { url: stringOption(parsed.options, "url") }
 				: {}),
+			...(stringOption(parsed.options, "command") !== undefined
+				? { command: stringOption(parsed.options, "command") }
+				: {}),
+			...(parsed.multi.arg?.length ? { args: parsed.multi.arg } : {}),
+			...(stringOption(parsed.options, "cwd") !== undefined
+				? { cwd: stringOption(parsed.options, "cwd") }
+				: {}),
 			...(stringOption(parsed.options, "timeout") !== undefined
 				? { timeoutMs: parseIntArg(stringOption(parsed.options, "timeout"), "timeout") }
 				: {}),
@@ -795,10 +992,10 @@ async function runUpstreamsCommand(
 					: {}),
 			...(publicHeaders ? { publicHeaders } : {}),
 			...(secretHeaders !== undefined ? { secretHeaders } : {}),
+			...(publicEnv ? { publicEnv } : {}),
+			...(secretEnv !== undefined ? { secretEnv } : {}),
 		});
 
-		const client = await getAuthenticatedClient(parsed.options, context);
-		const target = await resolveUpstreamByRef(client, targetRef);
 		const updated = await client.mcp.upstreams.update(target.id, patch);
 		if (parsed.options.json === true) {
 			log(JSON.stringify(updated, null, 2));

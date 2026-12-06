@@ -279,7 +279,8 @@ VCPDeck Server 内置 `McpModule`（[ADR-0068](./adr/0068-mcp-server-and-lazy-ga
 - **暴露模式（Profile 配置）**：
   - `lazy-meta`（默认省 Token）：`tools/list` 固定暴露 4 个元工具（`mcp_list_catalog`、`mcp_search_tools`、`mcp_describe_tools`、`mcp_call_tool`）与可选 `pinnedTools`。
   - `eager`：直接暴露 Profile 允许的全部工具（经 `compactedSchema` 瘦身，工具名规范为 `upstreamSlug__rawName` ≤64 字符）。
-- **管理面 REST API**：`/api/mcp-admin/upstreams`（CRUD、`/sync`、`/tools`）、`/api/mcp-admin/profiles`（CRUD、`/resolved-tools`）、`/api/mcp-admin/audit-logs`（分页均夹取 `pageSize` 1–100）。上游敏感 Header 仅以 AES-256-GCM 密文落库且永不回显；`McpAuditLog` 只记录元数据与耗时，不落入参或输出正文。
+- **管理面 REST API**：`/api/mcp-admin/upstreams`（CRUD、`/sync`、`/tools`）、`/api/mcp-admin/profiles`（CRUD、`/resolved-tools`）、`/api/mcp-admin/audit-logs`（分页均夹取 `pageSize` 1–100）。上游传输支持 `streamable-http`、`sse` 与 Server 本机 `stdio`（[ADR-0073](./adr/0073-mcp-server-local-stdio-upstreams.md)，仅 `admin` 可配置且受 `VCPDECK_MCP_STDIO_ENABLED` 开关控制）；敏感 Header 与敏感环境变量均以 AES-256-GCM 密文落库且永不回显；`McpAuditLog` 只记录元数据与耗时，不落入参或输出正文。
+- **内建网关自助工具（`builtin://vcpdeck`）**：除只读 `list_mcp_profiles`、`list_mcp_audit_logs`、`list_mcp_upstreams` 外，为管理员 Agent 提供 `import_mcp_servers`、`upsert_mcp_upstream`、`sync_mcp_upstream`、`delete_mcp_upstream`、`bind_mcp_profile`，可在无本地 Shell 环境下完成网关配置、同步与绑定，并在 `lazy-meta` 模式下立即可被后续 `mcp_search_tools` / `mcp_call_tool` 发现与调用。
 - **CLI 桥接**：`vcpdeck mcp stdio [--profile=<slug>]` 将 `stdin` NDJSON 消息转发至 `/api/mcp/:profile` 并将响应按行写回 `stdout`，用于兼容仅支持 `stdio` 的第三方客户端。
 
 ## 3. `/client` Socket.IO 协议
