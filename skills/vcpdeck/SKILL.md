@@ -34,6 +34,7 @@ node "<vcpdeck-cli>" <domain>        # 查看该命令域的完整子命令与�
 | `features` | `list` / `get` / `add` / `verify` / `update` | `list`/`get` 只读；`add`/`verify`/`update` 写操作或远程验证 | 可复用机器设施目录、调用契约与可用性验证 |
 | `tasks` & `agents` | `tasks send\|get\|list\|cancel\|answer\|events`、`agents list\|create` | 查询只读；`create`/`send`/`cancel`/`answer` 写操作 | A2A v1.0 Agent 登记、任务派发、交互答复与事件流查询 |
 | `mcp` | `stdio` / `catalog\|search\|describe\|call` / `upstreams list\|add\|update\|delete\|sync\|tools` / `profiles list\|create\|update\|delete\|preview` / `audit` | `list`/`tools`/`preview`/`catalog`/`search`/`describe`/`audit` 只读；`add`/`update`/`delete`/`sync`/`create`/`call` 写操作 | stdio MCP 协议桥接、CLI 直调网关工具、上游接入同步与网关包裁剪管理 |
+| `proxies` | `list` / `get` / `add` / `update` / `delete` / `test` / `url` / `env` | `list`/`get`/`url`/`env` 只读（`url`/`env` 含完整凭据）；`add`/`update`/`delete`/`test` 写/探测（仅 admin） | 受管 HTTP/HTTPS/SOCKS5 出站代理池管理，以及供其他程序按 slug/id 动态读取代理 URI 与环境变量 |
 | `release` | `list` / `status` / `wait` / `retry` / `upload` / `signing-status` / `seed-musl-pty` | `list`/`status`/`wait`/`signing-status` 只读；`upload`/`retry`/`seed-musl-pty` 写操作 | 发版历史查询、远程签名状态与 `musl-pty` 种子上传、`universal` / 双平台发布包上传、灰度编排与单机补更重试 |
 | `completions` | `bash` / `powershell` | 本地输出 | 生成 Shell 补全脚本 |
 
@@ -77,15 +78,19 @@ node "<vcpdeck-cli>" <domain>        # 查看该命令域的完整子命令与�
 - **Features**：在目标机实现新能力前先查 `features list --json`（跨机通用能力用 `--scope=generic`），命中直接复用。`active` 只能由成功的 `features verify` 产生，不可手写；复用前需看 `freshness`（14 天阈值：`fresh`/`stale`/`never`），`stale` 应先 `verify`；`machine` 作用域绑定特定机器，不可换机替代。
 - **Agents / Tasks（A2A v1.0）**：`agents create` 仅在 Server 登记受控 placement，目标机需预先安装对应 agent 命令；`tasks send` 派发任务，支持 `tasks events` 增量查流与 `tasks answer` 回复交互式请求。
 
-### MCP 网关（ADR-0068 / ADR-0073）
+### MCP 网关（ADR-0068 / ADR-0073 / ADR-0074 / ADR-0075）
 - `mcp stdio [--profile=<slug>] [--env=<name> | --server=<url> --token=<token>]`：把标准输入/输出的 NDJSON MCP 消息桥接到 Server `/api/mcp/<profile>`；仅限配置为第三方 MCP 客户端入口，**不要由 Agent 在普通问答中直接当作命令行工具调用**（否则会阻塞等待 stdin）。
 - **直调网关能力**：支持通过 `mcp catalog [--profile=<slug>]` → `mcp search <query>` → `mcp describe <tool...>` → `mcp call <tool> [--args-json=<json> | --args-file=<path> | --args-stdin]` 直接检索并调用已挂在网关内的工具（默认 `--profile=default`）；调用写操作工具仍须先取得用户确认。
 - **管理上游与网关包**：
-  - `mcp upstreams list|tools|add|update|delete|sync`：支持按 `id` 或 `slug` 寻址，支持 `streamable-http`、`sse` 与 Server 本机 `stdio`（仅管理员可写）；传入敏感认证 Header 或环境变量时**必须**用 `--secret-headers-file=<path>` / `--secret-headers-stdin` / `--secret-env-file=<path>` / `--secret-env-stdin`（从受限本地文件重定向，拒绝 TTY），禁止写入命令行参数；
+  - `mcp upstreams list|tools|add|update|delete|sync`：支持按 `id` 或 `slug` 寻址，支持 `streamable-http`、`sse` 与 Server 本机 `stdio`（仅管理员可写），并支持通过 `--proxy=<slug|id|none>` 为单个上游可选绑定受管出站代理；传入敏感认证 Header 或环境变量时**必须**用 `--secret-headers-file=<path>` / `--secret-headers-stdin` / `--secret-env-file=<path>` / `--secret-env-stdin`（从受限本地文件重定向，拒绝 TTY），禁止写入命令行参数；
   - `stdio` 快捷导入：`mcp upstreams add --from-mcp-json=<path> [--server-key=<name>] [--sync]` 可直接解析标准 `mcpServers` JSON 文件并自动加密其中的 `env`；手工配置支持 `--transport=stdio --command=<cmd> [--arg=<arg>]... [--cwd=<dir>] [--public-env=<K=V>]...`；
   - `mcp profiles list|preview|create|update|delete`：支持 `--bind=<upstream[:allow1,allow2][:deny1,deny2]>` 或 `--bindings-file=<path>` 组合与裁剪工具，写操作前需确认；
   - `mcp audit [--profile=<slug>] [--upstream=<slug>] [--status=ok|error|denied] [--page=<n>] [--page-size=<n>] [--json]`：只读分页/条件筛选调用元数据审计，展示分页汇总、上游、操作者与失败 `errorCode`。
-- **纯 MCP 网关自助配置（无本地 Shell 的 Agent）**：`builtin://vcpdeck` 已提供 `list_mcp_upstreams`、`import_mcp_servers`（一键导入 `mcpServers` JSON、加密 `env`、同步目录并默认挂载至 `default`）、`upsert_mcp_upstream`、`sync_mcp_upstream`、`delete_mcp_upstream`、`bind_mcp_profile`（写操作需管理员身份与用户确认）。
+- **纯 MCP 网关自助配置（无本地 Shell 的 Agent）**：`builtin://vcpdeck` 已提供 `list_mcp_upstreams`、`list_outbound_proxies`、`import_mcp_servers`（一键导入 `mcpServers` JSON、加密 `env`、同步目录并默认挂载至 `default`）、`upsert_mcp_upstream`（支持 `proxyId`）、`sync_mcp_upstream`、`delete_mcp_upstream`、`bind_mcp_profile`（写操作需管理员身份与用户确认）。
+
+### 受管出站代理池（ADR-0074）
+- 支持 `http`、`https`、`socks5`（统一按 `socks5h` 远端解析 DNS），在 Console `/settings/proxies` 或 CLI `proxies add|update|delete|test`（仅 admin）动态增删改测，不依赖宿主机环境变量。
+- **外部程序复用代理**：其它本机工具或脚本（含 Agent 自身在受控任务中按需取用代理）可通过 `proxies url <idOrSlug>`（输出单一 URI）或 `proxies env <idOrSlug> [--shell=bash|powershell|json]` 获取包含凭据的 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`；属于敏感凭据读取，严禁把返回链接粘贴进日志或提交到仓库。
 
 ### Release 与自更新（ADR-0067 `universal` 默认布局 + ADR-0071 远程签名与资产）
 1. **打包**（在 VCPDeck 仓库根目录）：`pnpm release --version=x.y.z [--env=<name>]`。默认自动凭当前 CLI Key 从 Server 远程签名并同步缺失的 `musl-pty` / 历史基线缓存（也可显式设 `VCPDECK_RELEASE_PRIVATE_KEY_PATH` / `PEM` + `--offline` 走纯本地签名）。默认产出单一通用包 `dist-release/vcpdeck-x.y.z-universal.zip`（约 19 MB）与同基线增量包 `vcpdeck-x.y.z-universal-delta-<from>.zip`（约 3 MB；`--layout=platform` 仅作应急回退）。可用 `release signing-status` 检查服务端私钥状态，或用 `release seed-musl-pty` 一次性上传本地 `musl-pty` 缓存；亦可使用 `pnpm release:ship --version=x.y.z [--env=<name>] [--scope=all|server-only]` 在预检无僵尸 Job 后一键打包上传。

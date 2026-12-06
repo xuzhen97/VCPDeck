@@ -10,6 +10,7 @@ import { createInterface, type Interface as ReadlineInterface } from "node:readl
 import {
 	MCP_ERROR_CODES,
 	MCP_PROTOCOL_VERSIONS,
+	buildOutboundProxyEnv,
 	type McpCallToolResult,
 	type McpHttpTransport,
 	type McpJsonRpcResponse,
@@ -48,6 +49,8 @@ export interface HttpUpstreamConfig {
 	url: string;
 	timeoutMs: number;
 	headers: Record<string, string>;
+	proxyUrl?: string | null;
+	fetcher?: typeof globalThis.fetch;
 }
 
 export interface StdioUpstreamConfig {
@@ -59,6 +62,8 @@ export interface StdioUpstreamConfig {
 	timeoutMs: number;
 	publicEnv: Record<string, string>;
 	secretEnv: Record<string, string>;
+	proxyUrl?: string | null;
+	proxySecret?: string | null;
 }
 
 export type UpstreamClientConfig = HttpUpstreamConfig | StdioUpstreamConfig;
@@ -648,7 +653,11 @@ export class StdioUpstreamClient implements UpstreamMcpTransport {
 		private readonly hostEnv: NodeJS.ProcessEnv = process.env,
 		private readonly platform: NodeJS.Platform = process.platform,
 	) {
-		this.secretValues = Object.values(cfg.secretEnv);
+		this.secretValues = [
+			...Object.values(cfg.secretEnv),
+			...(cfg.proxyUrl ? [cfg.proxyUrl] : []),
+			...(cfg.proxySecret ? [cfg.proxySecret, encodeURIComponent(cfg.proxySecret)] : []),
+		];
 	}
 
 	private appendStderr(chunk: Buffer | string): void {
@@ -695,10 +704,22 @@ export class StdioUpstreamClient implements UpstreamMcpTransport {
 		this.startPromise = (async () => {
 			this.closing = false;
 			this.stderrTail = "";
+			const proxyEnv = this.cfg.proxyUrl
+				? (() => {
+						const upper = buildOutboundProxyEnv(this.cfg.proxyUrl);
+						return {
+							...upper,
+							http_proxy: upper.HTTP_PROXY,
+							https_proxy: upper.HTTPS_PROXY,
+							all_proxy: upper.ALL_PROXY,
+						};
+					})()
+				: {};
 			const childEnv = buildSafeChildEnv(
 				this.hostEnv,
 				this.cfg.publicEnv,
 				this.cfg.secretEnv,
+				proxyEnv,
 			);
 			const target = resolveStdioSpawnTarget({
 				command: this.cfg.command,
@@ -1021,12 +1042,21 @@ function createTransportConfigDigest(cfg: UpstreamClientConfig): string {
 					cfg.timeoutMs,
 					cfg.publicEnv,
 					cfg.secretEnv,
+					cfg.proxyUrl ?? null,
 				]),
 			)
 			.digest("hex");
 	}
 	return createHash("sha256")
-		.update(JSON.stringify([cfg.transport, cfg.url, cfg.timeoutMs, cfg.headers]))
+		.update(
+			JSON.stringify([
+				cfg.transport,
+				cfg.url,
+				cfg.timeoutMs,
+				cfg.headers,
+				cfg.proxyUrl ?? null,
+			]),
+		)
 		.digest("hex");
 }
 
@@ -1062,8 +1092,8 @@ export class McpUpstreamClientPool {
 				cfg.transport === "stdio"
 					? new StdioUpstreamClient(cfg)
 					: cfg.transport === "sse"
-						? new LegacySseUpstreamClient(cfg, this.fetcher)
-						: new StreamableHttpUpstreamClient(cfg, this.fetcher);
+						? new LegacySseUpstreamClient(cfg, cfg.fetcher ?? this.fetcher)
+						: new StreamableHttpUpstreamClient(cfg, cfg.fetcher ?? this.fetcher);
 			entry = {
 				digest,
 				transport,

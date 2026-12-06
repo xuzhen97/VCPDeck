@@ -16,3 +16,4 @@ export * from "./tailnet.js";
 export * from "./agents.js";
 export * from "./terminal.js";
 export * from "./mcp.js";
+export * from "./proxies.js";

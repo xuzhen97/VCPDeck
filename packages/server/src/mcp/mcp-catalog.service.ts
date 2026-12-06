@@ -19,6 +19,8 @@ import {
 	type McpToolRiskLevel,
 } from "@vcpdeck/shared";
 import { PrismaService } from "../prisma/prisma.service.js";
+import { ProxyService } from "../proxy/proxy.service.js";
+import { createProxyFetch } from "../proxy/proxy-transport.js";
 import { McpBuiltinProvider } from "./mcp-builtin-provider.js";
 import {
 	loadMcpKeyCipher,
@@ -165,6 +167,7 @@ export class McpCatalogService implements OnModuleDestroy {
 			readFile(p, "utf8"),
 		@Optional() private readonly cwd: string = process.cwd(),
 		@Optional() fetcher?: typeof globalThis.fetch,
+		@Optional() @Inject(ProxyService) private readonly proxies?: ProxyService,
 	) {
 		this.pool = new McpUpstreamClientPool(fetcher);
 		this.pool.start();
@@ -172,6 +175,15 @@ export class McpCatalogService implements OnModuleDestroy {
 
 	async onModuleDestroy(): Promise<void> {
 		await this.pool.closeAll();
+	}
+
+	/** 代理变更或停用时，立即淘汰使用该代理的活跃上游连接。 */
+	async invalidateByProxyId(proxyId: string): Promise<void> {
+		const rows = await this.prisma.mcpUpstream.findMany({
+			where: { proxyId },
+			select: { id: true },
+		});
+		await Promise.all(rows.map((r) => this.pool.invalidate(r.id)));
 	}
 
 	/** 获取或按规则首次创建 MCP 根密钥 cipher；已有密文而密钥损坏/缺失时 fail closed。 */
@@ -284,12 +296,25 @@ export class McpCatalogService implements OnModuleDestroy {
 		configJson: string;
 		secretCiphertext: string | null;
 		secretKeyVersion: number | null;
+		proxyId?: string | null;
 	}): Promise<UpstreamMcpTransport> {
 		const cfg = parseUpstreamConfig(upstream.configJson);
 		const secrets = await this.decryptSecretMap(
 			upstream.secretCiphertext,
 			upstream.secretKeyVersion,
 		);
+		let resolvedProxy: Awaited<ReturnType<ProxyService["resolveInternalById"]>> =
+			null;
+		if (upstream.proxyId) {
+			if (!this.proxies) {
+				throw mcpServiceError(
+					MCP_ERROR_CODES.UPSTREAM_UNREACHABLE,
+					"出站代理服务不可用",
+					503,
+				);
+			}
+			resolvedProxy = await this.proxies.resolveInternalById(upstream.proxyId);
+		}
 		if (upstream.transport === "stdio") {
 			this.assertStdioEnabled();
 			if (!cfg.command) {
@@ -308,6 +333,8 @@ export class McpCatalogService implements OnModuleDestroy {
 				timeoutMs: cfg.timeoutMs,
 				publicEnv: cfg.publicEnv,
 				secretEnv: secrets,
+				proxyUrl: resolvedProxy?.url ?? null,
+				proxySecret: resolvedProxy?.password ?? null,
 			});
 		}
 		if (!cfg.url) {
@@ -323,6 +350,8 @@ export class McpCatalogService implements OnModuleDestroy {
 			url: cfg.url,
 			timeoutMs: cfg.timeoutMs,
 			headers: { ...cfg.publicHeaders, ...secrets },
+			proxyUrl: resolvedProxy?.url ?? null,
+			fetcher: resolvedProxy ? createProxyFetch(resolvedProxy) : undefined,
 		});
 	}
 
@@ -578,7 +607,8 @@ export class McpCatalogService implements OnModuleDestroy {
 			isAdmin?: boolean;
 			credentialId?: string | null;
 			sessionId?: string | null;
-			source?: "web" | "cli";
+			source?: "web" | "cli" | "mcp-oauth";
+			oauthProfileSlug?: string;
 			requestId?: string;
 		},
 		signal?: AbortSignal,

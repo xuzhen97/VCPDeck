@@ -63,8 +63,8 @@ function mcpUsage(): string {
 		"",
 		"  上游服务管理:",
 		"    vcpdeck mcp upstreams list [--env=<name>] [--json]",
-		"    vcpdeck mcp upstreams add --slug=<slug> --name=<name> --transport=streamable-http|sse|stdio [--url=<url> | --command=<cmd>] [--arg=<arg>]... [--cwd=<dir>] [--description=<text>] [--timeout=<ms>] [--disabled] [--public-header=<K:V>]... [--secret-headers-file=<path> | --secret-headers-stdin] [--public-env=<K=V>]... [--secret-env-file=<path> | --secret-env-stdin] [--from-mcp-json=<path> [--server-key=<name>]] [--sync] [--env=<name>] [--json]",
-		"    vcpdeck mcp upstreams update <idOrSlug> [--name=<name>] [--description=<text>] [--transport=streamable-http|sse|stdio] [--url=<url>] [--command=<cmd>] [--arg=<arg>]... [--cwd=<dir>] [--timeout=<ms>] [--enable|--disable] [--public-header=<K:V>]... [--secret-headers-file=<path> | --secret-headers-stdin] [--public-env=<K=V>]... [--secret-env-file=<path> | --secret-env-stdin] [--clear-secrets] [--env=<name>] [--json]",
+		"    vcpdeck mcp upstreams add --slug=<slug> --name=<name> --transport=streamable-http|sse|stdio [--url=<url> | --command=<cmd>] [--arg=<arg>]... [--cwd=<dir>] [--description=<text>] [--timeout=<ms>] [--proxy=<slug|id|none>] [--disabled] [--public-header=<K:V>]... [--secret-headers-file=<path> | --secret-headers-stdin] [--public-env=<K=V>]... [--secret-env-file=<path> | --secret-env-stdin] [--from-mcp-json=<path> [--server-key=<name>]] [--sync] [--env=<name>] [--json]",
+		"    vcpdeck mcp upstreams update <idOrSlug> [--name=<name>] [--description=<text>] [--transport=streamable-http|sse|stdio] [--url=<url>] [--command=<cmd>] [--arg=<arg>]... [--cwd=<dir>] [--timeout=<ms>] [--proxy=<slug|id|none>] [--enable|--disable] [--public-header=<K:V>]... [--secret-headers-file=<path> | --secret-headers-stdin] [--public-env=<K=V>]... [--secret-env-file=<path> | --secret-env-stdin] [--clear-secrets] [--env=<name>] [--json]",
 		"    vcpdeck mcp upstreams delete <idOrSlug> [--env=<name>] [--json]",
 		"    vcpdeck mcp upstreams sync <idOrSlug> [--env=<name>] [--json]",
 		"    vcpdeck mcp upstreams tools <idOrSlug> [--query=<text>] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
@@ -788,6 +788,7 @@ async function runUpstreamsCommand(
 				"secret-env-file",
 				"from-mcp-json",
 				"server-key",
+				"proxy",
 				"env",
 				"environment",
 			],
@@ -854,6 +855,9 @@ async function runUpstreamsCommand(
 					}
 				: undefined;
 
+		const proxyOpt = stringOption(parsed.options, "proxy");
+		const proxyId =
+			proxyOpt === undefined || proxyOpt === "none" ? undefined : proxyOpt;
 		const isStdio = transport === "stdio";
 		const input = parseMcpUpstreamCreateInput({
 			slug: stringOption(parsed.options, "slug") ?? imported?.suggestedSlug,
@@ -862,6 +866,7 @@ async function runUpstreamsCommand(
 				? { description: stringOption(parsed.options, "description") }
 				: {}),
 			transport,
+			...(proxyId !== undefined ? { proxyId } : {}),
 			...(isStdio
 				? {
 						command: stringOption(parsed.options, "command") ?? imported?.command,
@@ -914,6 +919,7 @@ async function runUpstreamsCommand(
 				"timeout",
 				"secret-headers-file",
 				"secret-env-file",
+				"proxy",
 				"env",
 				"environment",
 			],
@@ -957,7 +963,11 @@ async function runUpstreamsCommand(
 			? parsePublicEnvFlags(parsed.multi["public-env"])
 			: undefined;
 
+		const proxyOpt = stringOption(parsed.options, "proxy");
 		const patch = parseMcpUpstreamUpdateInput({
+			...(proxyOpt !== undefined
+				? { proxyId: proxyOpt === "none" || proxyOpt === "" ? null : proxyOpt }
+				: {}),
 			...(stringOption(parsed.options, "name") !== undefined
 				? { name: stringOption(parsed.options, "name") }
 				: {}),

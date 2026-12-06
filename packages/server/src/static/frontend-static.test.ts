@@ -34,7 +34,13 @@ describe("createFrontendFallback", () => {
 		expect(sendFile).toHaveBeenCalledTimes(1);
 	});
 
-	it.each([["/api/status"], ["/client/?EIO=4&transport=polling"], ["/app/?EIO=4"]])(
+	it.each([
+		["/api/status"],
+		["/client/?EIO=4&transport=polling"],
+		["/app/?EIO=4"],
+		["/.well-known/oauth-protected-resource"],
+		["/.well-known/oauth-authorization-server"],
+	])(
 		"%s 不拦截，交给下一处理器",
 		(path) => {
 			const { sendFile, next } = run({

@@ -2,6 +2,19 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
+## [Unreleased]
+
+### Added
+
+- **受管出站代理池与外部程序复用能力（[ADR-0074](docs/adr/0074-managed-outbound-proxies.md)）**：
+  - 新增数据库模型 `OutboundProxy` 与共享契约（[`packages/shared/src/proxy.ts`](packages/shared/src/proxy.ts)），支持 `http`、`https`、`socks5`（按 `socks5h` 强制代理侧远端 DNS 解析 `ATYP=0x03`），零新增运行时依赖；代理密码使用独立根密钥 `<VCPDECK_APP_DIR|cwd>/data/proxy/root.key`（`VCPDECK_PROXY_KEY_FILE` 只读覆盖）AES-256-GCM 加密存储且默认脱敏。
+  - 新增 `/api/proxies/*`（CRUD、连通性测试、引用计数删除保护 `PROXY_IN_USE`）与 `POST /api/proxies/:idOrSlug/resolve`（`Cache-Control: no-store`，仅放行有效 `web`/`cli` 操作者、拒绝 `mcp-oauth` 令牌），配套 `@vcpdeck/sdk` `sdk.proxies`、CLI `vcpdeck proxies list|get|add|update|delete|test|url|env` 及控制台 `/settings/proxies` 管理面板。
+- **全量 MCP 上游可选绑定出站代理（M2）**：
+  - `McpUpstream` 新增可选 `proxyId`（`onDelete: Restrict`）：远程 `streamable-http`/`sse` 上游通过 `createProxyFetch` 建立 CONNECT/SOCKS5 隧道，`stdio` 子进程按需注入 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` 并脱敏报错日志；受管代理更新或停用自动触发 `invalidateByProxyId` 清理连接池缓存；`builtin://vcpdeck` 新增只读 `list_outbound_proxies`（内建工具总数 `64` → `65`）并在 `upsert_mcp_upstream` 支持 `proxyId`；CLI `mcp upstreams add/update` 新增 `--proxy`，驾驶台「上游服务」支持选择出站代理。
+- **MCP 网关标准 OAuth 2.1 / DCR 认证服务器与可选 Google OAuth2 登录（[ADR-0075](docs/adr/0075-mcp-oauth2-dcr-and-google-login.md)）**：
+  - 与原有 Web Cookie（`vcpdeck_session`）与静态 `vcp_...` Bearer Token 完全双轨并行、零破坏性变更；`AuthGuard` 仅在 OAuth 开启且未认证请求 `/api/mcp/:profile` 时附加 RFC 9728 `WWW-Authenticate`，签发的 `vcp_oa_...` 严格绑定单个 `profileSlug`。
+  - 实现 `/.well-known/oauth-protected-resource`、`/.well-known/oauth-authorization-server`（已绕过静态资源 SPA fallback）、RFC 7591 DCR `/api/mcp/oauth/register`、PKCE `S256` `/authorize` 与 `/token`（含 Refresh Token 轮换与 RFC 7009 `/revoke`）、独立授权同意页 `/oauth/authorize`，以及「MCP 网关 → OAuth 认证」管理后台（支持启停、客户端/令牌吊销、可选 Google OAuth2 登录 + `googleProxyId` 代理绑定 + `node:crypto` 本地 JWKS RSA-SHA256 验签与邮箱白名单映射）。
+
 ## [0.34.0] - 2026-12-06
 
 ### Added

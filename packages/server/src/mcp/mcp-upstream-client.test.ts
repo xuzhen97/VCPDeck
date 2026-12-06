@@ -1,5 +1,7 @@
+import * as http from "node:http";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { describe, expect, it } from "vitest";
+import { createProxyFetch } from "../proxy/proxy-transport.js";
 import { McpUpstreamClientPool } from "./mcp-upstream-client.js";
 
 function readBody(req: IncomingMessage): Promise<string> {
@@ -268,6 +270,128 @@ rl.on("line", (line) => {
 			await pool.closeAll();
 			if (prevPsk === undefined) delete process.env.VCPDECK_PSK;
 			else process.env.VCPDECK_PSK = prevPsk;
+		}
+	});
+
+	it("routes Streamable HTTP upstream via custom proxy fetcher and injects redacted proxy env into stdio upstream", async () => {
+		const targetSrv = await startServer(async (req, res) => {
+			const body = JSON.parse(await readBody(req)) as { id?: number; method: string };
+			if (body.method === "initialize") {
+				res.setHeader("Content-Type", "application/json");
+				res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-03-26", capabilities: { tools: {} } } }));
+				return;
+			}
+			if (body.method === "notifications/initialized") {
+				res.statusCode = 202;
+				res.end();
+				return;
+			}
+			if (body.method === "tools/list") {
+				res.setHeader("Content-Type", "application/json");
+				res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "proxied_ping" }] } }));
+			}
+		});
+
+		const proxiedHits: string[] = [];
+		const proxySrv = http.createServer((req, res) => {
+			proxiedHits.push(req.url ?? "");
+			const target = new URL(req.url ?? "");
+			const fwd = http.request(
+				{
+					hostname: target.hostname,
+					port: target.port,
+					path: `${target.pathname}${target.search}`,
+					method: req.method,
+					headers: req.headers,
+				},
+				(up) => {
+					res.writeHead(up.statusCode ?? 502, up.headers);
+					up.pipe(res);
+				},
+			);
+			req.pipe(fwd);
+		});
+		await new Promise<void>((resolve) => proxySrv.listen(0, "127.0.0.1", resolve));
+		const proxyAddr = proxySrv.address();
+		if (!proxyAddr || typeof proxyAddr === "string") throw new Error("unexpected proxy address");
+
+		const fetcher = createProxyFetch({
+			protocol: "http",
+			host: "127.0.0.1",
+			port: proxyAddr.port,
+			username: null,
+			password: null,
+			url: `http://127.0.0.1:${proxyAddr.port}`,
+		});
+
+		const stdioScript = `
+const readline = require("node:readline");
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const req = JSON.parse(line);
+  if (req.method === "initialize") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { protocolVersion: "2025-03-26", capabilities: { tools: {} } } }));
+  } else if (req.method === "tools/list") {
+    console.log(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { tools: [{ name: "env_check" }] } }));
+  } else if (req.method === "tools/call") {
+    if (req.params?.name === "fail") {
+      console.error("proxy err " + process.env.HTTP_PROXY);
+      process.exit(3);
+    }
+    console.log(JSON.stringify({
+      jsonrpc: "2.0",
+      id: req.id,
+      result: { content: [{ type: "text", text: JSON.stringify({ http: process.env.HTTP_PROXY, https: process.env.HTTPS_PROXY, all: process.env.ALL_PROXY }) }] }
+    }));
+  }
+});
+`;
+		const pool = new McpUpstreamClientPool();
+		try {
+			const httpClient = pool.acquire({
+				upstreamId: "u-proxied-http",
+				transport: "streamable-http",
+				url: `${targetSrv.url}/mcp`,
+				timeoutMs: 5000,
+				headers: {},
+				proxyUrl: `http://127.0.0.1:${proxyAddr.port}`,
+				fetcher,
+			});
+			const httpTools = await httpClient.listTools();
+			expect(httpTools.map((t) => t.rawName)).toEqual(["proxied_ping"]);
+			expect(proxiedHits.length).toBeGreaterThanOrEqual(2);
+
+			const stdioClient = pool.acquire({
+				upstreamId: "u-proxied-stdio",
+				transport: "stdio",
+				command: process.execPath,
+				args: ["-e", stdioScript],
+				cwd: null,
+				timeoutMs: 5000,
+				publicEnv: {},
+				secretEnv: {},
+				proxyUrl: "http://alice:p%40ssSecret@127.0.0.1:7890",
+				proxySecret: "p@ssSecret",
+			});
+			const envRes = await stdioClient.callTool("env_check", {});
+			const parsed = JSON.parse(envRes.content[0]!.text) as {
+				http: string;
+				https: string;
+				all: string;
+			};
+			expect(parsed.http).toBe("http://alice:p%40ssSecret@127.0.0.1:7890");
+			expect(parsed.https).toBe("http://alice:p%40ssSecret@127.0.0.1:7890");
+			expect(parsed.all).toBe("http://alice:p%40ssSecret@127.0.0.1:7890");
+
+			await expect(stdioClient.callTool("fail", {})).rejects.toThrow(
+				/proxy err \*\*\*/,
+			);
+		} finally {
+			await pool.closeAll();
+			proxySrv.closeAllConnections();
+			await new Promise<void>((resolve) => proxySrv.close(() => resolve()));
+			await targetSrv.close();
 		}
 	});
 });

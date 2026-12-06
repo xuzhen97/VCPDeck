@@ -59,6 +59,8 @@ async function bootstrap() {
 	const app = await NestFactory.create<NestExpressApplication>(AppModule);
 	// 放宽 JSON 请求体至 2 MiB，供远程清单签名与历史基线写入使用（默认 100 KB 不足以容纳完整文件清单）
 	app.useBodyParser("json", { limit: "2mb" });
+	// OAuth 2.1 /token 与 /revoke 标准请求体为 application/x-www-form-urlencoded
+	app.useBodyParser("urlencoded", { extended: false, limit: "256kb" });
 
 	// socket.io 同源 CORS（SPA 单包交付：页面与 API 同源 :3001 时 /app 也放行）；
 	// 必须传入 app.getHttpServer()，否则 socket.io 会自建独立端口监听

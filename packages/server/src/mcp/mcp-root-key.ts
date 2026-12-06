@@ -17,28 +17,37 @@ const DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
 const UNAVAILABLE_MESSAGE = "MCP 根密钥不可用";
 
-function keyUnavailable(message = UNAVAILABLE_MESSAGE): Error {
-	return mcpServiceError(MCP_ERROR_CODES.KEY_UNAVAILABLE, message, 503);
-}
-
 export interface McpRootKeyOptions {
 	platform?: NodeJS.Platform;
 	restrict?: (dir: string) => Promise<boolean>;
 	randomKey?: () => Buffer;
 	currentUser?: () => string | null;
+	errorCode?: string;
+}
+
+function keyUnavailable(
+	message = UNAVAILABLE_MESSAGE,
+	code: string = MCP_ERROR_CODES.KEY_UNAVAILABLE,
+): Error {
+	return mcpServiceError(code, message, 503);
 }
 
 function pathApi(platform: NodeJS.Platform) {
 	return platform === "win32" ? win32 : posix;
 }
 
-/** 解析 MCP 根密钥路径。 */
-export function resolveMcpRootKeyPath(
+/** 解析受管根密钥路径（支持指定数据子目录与显式覆盖环境变量）。 */
+export function resolveManagedRootKeyPath(
+	config: {
+		subdir: string;
+		envVar: string;
+		errorCode?: string;
+	},
 	env: NodeJS.ProcessEnv = process.env,
 	cwd: string = process.cwd(),
 	platform: NodeJS.Platform = process.platform,
 ): string {
-	const explicit = env[MCP_KEY_FILE_ENV];
+	const explicit = env[config.envVar];
 	if (typeof explicit === "string" && explicit.length > 0) return explicit;
 	const appDir = env.VCPDECK_APP_DIR || cwd;
 	const p = pathApi(platform);
@@ -49,9 +58,30 @@ export function resolveMcpRootKeyPath(
 	const data = comparable(dataRoot);
 	const releases = comparable(releaseRoot);
 	if (data === releases || data.startsWith(`${releases}${p.sep}`)) {
-		throw keyUnavailable("MCP 根密钥数据根不得位于版本目录内");
+		throw keyUnavailable(
+			"受管根密钥数据根不得位于版本目录内",
+			config.errorCode,
+		);
 	}
-	return p.join(dataRoot, "mcp", ROOT_KEY_FILE);
+	return p.join(dataRoot, config.subdir, ROOT_KEY_FILE);
+}
+
+/** 解析 MCP 根密钥路径。 */
+export function resolveMcpRootKeyPath(
+	env: NodeJS.ProcessEnv = process.env,
+	cwd: string = process.cwd(),
+	platform: NodeJS.Platform = process.platform,
+): string {
+	return resolveManagedRootKeyPath(
+		{
+			subdir: "mcp",
+			envVar: MCP_KEY_FILE_ENV,
+			errorCode: MCP_ERROR_CODES.KEY_UNAVAILABLE,
+		},
+		env,
+		cwd,
+		platform,
+	);
 }
 
 /** 是否配置了显式只读环境变量路径。 */
@@ -214,19 +244,24 @@ export async function createMcpRootKey(
 	path: string,
 	options: McpRootKeyOptions = {},
 ): Promise<Buffer> {
+	const errorCode = options.errorCode ?? MCP_ERROR_CODES.KEY_UNAVAILABLE;
 	const platform = options.platform ?? process.platform;
 	const p = pathApi(platform);
 	const dir = p.dirname(path);
-	await assertNoSymlinkAncestors(dir, platform);
+	await assertNoSymlinkAncestors(dir, platform).catch(() => {
+		throw keyUnavailable(UNAVAILABLE_MESSAGE, errorCode);
+	});
 	await mkdir(dir, { recursive: true }).catch(() => {
-		throw keyUnavailable();
+		throw keyUnavailable(UNAVAILABLE_MESSAGE, errorCode);
 	});
 	const dirInfo = await lstat(dir).catch(() => null);
 	if (dirInfo === null || dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) {
-		throw keyUnavailable();
+		throw keyUnavailable(UNAVAILABLE_MESSAGE, errorCode);
 	}
 
-	const existing = await readMcpRootKey(path, { platform });
+	const existing = await readMcpRootKey(path, { platform }).catch(() => {
+		throw keyUnavailable(UNAVAILABLE_MESSAGE, errorCode);
+	});
 	if (existing) return existing;
 
 	const restrict =
@@ -234,12 +269,12 @@ export async function createMcpRootKey(
 		((target: string) =>
 			defaultRestrictPermissions(target, platform, options.currentUser));
 	if (!(await serializeByDir(dir, () => restrict(dir)))) {
-		throw keyUnavailable();
+		throw keyUnavailable(UNAVAILABLE_MESSAGE, errorCode);
 	}
 
 	const key = (options.randomKey ?? (() => randomBytes(MCP_ROOT_KEY_BYTES)))();
 	if (key.length !== MCP_ROOT_KEY_BYTES) {
-		throw keyUnavailable();
+		throw keyUnavailable(UNAVAILABLE_MESSAGE, errorCode);
 	}
 	const payload = `${key.toString("base64")}\n`;
 	const temp = p.join(dir, `.root.key.${randomBytes(8).toString("hex")}.tmp`);
@@ -255,21 +290,21 @@ export async function createMcpRootKey(
 		} catch {
 			const winner = await readMcpRootKey(path, { platform });
 			if (winner) return winner;
-			throw keyUnavailable();
+			throw keyUnavailable(UNAVAILABLE_MESSAGE, errorCode);
 		}
 		const published = await readMcpRootKey(path, { platform });
 		if (!published || !published.equals(key)) {
-			throw keyUnavailable();
+			throw keyUnavailable(UNAVAILABLE_MESSAGE, errorCode);
 		}
 		return published;
 	} catch (error) {
 		if (
 			error instanceof Error &&
-			(error as { code?: string }).code === MCP_ERROR_CODES.KEY_UNAVAILABLE
+			(error as { code?: string }).code === errorCode
 		) {
 			throw error;
 		}
-		throw keyUnavailable();
+		throw keyUnavailable(UNAVAILABLE_MESSAGE, errorCode);
 	} finally {
 		await handle?.close().catch(() => {});
 		await rm(temp, { force: true }).catch(() => {});

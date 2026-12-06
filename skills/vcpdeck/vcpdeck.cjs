@@ -5061,6 +5061,20 @@ var require_mcp = __commonJS({
       }
       return out;
     }
+    function parseOptionalProxyId(raw) {
+      if (raw === void 0)
+        return void 0;
+      if (raw === null || raw === "")
+        return null;
+      if (typeof raw !== "string") {
+        throw new McpProtocolError("proxyId \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6216 null", -32602);
+      }
+      const trimmed = raw.trim();
+      if (trimmed.length > 128 || /[\r\n\0]/.test(trimmed)) {
+        throw new McpProtocolError("proxyId \u683C\u5F0F\u65E0\u6548", -32602);
+      }
+      return trimmed;
+    }
     function parseMcpUpstreamCreateInput2(raw) {
       if (!isPlainObject(raw)) {
         throw new McpProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61", -32602);
@@ -5076,6 +5090,7 @@ var require_mcp = __commonJS({
       }
       const transport = raw.transport;
       const enabled = parseOptionalBoolean(raw.enabled, "enabled") ?? true;
+      const proxyId = parseOptionalProxyId(raw.proxyId) ?? null;
       if (transport === "stdio") {
         if (raw.url !== void 0 && raw.url !== null && raw.url !== "") {
           throw new McpProtocolError("stdio \u4E0A\u6E38\u4E0D\u5141\u8BB8\u8BBE\u7F6E url", -32602);
@@ -5101,7 +5116,8 @@ var require_mcp = __commonJS({
           timeoutMs: timeoutMs2,
           enabled,
           publicEnv,
-          secretEnv
+          secretEnv,
+          proxyId
         };
       }
       const hasStdioFields = raw.command !== void 0 || Array.isArray(raw.args) && raw.args.length > 0 || raw.cwd !== void 0 && raw.cwd !== null && raw.cwd !== "" || isPlainObject(raw.publicEnv) && Object.keys(raw.publicEnv).length > 0 || isPlainObject(raw.secretEnv) && Object.keys(raw.secretEnv).length > 0;
@@ -5121,7 +5137,8 @@ var require_mcp = __commonJS({
         timeoutMs,
         enabled,
         publicHeaders,
-        secretHeaders
+        secretHeaders,
+        proxyId
       };
     }
     function parseMcpUpstreamUpdateInput2(raw) {
@@ -5170,6 +5187,10 @@ var require_mcp = __commonJS({
       }
       if (raw.secretEnv !== void 0) {
         out.secretEnv = raw.secretEnv === null ? null : parseEnvMap(raw.secretEnv, "secretEnv");
+      }
+      const proxyId = parseOptionalProxyId(raw.proxyId);
+      if (proxyId !== void 0) {
+        out.proxyId = proxyId;
       }
       if (out.transport === "stdio" && out.url !== void 0) {
         throw new McpProtocolError("stdio \u4E0A\u6E38\u4E0D\u5141\u8BB8\u8BBE\u7F6E url", -32602);
@@ -5269,6 +5290,452 @@ var require_mcp = __commonJS({
         method: raw.method,
         ...params !== void 0 ? { params } : {}
       };
+    }
+  }
+});
+
+// ../shared/dist/mcp-oauth.js
+var require_mcp_oauth = __commonJS({
+  "../shared/dist/mcp-oauth.js"(exports2) {
+    "use strict";
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.MCP_OAUTH_ERROR_CODES = void 0;
+    exports2.isAllowedOAuthRedirectUri = isAllowedOAuthRedirectUri;
+    exports2.parseOptionalPublicOrigin = parseOptionalPublicOrigin;
+    exports2.parseGoogleEmailBindings = parseGoogleEmailBindings;
+    exports2.parseMcpOAuthConfigUpdateInput = parseMcpOAuthConfigUpdateInput;
+    exports2.MCP_OAUTH_ERROR_CODES = {
+      DISABLED: "MCP_OAUTH_DISABLED",
+      INVALID_REQUEST: "invalid_request",
+      INVALID_CLIENT: "invalid_client",
+      INVALID_GRANT: "invalid_grant",
+      UNAUTHORIZED_CLIENT: "unauthorized_client",
+      UNSUPPORTED_GRANT_TYPE: "unsupported_grant_type",
+      ACCESS_DENIED: "access_denied",
+      GOOGLE_DISABLED: "MCP_OAUTH_GOOGLE_DISABLED",
+      GOOGLE_FORBIDDEN: "MCP_OAUTH_GOOGLE_FORBIDDEN"
+    };
+    function isPlainObject(value2) {
+      return typeof value2 === "object" && value2 !== null && !Array.isArray(value2);
+    }
+    function isAllowedOAuthRedirectUri(raw) {
+      if (typeof raw !== "string")
+        return false;
+      const trimmed = raw.trim();
+      if (trimmed.length === 0 || trimmed.length > 2048 || /[\r\n\0]/.test(trimmed)) {
+        return false;
+      }
+      let parsed;
+      try {
+        parsed = new URL(trimmed);
+      } catch {
+        return false;
+      }
+      if (parsed.hash)
+        return false;
+      if (parsed.protocol === "https:")
+        return true;
+      if (parsed.protocol === "http:" && (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1" || parsed.hostname === "[::1]")) {
+        return true;
+      }
+      return false;
+    }
+    function parseOptionalPublicOrigin(raw) {
+      if (raw === void 0 || raw === null)
+        return null;
+      if (typeof raw !== "string") {
+        throw new Error("publicOrigin \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6216 null");
+      }
+      const trimmed = raw.trim();
+      if (trimmed.length === 0)
+        return null;
+      let parsed;
+      try {
+        parsed = new URL(trimmed);
+      } catch {
+        throw new Error("publicOrigin \u5FC5\u987B\u662F\u5408\u6CD5 URL Origin");
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        throw new Error("publicOrigin \u4EC5\u652F\u6301 http \u6216 https");
+      }
+      return parsed.origin;
+    }
+    function parseGoogleEmailBindings(raw) {
+      if (!Array.isArray(raw)) {
+        throw new Error("googleAllowedEmails \u5FC5\u987B\u662F\u6570\u7EC4");
+      }
+      if (raw.length > 100) {
+        throw new Error("googleAllowedEmails \u6700\u591A 100 \u6761");
+      }
+      const seen = /* @__PURE__ */ new Set();
+      const out = [];
+      for (const item of raw) {
+        if (!isPlainObject(item)) {
+          throw new Error("googleAllowedEmails \u5143\u7D20\u5FC5\u987B\u662F\u5BF9\u8C61");
+        }
+        if (typeof item.email !== "string" || typeof item.identityId !== "string") {
+          throw new Error("\u6BCF\u6761\u6620\u5C04\u5FC5\u987B\u5305\u542B\u5B57\u7B26\u4E32 email \u4E0E identityId");
+        }
+        const email = item.email.trim().toLowerCase();
+        const identityId = item.identityId.trim();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          throw new Error(`\u90AE\u7BB1\u683C\u5F0F\u65E0\u6548: ${email}`);
+        }
+        if (identityId.length === 0 || identityId.length > 128) {
+          throw new Error("identityId \u65E0\u6548");
+        }
+        if (seen.has(email))
+          continue;
+        seen.add(email);
+        out.push({ email, identityId });
+      }
+      return out;
+    }
+    function parseMcpOAuthConfigUpdateInput(raw) {
+      if (!isPlainObject(raw)) {
+        throw new Error("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61");
+      }
+      const out = {};
+      if (raw.enabled !== void 0) {
+        if (typeof raw.enabled !== "boolean")
+          throw new Error("enabled \u5FC5\u987B\u662F\u5E03\u5C14\u503C");
+        out.enabled = raw.enabled;
+      }
+      if (raw.publicOrigin !== void 0) {
+        out.publicOrigin = parseOptionalPublicOrigin(raw.publicOrigin);
+      }
+      if (raw.allowDynamicRegistration !== void 0) {
+        if (typeof raw.allowDynamicRegistration !== "boolean") {
+          throw new Error("allowDynamicRegistration \u5FC5\u987B\u662F\u5E03\u5C14\u503C");
+        }
+        out.allowDynamicRegistration = raw.allowDynamicRegistration;
+      }
+      if (raw.accessTokenTtlSec !== void 0) {
+        if (typeof raw.accessTokenTtlSec !== "number" || !Number.isInteger(raw.accessTokenTtlSec) || raw.accessTokenTtlSec < 300 || raw.accessTokenTtlSec > 86400) {
+          throw new Error("accessTokenTtlSec \u5FC5\u987B\u662F 300\u201386400 \u4E4B\u95F4\u7684\u6574\u6570");
+        }
+        out.accessTokenTtlSec = raw.accessTokenTtlSec;
+      }
+      if (raw.refreshTokenTtlSec !== void 0) {
+        if (typeof raw.refreshTokenTtlSec !== "number" || !Number.isInteger(raw.refreshTokenTtlSec) || raw.refreshTokenTtlSec < 3600 || raw.refreshTokenTtlSec > 31536e3) {
+          throw new Error("refreshTokenTtlSec \u5FC5\u987B\u662F 3600\u201331536000 \u4E4B\u95F4\u7684\u6574\u6570");
+        }
+        out.refreshTokenTtlSec = raw.refreshTokenTtlSec;
+      }
+      if (raw.googleEnabled !== void 0) {
+        if (typeof raw.googleEnabled !== "boolean") {
+          throw new Error("googleEnabled \u5FC5\u987B\u662F\u5E03\u5C14\u503C");
+        }
+        out.googleEnabled = raw.googleEnabled;
+      }
+      if (raw.googleClientId !== void 0) {
+        if (raw.googleClientId === null || raw.googleClientId === "") {
+          out.googleClientId = null;
+        } else if (typeof raw.googleClientId === "string") {
+          const trimmed = raw.googleClientId.trim();
+          if (trimmed.length > 256 || /[\r\n\0]/.test(trimmed)) {
+            throw new Error("googleClientId \u683C\u5F0F\u65E0\u6548");
+          }
+          out.googleClientId = trimmed;
+        } else {
+          throw new Error("googleClientId \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6216 null");
+        }
+      }
+      if (raw.googleClientSecret !== void 0) {
+        if (raw.googleClientSecret === null || raw.googleClientSecret === "") {
+          out.googleClientSecret = null;
+        } else if (typeof raw.googleClientSecret === "string") {
+          if (raw.googleClientSecret.length > 512 || /[\r\n\0]/.test(raw.googleClientSecret)) {
+            throw new Error("googleClientSecret \u683C\u5F0F\u65E0\u6548");
+          }
+          out.googleClientSecret = raw.googleClientSecret;
+        } else {
+          throw new Error("googleClientSecret \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6216 null");
+        }
+      }
+      if (raw.googleAllowedEmails !== void 0) {
+        out.googleAllowedEmails = parseGoogleEmailBindings(raw.googleAllowedEmails);
+      }
+      if (raw.googleProxyId !== void 0) {
+        if (raw.googleProxyId === null || raw.googleProxyId === "") {
+          out.googleProxyId = null;
+        } else if (typeof raw.googleProxyId === "string") {
+          const trimmed = raw.googleProxyId.trim();
+          if (trimmed.length > 128 || /[\r\n\0]/.test(trimmed)) {
+            throw new Error("googleProxyId \u683C\u5F0F\u65E0\u6548");
+          }
+          out.googleProxyId = trimmed;
+        } else {
+          throw new Error("googleProxyId \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6216 null");
+        }
+      }
+      return out;
+    }
+  }
+});
+
+// ../shared/dist/proxy.js
+var require_proxy = __commonJS({
+  "../shared/dist/proxy.js"(exports2) {
+    "use strict";
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.ProxyProtocolError = exports2.PROXY_LIMITS = exports2.PROXY_ERROR_CODES = exports2.OUTBOUND_PROXY_PROTOCOLS = void 0;
+    exports2.isValidProxySlug = isValidProxySlug;
+    exports2.validateProxyHost = validateProxyHost;
+    exports2.parseOutboundProxyCreateInput = parseOutboundProxyCreateInput2;
+    exports2.parseOutboundProxyUpdateInput = parseOutboundProxyUpdateInput2;
+    exports2.parseOutboundProxyTestInput = parseOutboundProxyTestInput2;
+    exports2.buildOutboundProxyUrl = buildOutboundProxyUrl;
+    exports2.buildOutboundProxyEnv = buildOutboundProxyEnv;
+    exports2.redactProxyUrl = redactProxyUrl;
+    exports2.OUTBOUND_PROXY_PROTOCOLS = ["http", "https", "socks5"];
+    exports2.PROXY_ERROR_CODES = {
+      INVALID_INPUT: "PROXY_INVALID_INPUT",
+      NOT_FOUND: "PROXY_NOT_FOUND",
+      SLUG_CONFLICT: "PROXY_SLUG_CONFLICT",
+      IN_USE: "PROXY_IN_USE",
+      DISABLED: "PROXY_DISABLED",
+      KEY_UNAVAILABLE: "PROXY_KEY_UNAVAILABLE",
+      TEST_FAILED: "PROXY_TEST_FAILED",
+      ADMIN_REQUIRED: "PROXY_ADMIN_REQUIRED"
+    };
+    exports2.PROXY_LIMITS = {
+      slugPattern: /^[a-z][a-z0-9_-]{0,31}$/,
+      maxSlugLength: 32,
+      maxNameLength: 80,
+      maxDescriptionLength: 500,
+      maxHostLength: 255,
+      maxUsernameLength: 128,
+      maxPasswordLength: 512,
+      minPort: 1,
+      maxPort: 65535,
+      defaultTestUrl: "https://www.gstatic.com/generate_204",
+      maxTestUrlLength: 2048
+    };
+    var ProxyProtocolError = class extends Error {
+      code = exports2.PROXY_ERROR_CODES.INVALID_INPUT;
+      constructor(message) {
+        super(message);
+        this.name = "ProxyProtocolError";
+      }
+    };
+    exports2.ProxyProtocolError = ProxyProtocolError;
+    function isPlainObject(value2) {
+      return typeof value2 === "object" && value2 !== null && !Array.isArray(value2);
+    }
+    function isValidProxySlug(value2) {
+      return typeof value2 === "string" && exports2.PROXY_LIMITS.slugPattern.test(value2) && !value2.includes("__");
+    }
+    function parseProxySlug(raw) {
+      if (typeof raw !== "string") {
+        throw new ProxyProtocolError("slug \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+      }
+      const trimmed = raw.trim();
+      if (!isValidProxySlug(trimmed)) {
+        throw new ProxyProtocolError("slug \u5FC5\u987B\u4EE5\u5C0F\u5199\u5B57\u6BCD\u5F00\u5934\uFF0C\u4EC5\u542B\u5C0F\u5199\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u4E0B\u5212\u7EBF\u548C\u77ED\u6A2A\u7EBF\uFF0C\u4E14\u4E0D\u80FD\u5305\u542B '__'\uFF08\u6700\u957F 32 \u4F4D\uFF09");
+      }
+      return trimmed;
+    }
+    function parseRequiredText(raw, field, maxLen) {
+      if (typeof raw !== "string") {
+        throw new ProxyProtocolError(`${field} \u5FC5\u987B\u662F\u5B57\u7B26\u4E32`);
+      }
+      const trimmed = raw.trim();
+      if (trimmed.length === 0 || trimmed.length > maxLen) {
+        throw new ProxyProtocolError(`${field} \u957F\u5EA6\u5FC5\u987B\u5728 1 \u5230 ${maxLen} \u4E4B\u95F4`);
+      }
+      if (/[\r\n\0]/.test(trimmed)) {
+        throw new ProxyProtocolError(`${field} \u4E0D\u80FD\u5305\u542B\u6362\u884C\u6216\u63A7\u5236\u5B57\u7B26`);
+      }
+      return trimmed;
+    }
+    function parseOptionalDescription(raw) {
+      if (raw === void 0 || raw === null)
+        return "";
+      if (typeof raw !== "string") {
+        throw new ProxyProtocolError("description \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+      }
+      const trimmed = raw.trim();
+      if (trimmed.length > exports2.PROXY_LIMITS.maxDescriptionLength) {
+        throw new ProxyProtocolError(`description \u6700\u957F ${exports2.PROXY_LIMITS.maxDescriptionLength} \u5B57\u7B26`);
+      }
+      return trimmed;
+    }
+    function parseProtocol(raw) {
+      if (typeof raw !== "string" || !exports2.OUTBOUND_PROXY_PROTOCOLS.includes(raw)) {
+        throw new ProxyProtocolError(`protocol \u5FC5\u987B\u662F ${exports2.OUTBOUND_PROXY_PROTOCOLS.join("\u3001")}`);
+      }
+      return raw;
+    }
+    function validateProxyHost(raw) {
+      const host = parseRequiredText(raw, "host", exports2.PROXY_LIMITS.maxHostLength);
+      if (host.includes("://") || /[\s/@?#\\]/.test(host) || host.startsWith("-")) {
+        throw new ProxyProtocolError("host \u53EA\u80FD\u586B\u5199\u4E3B\u673A\u540D\u6216 IP \u5730\u5740\uFF0C\u4E0D\u80FD\u5305\u542B\u534F\u8BAE\u524D\u7F00\u3001\u7A7A\u683C\u3001@ \u6216\u8DEF\u5F84");
+      }
+      return host;
+    }
+    function parsePort2(raw) {
+      const port = typeof raw === "string" ? Number(raw.trim()) : raw;
+      if (typeof port !== "number" || !Number.isInteger(port) || port < exports2.PROXY_LIMITS.minPort || port > exports2.PROXY_LIMITS.maxPort) {
+        throw new ProxyProtocolError(`port \u5FC5\u987B\u662F ${exports2.PROXY_LIMITS.minPort}\u2013${exports2.PROXY_LIMITS.maxPort} \u4E4B\u95F4\u7684\u6574\u6570`);
+      }
+      return port;
+    }
+    function parseOptionalUsername(raw) {
+      if (raw === void 0 || raw === null)
+        return null;
+      if (typeof raw !== "string") {
+        throw new ProxyProtocolError("username \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6216 null");
+      }
+      const trimmed = raw.trim();
+      if (trimmed.length === 0)
+        return null;
+      if (trimmed.length > exports2.PROXY_LIMITS.maxUsernameLength || /[\r\n\0]/.test(trimmed)) {
+        throw new ProxyProtocolError(`username \u957F\u5EA6\u4E0D\u80FD\u8D85\u8FC7 ${exports2.PROXY_LIMITS.maxUsernameLength} \u4E14\u4E0D\u80FD\u542B\u63A7\u5236\u5B57\u7B26`);
+      }
+      return trimmed;
+    }
+    function parseOptionalPassword(raw) {
+      if (raw === void 0 || raw === null)
+        return null;
+      if (typeof raw !== "string") {
+        throw new ProxyProtocolError("password \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6216 null");
+      }
+      if (raw.length === 0)
+        return null;
+      if (raw.length > exports2.PROXY_LIMITS.maxPasswordLength || /[\r\n\0]/.test(raw)) {
+        throw new ProxyProtocolError(`password \u957F\u5EA6\u4E0D\u80FD\u8D85\u8FC7 ${exports2.PROXY_LIMITS.maxPasswordLength} \u4E14\u4E0D\u80FD\u542B\u63A7\u5236\u5B57\u7B26`);
+      }
+      return raw;
+    }
+    function parseOptionalBoolean(raw, field) {
+      if (raw === void 0)
+        return void 0;
+      if (typeof raw !== "boolean") {
+        throw new ProxyProtocolError(`${field} \u5FC5\u987B\u662F\u5E03\u5C14\u503C`);
+      }
+      return raw;
+    }
+    function parseOutboundProxyCreateInput2(raw) {
+      if (!isPlainObject(raw)) {
+        throw new ProxyProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61");
+      }
+      const slug = parseProxySlug(raw.slug);
+      const name = parseRequiredText(raw.name, "name", exports2.PROXY_LIMITS.maxNameLength);
+      const description = parseOptionalDescription(raw.description);
+      const protocol4 = parseProtocol(raw.protocol);
+      const host = validateProxyHost(raw.host);
+      const port = parsePort2(raw.port);
+      const username = parseOptionalUsername(raw.username);
+      const password = parseOptionalPassword(raw.password);
+      if (password !== null && username === null) {
+        throw new ProxyProtocolError("\u8BBE\u7F6E\u4EE3\u7406\u5BC6\u7801\u65F6\u5FC5\u987B\u540C\u65F6\u63D0\u4F9B username");
+      }
+      const enabled = parseOptionalBoolean(raw.enabled, "enabled") ?? true;
+      return {
+        slug,
+        name,
+        description,
+        protocol: protocol4,
+        host,
+        port,
+        username,
+        password,
+        enabled
+      };
+    }
+    function parseOutboundProxyUpdateInput2(raw) {
+      if (!isPlainObject(raw)) {
+        throw new ProxyProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61");
+      }
+      const out = {};
+      if (raw.name !== void 0) {
+        out.name = parseRequiredText(raw.name, "name", exports2.PROXY_LIMITS.maxNameLength);
+      }
+      if (raw.description !== void 0) {
+        out.description = parseOptionalDescription(raw.description);
+      }
+      if (raw.protocol !== void 0) {
+        out.protocol = parseProtocol(raw.protocol);
+      }
+      if (raw.host !== void 0) {
+        out.host = validateProxyHost(raw.host);
+      }
+      if (raw.port !== void 0) {
+        out.port = parsePort2(raw.port);
+      }
+      if (raw.username !== void 0) {
+        out.username = parseOptionalUsername(raw.username);
+      }
+      if (raw.password !== void 0) {
+        out.password = parseOptionalPassword(raw.password);
+      }
+      if (raw.enabled !== void 0) {
+        out.enabled = parseOptionalBoolean(raw.enabled, "enabled");
+      }
+      return out;
+    }
+    function parseOutboundProxyTestInput2(raw) {
+      if (raw === void 0 || raw === null)
+        return {};
+      if (!isPlainObject(raw)) {
+        throw new ProxyProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61");
+      }
+      if (raw.targetUrl === void 0 || raw.targetUrl === null || raw.targetUrl === "") {
+        return {};
+      }
+      if (typeof raw.targetUrl !== "string") {
+        throw new ProxyProtocolError("targetUrl \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+      }
+      const trimmed = raw.targetUrl.trim();
+      if (trimmed.length > exports2.PROXY_LIMITS.maxTestUrlLength) {
+        throw new ProxyProtocolError("targetUrl \u8FC7\u957F");
+      }
+      let parsed;
+      try {
+        parsed = new URL(trimmed);
+      } catch {
+        throw new ProxyProtocolError("targetUrl \u683C\u5F0F\u65E0\u6548");
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        throw new ProxyProtocolError("targetUrl \u4EC5\u652F\u6301 http \u6216 https \u534F\u8BAE");
+      }
+      if (parsed.username || parsed.password) {
+        throw new ProxyProtocolError("targetUrl \u4E0D\u5141\u8BB8\u643A\u5E26\u5185\u5D4C\u51ED\u636E");
+      }
+      return { targetUrl: parsed.toString() };
+    }
+    function buildOutboundProxyUrl(params) {
+      const scheme = params.protocol === "socks5" ? "socks5h" : params.protocol;
+      const formattedHost = params.host.includes(":") && !params.host.startsWith("[") ? `[${params.host}]` : params.host;
+      let auth = "";
+      if (params.username) {
+        auth = encodeURIComponent(params.username);
+        if (params.password) {
+          auth += `:${encodeURIComponent(params.password)}`;
+        }
+        auth += "@";
+      }
+      return `${scheme}://${auth}${formattedHost}:${params.port}`;
+    }
+    function buildOutboundProxyEnv(proxyUrl) {
+      return {
+        HTTP_PROXY: proxyUrl,
+        HTTPS_PROXY: proxyUrl,
+        ALL_PROXY: proxyUrl
+      };
+    }
+    function redactProxyUrl(rawUrl) {
+      try {
+        const parsed = new URL(rawUrl);
+        if (parsed.username || parsed.password) {
+          parsed.username = parsed.username ? "***" : "";
+          parsed.password = parsed.password ? "***" : "";
+        }
+        return parsed.toString();
+      } catch {
+        return rawUrl.replace(/\/\/[^/@]+@/g, "//***:***@");
+      }
     }
   }
 });
@@ -5881,6 +6348,8 @@ var require_dist = __commonJS({
     __exportStar(require_acp(), exports2);
     __exportStar(require_task_client(), exports2);
     __exportStar(require_mcp(), exports2);
+    __exportStar(require_mcp_oauth(), exports2);
+    __exportStar(require_proxy(), exports2);
   }
 });
 
@@ -6704,11 +7173,49 @@ function createMcpApi(client) {
         const qs = params.toString();
         return client.request("GET", `/api/mcp-admin/audit-logs${qs ? `?${qs}` : ""}`, void 0, signal);
       }
+    },
+    oauth: {
+      getConfig: (signal) => client.request("GET", "/api/mcp-admin/oauth/config", void 0, signal),
+      updateConfig: (input, signal) => client.request("PUT", "/api/mcp-admin/oauth/config", input, signal),
+      listClients: (signal) => client.request("GET", "/api/mcp-admin/oauth/clients", void 0, signal),
+      deleteClient: (clientId, signal) => client.request("DELETE", `/api/mcp-admin/oauth/clients/${encodeURIComponent(clientId)}`, void 0, signal),
+      listTokens: (signal) => client.request("GET", "/api/mcp-admin/oauth/tokens", void 0, signal),
+      revokeToken: (tokenId, signal) => client.request("DELETE", `/api/mcp-admin/oauth/tokens/${encodeURIComponent(tokenId)}`, void 0, signal),
+      getAuthorizeTx: (txId, signal) => client.request("GET", `/api/mcp/oauth/tx/${encodeURIComponent(txId)}`, void 0, signal),
+      approveAuthorizeTx: (txId, signal) => client.request("POST", "/api/mcp/oauth/authorize/approve", { txId }, signal),
+      denyAuthorizeTx: (txId, signal) => client.request("POST", "/api/mcp/oauth/authorize/deny", { txId }, signal)
     }
   };
 }
 var init_mcp = __esm({
   "../sdk/dist/mcp.js"() {
+    "use strict";
+  }
+});
+
+// ../sdk/dist/proxies.js
+function createProxiesApi(client) {
+  return {
+    list: (options, signal) => {
+      const params = new URLSearchParams();
+      if (options?.page)
+        params.set("page", String(options.page));
+      if (options?.pageSize)
+        params.set("pageSize", String(options.pageSize));
+      const qs = params.toString();
+      return client.request("GET", `/api/proxies${qs ? `?${qs}` : ""}`, void 0, signal);
+    },
+    get: (idOrSlug, signal) => client.request("GET", `/api/proxies/${encodeURIComponent(idOrSlug)}`, void 0, signal),
+    create: (input, signal) => client.request("POST", "/api/proxies", input, signal),
+    update: (idOrSlug, input, signal) => client.request("PATCH", `/api/proxies/${encodeURIComponent(idOrSlug)}`, input, signal),
+    delete: (idOrSlug, signal) => client.request("DELETE", `/api/proxies/${encodeURIComponent(idOrSlug)}`, void 0, signal),
+    test: (idOrSlug, input, signal) => client.request("POST", `/api/proxies/${encodeURIComponent(idOrSlug)}/test`, input ?? {}, signal),
+    /** 显式解析可用代理 URL 与环境变量映射供外部程序复用。 */
+    resolve: (idOrSlug, signal) => client.request("POST", `/api/proxies/${encodeURIComponent(idOrSlug)}/resolve`, {}, signal)
+  };
+}
+var init_proxies = __esm({
+  "../sdk/dist/proxies.js"() {
     "use strict";
   }
 });
@@ -6751,6 +7258,7 @@ var init_client = __esm({
     init_terminal();
     init_agents();
     init_mcp();
+    init_proxies();
     VcpDeckApiError = class extends Error {
       status;
       code;
@@ -6791,6 +7299,8 @@ var init_client = __esm({
       tailnet;
       /** MCP Server 与懒加载网关管理（ADR-0068）。 */
       mcp;
+      /** 受管出站代理池（ADR-0074）。 */
+      proxies;
       /** Remote Dev Session（ADR-0058）。 */
       health = {
         get: (signal) => this.request("GET", "/api/health", void 0, signal)
@@ -6817,6 +7327,7 @@ var init_client = __esm({
         this.agents = createAgentsApi(this);
         this.tailnet = createTailnetApi(this);
         this.mcp = createMcpApi(this);
+        this.proxies = createProxiesApi(this);
       }
       /** 发起 JSON REST 请求并归一化失败响应。 */
       async request(method, path, body, signal) {
@@ -6896,6 +7407,7 @@ var init_dist = __esm({
     init_agents();
     init_terminal();
     init_mcp();
+    init_proxies();
   }
 });
 
@@ -17054,6 +17566,7 @@ var init_completions_command = __esm({
       frp: ["instances", "mappings", "mapping"],
       storage: ["status"],
       mcp: ["stdio", "catalog", "search", "describe", "call", "upstreams", "profiles", "audit"],
+      proxies: ["list", "get", "url", "env", "add", "update", "delete", "test"],
       release: ["list", "status", "wait", "upload", "retry", "signing-status", "seed-musl-pty"],
       completions: ["bash", "powershell"]
     };
@@ -17777,8 +18290,8 @@ function mcpUsage() {
     "",
     "  \u4E0A\u6E38\u670D\u52A1\u7BA1\u7406:",
     "    vcpdeck mcp upstreams list [--env=<name>] [--json]",
-    "    vcpdeck mcp upstreams add --slug=<slug> --name=<name> --transport=streamable-http|sse|stdio [--url=<url> | --command=<cmd>] [--arg=<arg>]... [--cwd=<dir>] [--description=<text>] [--timeout=<ms>] [--disabled] [--public-header=<K:V>]... [--secret-headers-file=<path> | --secret-headers-stdin] [--public-env=<K=V>]... [--secret-env-file=<path> | --secret-env-stdin] [--from-mcp-json=<path> [--server-key=<name>]] [--sync] [--env=<name>] [--json]",
-    "    vcpdeck mcp upstreams update <idOrSlug> [--name=<name>] [--description=<text>] [--transport=streamable-http|sse|stdio] [--url=<url>] [--command=<cmd>] [--arg=<arg>]... [--cwd=<dir>] [--timeout=<ms>] [--enable|--disable] [--public-header=<K:V>]... [--secret-headers-file=<path> | --secret-headers-stdin] [--public-env=<K=V>]... [--secret-env-file=<path> | --secret-env-stdin] [--clear-secrets] [--env=<name>] [--json]",
+    "    vcpdeck mcp upstreams add --slug=<slug> --name=<name> --transport=streamable-http|sse|stdio [--url=<url> | --command=<cmd>] [--arg=<arg>]... [--cwd=<dir>] [--description=<text>] [--timeout=<ms>] [--proxy=<slug|id|none>] [--disabled] [--public-header=<K:V>]... [--secret-headers-file=<path> | --secret-headers-stdin] [--public-env=<K=V>]... [--secret-env-file=<path> | --secret-env-stdin] [--from-mcp-json=<path> [--server-key=<name>]] [--sync] [--env=<name>] [--json]",
+    "    vcpdeck mcp upstreams update <idOrSlug> [--name=<name>] [--description=<text>] [--transport=streamable-http|sse|stdio] [--url=<url>] [--command=<cmd>] [--arg=<arg>]... [--cwd=<dir>] [--timeout=<ms>] [--proxy=<slug|id|none>] [--enable|--disable] [--public-header=<K:V>]... [--secret-headers-file=<path> | --secret-headers-stdin] [--public-env=<K=V>]... [--secret-env-file=<path> | --secret-env-stdin] [--clear-secrets] [--env=<name>] [--json]",
     "    vcpdeck mcp upstreams delete <idOrSlug> [--env=<name>] [--json]",
     "    vcpdeck mcp upstreams sync <idOrSlug> [--env=<name>] [--json]",
     "    vcpdeck mcp upstreams tools <idOrSlug> [--query=<text>] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
@@ -18365,6 +18878,7 @@ async function runUpstreamsCommand(action, rest, context, log) {
         "secret-env-file",
         "from-mcp-json",
         "server-key",
+        "proxy",
         "env",
         "environment"
       ],
@@ -18401,12 +18915,15 @@ async function runUpstreamsCommand(action, rest, context, log) {
       ...imported?.env ?? {},
       ...secretEnvFromFlags && secretEnvFromFlags !== null ? secretEnvFromFlags : {}
     } : void 0;
+    const proxyOpt = stringOption(parsed.options, "proxy");
+    const proxyId = proxyOpt === void 0 || proxyOpt === "none" ? void 0 : proxyOpt;
     const isStdio = transport === "stdio";
     const input = (0, import_shared11.parseMcpUpstreamCreateInput)({
       slug: stringOption(parsed.options, "slug") ?? imported?.suggestedSlug,
       name: stringOption(parsed.options, "name") ?? imported?.name,
       ...stringOption(parsed.options, "description") !== void 0 ? { description: stringOption(parsed.options, "description") } : {},
       transport,
+      ...proxyId !== void 0 ? { proxyId } : {},
       ...isStdio ? {
         command: stringOption(parsed.options, "command") ?? imported?.command,
         args: parsed.multi.arg && parsed.multi.arg.length > 0 ? parsed.multi.arg : imported?.args ?? [],
@@ -18443,6 +18960,7 @@ async function runUpstreamsCommand(action, rest, context, log) {
         "timeout",
         "secret-headers-file",
         "secret-env-file",
+        "proxy",
         "env",
         "environment"
       ],
@@ -18472,7 +18990,9 @@ async function runUpstreamsCommand(action, rest, context, log) {
     }
     const publicHeaders = parsed.multi["public-header"]?.length ? parsePublicHeaderFlags(parsed.multi["public-header"]) : void 0;
     const publicEnv = parsed.multi["public-env"]?.length ? parsePublicEnvFlags(parsed.multi["public-env"]) : void 0;
+    const proxyOpt = stringOption(parsed.options, "proxy");
     const patch = (0, import_shared11.parseMcpUpstreamUpdateInput)({
+      ...proxyOpt !== void 0 ? { proxyId: proxyOpt === "none" || proxyOpt === "" ? null : proxyOpt } : {},
       ...stringOption(parsed.options, "name") !== void 0 ? { name: stringOption(parsed.options, "name") } : {},
       ...stringOption(parsed.options, "description") !== void 0 ? { description: stringOption(parsed.options, "description") } : {},
       ...stringOption(parsed.options, "transport") !== void 0 ? {
@@ -18817,6 +19337,308 @@ var init_mcp_command = __esm({
   }
 });
 
+// dist/proxies-command.js
+var proxies_command_exports = {};
+__export(proxies_command_exports, {
+  runProxiesCommand: () => runProxiesCommand
+});
+function proxiesUsage() {
+  return [
+    "\u7528\u6CD5:",
+    "  vcpdeck proxies list [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
+    "  vcpdeck proxies get <slug|id> [--env=<name>] [--json]",
+    "  vcpdeck proxies url <slug|id> [--env=<name>]             # stdout \u4EC5\u8F93\u51FA\u88F8\u4EE3\u7406 URL \u4F9B\u811A\u672C\u6355\u83B7",
+    "  vcpdeck proxies env <slug|id> [--shell=bash|powershell|json] [--env=<name>]",
+    "  vcpdeck proxies add --slug=<slug> --name=<name> --protocol=http|https|socks5 --host=<host> --port=<port> [--description=<text>] [--username=<user>] [--password-file=<path> | --password-stdin] [--disabled] [--env=<name>] [--json]",
+    "  vcpdeck proxies update <slug|id> [--name=<name>] [--description=<text>] [--protocol=...] [--host=...] [--port=...] [--username=...] [--password-file=<path> | --password-stdin] [--clear-password] [--enable|--disable] [--env=<name>] [--json]",
+    "  vcpdeck proxies delete <slug|id> [--env=<name>] [--json]",
+    "  vcpdeck proxies test <slug|id> [--url=<http(s)://...>] [--env=<name>] [--json]",
+    "",
+    "\u5B89\u5168\u8BF4\u660E:",
+    "  \u4EE3\u7406\u5BC6\u7801\u53EA\u5141\u8BB8\u7ECF --password-file \u6216 --password-stdin\uFF08\u975E TTY \u91CD\u5B9A\u5411\uFF09\u4F20\u5165\uFF0C\u7981\u6B62\u5199\u8FDB\u547D\u4EE4\u884C\u53C2\u6570\u3002"
+  ].join("\n");
+}
+function envOption2(options) {
+  return stringOption(options, "env") ?? stringOption(options, "environment");
+}
+async function resolveClient2(options, context, quiet) {
+  if (context.client)
+    return context.client;
+  const environment = await resolveEnvironment({
+    environment: envOption2(options),
+    paths: context.paths,
+    processEnv: context.processEnv
+  });
+  if (!quiet) {
+    (context.log ?? console.log)(formatEnvironmentSummary(environment));
+  }
+  return createAuthenticatedClient(environment);
+}
+async function readStdinText(stdin) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of stdin) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > MAX_PASSWORD_FILE_BYTES) {
+      throw new Error("\u4EE3\u7406\u5BC6\u7801\u8F93\u5165\u8FC7\u957F");
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks).toString("utf8").replace(/[\r\n]+$/, "");
+}
+async function resolveOptionalPasswordInput(options, context) {
+  if (options.password !== void 0) {
+    throw new Error("\u7981\u6B62\u901A\u8FC7\u547D\u4EE4\u884C --password \u4F20\u5165\u660E\u6587\u5BC6\u7801\uFF0C\u8BF7\u6539\u7528 --password-file \u6216 --password-stdin");
+  }
+  if (options["clear-password"] === true)
+    return null;
+  const filePath = stringOption(options, "password-file");
+  const fromStdin = options["password-stdin"] === true;
+  if (filePath && fromStdin) {
+    throw new Error("--password-file \u4E0E --password-stdin \u4E0D\u80FD\u540C\u65F6\u4F7F\u7528");
+  }
+  if (filePath) {
+    const raw = await (0, import_promises8.readFile)(filePath, "utf8");
+    return raw.replace(/[\r\n]+$/, "");
+  }
+  if (fromStdin) {
+    const isTTY = context.stdinIsTTY ?? Boolean((context.stdin ?? process.stdin).isTTY);
+    if (isTTY) {
+      throw new Error("--password-stdin \u4EC5\u5141\u8BB8\u4ECE\u53D7\u9650\u6587\u4EF6\u91CD\u5B9A\u5411\u8BFB\u53D6\uFF0C\u62D2\u7EDD TTY \u4EA4\u4E92\u8F93\u5165");
+    }
+    return readStdinText(context.stdin ?? process.stdin);
+  }
+  return void 0;
+}
+function shellSingleQuote(value2) {
+  return `'${value2.replaceAll("'", `'"'"'`)}'`;
+}
+function pwshSingleQuote(value2) {
+  return `'${value2.replaceAll("'", "''")}'`;
+}
+async function runProxiesCommand(subcommand, argv, context = {}) {
+  const log = context.log ?? console.log;
+  if (!subcommand || subcommand === "--help" || subcommand === "-h") {
+    log(proxiesUsage());
+    return;
+  }
+  if (argv.includes("--help") || argv.includes("-h")) {
+    log(proxiesUsage());
+    return;
+  }
+  if (subcommand === "list") {
+    const { options } = parseCommandArgs(argv, {
+      value: ["page", "page-size", "env", "environment"],
+      boolean: ["json"]
+    });
+    const json = options.json === true;
+    const client = await resolveClient2(options, context, json);
+    const page = stringOption(options, "page") ? Number(stringOption(options, "page")) : void 0;
+    const pageSize = stringOption(options, "page-size") ? Number(stringOption(options, "page-size")) : void 0;
+    const result = await client.proxies.list({ page, pageSize });
+    if (json) {
+      log(JSON.stringify(result, null, 2));
+      return;
+    }
+    if (result.data.length === 0) {
+      log("\u6682\u65E0\u53D7\u7BA1\u51FA\u7AD9\u4EE3\u7406\u3002");
+      return;
+    }
+    log(formatTable3(result.data.map((p) => ({
+      slug: p.slug,
+      protocol: p.protocol,
+      endpoint: `${p.host}:${p.port}`,
+      auth: p.username ? p.hasPassword ? `${p.username} (\u6709\u5BC6\u7801)` : p.username : "\u65E0",
+      enabled: p.enabled ? "\u662F" : "\u5426",
+      refs: String(p.referenceCount),
+      test: p.lastTestOk === null ? "-" : p.lastTestOk ? `OK (${p.lastTestLatencyMs ?? 0}ms)` : "\u5931\u8D25"
+    })), ["slug", "protocol", "endpoint", "auth", "enabled", "refs", "test"]));
+    return;
+  }
+  if (subcommand === "get") {
+    const { positionals, options } = parseCommandArgs(argv, {
+      value: ["env", "environment"],
+      boolean: ["json"]
+    });
+    if (positionals.length !== 1)
+      throw new Error("\u7528\u6CD5: vcpdeck proxies get <slug|id>");
+    const json = options.json === true;
+    const client = await resolveClient2(options, context, json);
+    const item = await client.proxies.get(positionals[0]);
+    if (json) {
+      log(JSON.stringify(item, null, 2));
+      return;
+    }
+    log(`${item.slug} (${item.name}): ${item.protocol}://${item.host}:${item.port} enabled=${item.enabled}`);
+    return;
+  }
+  if (subcommand === "url") {
+    const { positionals, options } = parseCommandArgs(argv, {
+      value: ["env", "environment"]
+    });
+    if (positionals.length !== 1)
+      throw new Error("\u7528\u6CD5: vcpdeck proxies url <slug|id>");
+    const client = await resolveClient2(options, context, true);
+    const resolved = await client.proxies.resolve(positionals[0]);
+    log(resolved.url);
+    return;
+  }
+  if (subcommand === "env") {
+    const { positionals, options } = parseCommandArgs(argv, {
+      value: ["shell", "env", "environment"],
+      boolean: ["json"]
+    });
+    if (positionals.length !== 1) {
+      throw new Error("\u7528\u6CD5: vcpdeck proxies env <slug|id> [--shell=bash|powershell|json]");
+    }
+    const shell = options.json === true ? "json" : stringOption(options, "shell") ?? "bash";
+    if (shell !== "bash" && shell !== "powershell" && shell !== "json") {
+      throw new Error("--shell \u5FC5\u987B\u662F bash\u3001powershell \u6216 json");
+    }
+    const client = await resolveClient2(options, context, true);
+    const resolved = await client.proxies.resolve(positionals[0]);
+    if (shell === "json") {
+      log(JSON.stringify(resolved.env, null, 2));
+      return;
+    }
+    if (shell === "powershell") {
+      log([
+        `$env:HTTP_PROXY = ${pwshSingleQuote(resolved.env.HTTP_PROXY)}`,
+        `$env:HTTPS_PROXY = ${pwshSingleQuote(resolved.env.HTTPS_PROXY)}`,
+        `$env:ALL_PROXY = ${pwshSingleQuote(resolved.env.ALL_PROXY)}`
+      ].join("\n"));
+      return;
+    }
+    log([
+      `export HTTP_PROXY=${shellSingleQuote(resolved.env.HTTP_PROXY)}`,
+      `export HTTPS_PROXY=${shellSingleQuote(resolved.env.HTTPS_PROXY)}`,
+      `export ALL_PROXY=${shellSingleQuote(resolved.env.ALL_PROXY)}`
+    ].join("\n"));
+    return;
+  }
+  if (subcommand === "add") {
+    const { options } = parseCommandArgs(argv, {
+      value: [
+        "slug",
+        "name",
+        "description",
+        "protocol",
+        "host",
+        "port",
+        "username",
+        "password",
+        "password-file",
+        "env",
+        "environment"
+      ],
+      boolean: ["password-stdin", "disabled", "json"]
+    });
+    const password = await resolveOptionalPasswordInput(options, context);
+    const protocol4 = stringOption(options, "protocol");
+    if (!protocol4 || !import_shared12.OUTBOUND_PROXY_PROTOCOLS.includes(protocol4)) {
+      throw new Error(`--protocol \u5FC5\u987B\u662F ${import_shared12.OUTBOUND_PROXY_PROTOCOLS.join("\u3001")}`);
+    }
+    const payload = (0, import_shared12.parseOutboundProxyCreateInput)({
+      slug: stringOption(options, "slug"),
+      name: stringOption(options, "name"),
+      description: stringOption(options, "description"),
+      protocol: protocol4,
+      host: stringOption(options, "host"),
+      port: stringOption(options, "port"),
+      username: stringOption(options, "username") ?? null,
+      ...password !== void 0 ? { password } : {},
+      enabled: options.disabled !== true
+    });
+    const json = options.json === true;
+    const client = await resolveClient2(options, context, json);
+    const created = await client.proxies.create(payload);
+    log(json ? JSON.stringify(created, null, 2) : `\u5DF2\u521B\u5EFA\u51FA\u7AD9\u4EE3\u7406 ${created.slug} (${created.protocol}://${created.host}:${created.port})`);
+    return;
+  }
+  if (subcommand === "update") {
+    const { positionals, options } = parseCommandArgs(argv, {
+      value: [
+        "name",
+        "description",
+        "protocol",
+        "host",
+        "port",
+        "username",
+        "password",
+        "password-file",
+        "env",
+        "environment"
+      ],
+      boolean: ["password-stdin", "clear-password", "enable", "disable", "json"]
+    });
+    if (positionals.length !== 1)
+      throw new Error("\u7528\u6CD5: vcpdeck proxies update <slug|id> [\u9009\u9879]");
+    if (options.enable === true && options.disable === true) {
+      throw new Error("--enable \u4E0E --disable \u4E0D\u80FD\u540C\u65F6\u4F7F\u7528");
+    }
+    const password = await resolveOptionalPasswordInput(options, context);
+    const patch = (0, import_shared12.parseOutboundProxyUpdateInput)({
+      ...stringOption(options, "name") !== void 0 ? { name: stringOption(options, "name") } : {},
+      ...stringOption(options, "description") !== void 0 ? { description: stringOption(options, "description") } : {},
+      ...stringOption(options, "protocol") !== void 0 ? { protocol: stringOption(options, "protocol") } : {},
+      ...stringOption(options, "host") !== void 0 ? { host: stringOption(options, "host") } : {},
+      ...stringOption(options, "port") !== void 0 ? { port: stringOption(options, "port") } : {},
+      ...stringOption(options, "username") !== void 0 ? { username: stringOption(options, "username") } : {},
+      ...password !== void 0 ? { password } : {},
+      ...options.enable === true ? { enabled: true } : options.disable === true ? { enabled: false } : {}
+    });
+    const json = options.json === true;
+    const client = await resolveClient2(options, context, json);
+    const updated = await client.proxies.update(positionals[0], patch);
+    log(json ? JSON.stringify(updated, null, 2) : `\u5DF2\u66F4\u65B0\u51FA\u7AD9\u4EE3\u7406 ${updated.slug}`);
+    return;
+  }
+  if (subcommand === "delete") {
+    const { positionals, options } = parseCommandArgs(argv, {
+      value: ["env", "environment"],
+      boolean: ["json"]
+    });
+    if (positionals.length !== 1)
+      throw new Error("\u7528\u6CD5: vcpdeck proxies delete <slug|id>");
+    const json = options.json === true;
+    const client = await resolveClient2(options, context, json);
+    const res = await client.proxies.delete(positionals[0]);
+    log(json ? JSON.stringify(res, null, 2) : `\u5DF2\u5220\u9664\u51FA\u7AD9\u4EE3\u7406 ${positionals[0]}`);
+    return;
+  }
+  if (subcommand === "test") {
+    const { positionals, options } = parseCommandArgs(argv, {
+      value: ["url", "env", "environment"],
+      boolean: ["json"]
+    });
+    if (positionals.length !== 1)
+      throw new Error("\u7528\u6CD5: vcpdeck proxies test <slug|id> [--url=...]");
+    const input = (0, import_shared12.parseOutboundProxyTestInput)({ targetUrl: stringOption(options, "url") });
+    const json = options.json === true;
+    const client = await resolveClient2(options, context, json);
+    const res = await client.proxies.test(positionals[0], input);
+    log(json ? JSON.stringify(res, null, 2) : `\u4EE3\u7406\u6D4B\u8BD5${res.ok ? "\u6210\u529F" : "\u5931\u8D25"}: target=${res.targetUrl} status=${res.statusCode ?? "-"} latency=${res.latencyMs}ms${res.errorMessage ? ` err=${res.errorMessage}` : ""}`);
+    return;
+  }
+  throw new Error(`\u672A\u77E5 proxies \u5B50\u547D\u4EE4: ${subcommand}
+
+${proxiesUsage()}`);
+}
+var import_promises8, import_shared12, MAX_PASSWORD_FILE_BYTES;
+var init_proxies_command = __esm({
+  "dist/proxies-command.js"() {
+    "use strict";
+    import_promises8 = require("node:fs/promises");
+    import_shared12 = __toESM(require_dist(), 1);
+    init_arguments();
+    init_authenticated_client();
+    init_environment();
+    init_table();
+    MAX_PASSWORD_FILE_BYTES = 16 * 1024;
+  }
+});
+
 // dist/index.js
 var index_exports = {};
 __export(index_exports, {
@@ -18824,7 +19646,7 @@ __export(index_exports, {
   run: () => run
 });
 module.exports = __toCommonJS(index_exports);
-var import_shared12 = __toESM(require_dist(), 1);
+var import_shared13 = __toESM(require_dist(), 1);
 
 // dist/env-command.js
 init_authenticated_client();
@@ -21562,7 +22384,7 @@ async function run(argv, context = {}) {
   const [command, subcommand, ...rest] = argv;
   try {
     if (command === "version" || command === "--version" || command === "-v") {
-      log(import_shared12.VERSION);
+      log(import_shared13.VERSION);
       return 0;
     }
     if (command === "env") {
@@ -21622,6 +22444,11 @@ async function run(argv, context = {}) {
     if (command === "mcp") {
       const { runMcpCommand: runMcpCommand2 } = await Promise.resolve().then(() => (init_mcp_command(), mcp_command_exports));
       await runMcpCommand2(subcommand, rest, { log, error });
+      return 0;
+    }
+    if (command === "proxies") {
+      const { runProxiesCommand: runProxiesCommand2 } = await Promise.resolve().then(() => (init_proxies_command(), proxies_command_exports));
+      await runProxiesCommand2(subcommand, rest, { log });
       return 0;
     }
     if (command === "release") {
@@ -21727,6 +22554,11 @@ function helpText() {
     "  vcpdeck mcp upstreams list|add|update|delete|sync|tools [--env=<name>] [--json]",
     "  vcpdeck mcp profiles list|create|update|delete|preview [--env=<name>] [--json]",
     "  vcpdeck mcp audit [--profile=<slug>] [--upstream=<slug>] [--status=ok|error|denied] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
+    "",
+    "\u51FA\u7AD9\u4EE3\u7406\uFF08ADR-0074\uFF09:",
+    "  vcpdeck proxies list|get|add|update|delete|test [--env=<name>] [--json]",
+    "  vcpdeck proxies url <slug|id> [--env=<name>]",
+    "  vcpdeck proxies env <slug|id> [--shell=bash|powershell|json] [--env=<name>]",
     "",
     "Terminal:",
     "  vcpdeck terminal new <client> [--shell=<id>] [--cols=<n>] [--rows=<n>] [--env=<name>] [--json]",

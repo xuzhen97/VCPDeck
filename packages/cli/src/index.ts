@@ -98,6 +98,11 @@ export async function run(
 			await runMcpCommand(subcommand, rest, { log, error });
 			return 0;
 		}
+		if (command === "proxies") {
+			const { runProxiesCommand } = await import("./proxies-command.js");
+			await runProxiesCommand(subcommand, rest, { log });
+			return 0;
+		}
 		if (command === "release") {
 			await runReleaseCommand(subcommand, rest, { log });
 			return 0;
@@ -206,6 +211,11 @@ export function helpText(): string {
 		"  vcpdeck mcp upstreams list|add|update|delete|sync|tools [--env=<name>] [--json]",
 		"  vcpdeck mcp profiles list|create|update|delete|preview [--env=<name>] [--json]",
 		"  vcpdeck mcp audit [--profile=<slug>] [--upstream=<slug>] [--status=ok|error|denied] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
+		"",
+		"出站代理（ADR-0074）:",
+		"  vcpdeck proxies list|get|add|update|delete|test [--env=<name>] [--json]",
+		"  vcpdeck proxies url <slug|id> [--env=<name>]",
+		"  vcpdeck proxies env <slug|id> [--shell=bash|powershell|json] [--env=<name>]",
 		"",
 		"Terminal:",
 		"  vcpdeck terminal new <client> [--shell=<id>] [--cols=<n>] [--rows=<n>] [--env=<name>] [--json]",

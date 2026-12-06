@@ -2,6 +2,7 @@ import {
 	Navigate,
 	Route,
 	Routes,
+	useLocation,
 } from "react-router-dom";
 import { ConsoleShell } from "@/app/console-shell";
 import { useAuth } from "@/auth-context";
@@ -16,14 +17,23 @@ import { JobsPage } from "@/pages/jobs-page";
 import { LoginPage } from "@/pages/login-page";
 import { MachinesPage } from "@/pages/machines-page";
 import { MachineWorkspace } from "@/pages/machine-workspace";
+import { OAuthAuthorizePage } from "@/pages/oauth-authorize-page";
 import { ReleasesPage } from "@/pages/releases-page";
 import { SettingsPage } from "@/pages/settings-page";
 
 /** 应用认证路由。 */
 export function AppRoutes() {
 	const auth = useAuth();
+	const location = useLocation();
 
 	if (auth.phase === "checking") return <LoadingState label="正在验证身份…" />;
+	if (location.pathname === "/oauth/authorize") {
+		return (
+			<Routes>
+				<Route path="/oauth/authorize" element={<OAuthAuthorizePage />} />
+			</Routes>
+		);
+	}
 	if (auth.phase === "unauthenticated" || !auth.identity) {
 		return (
 			<Routes>

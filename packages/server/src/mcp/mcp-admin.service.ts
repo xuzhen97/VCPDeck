@@ -1,7 +1,7 @@
 /**
  * MCP 管理面编排服务（上游注册、Profile 打包、工具目录查询、审计与开箱默认种子）。
  */
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
 import {
 	MCP_BUILTIN_UPSTREAM_ID,
@@ -35,6 +35,7 @@ import {
 	type PaginatedResult,
 } from "@vcpdeck/shared";
 import { PrismaService } from "../prisma/prisma.service.js";
+import { ProxyService } from "../proxy/proxy.service.js";
 import {
 	McpCatalogService,
 	parseUpstreamConfig,
@@ -53,7 +54,23 @@ export class McpAdminService {
 	constructor(
 		@Inject(PrismaService) private readonly prisma: PrismaService,
 		@Inject(McpCatalogService) private readonly catalog: McpCatalogService,
+		@Optional() @Inject(ProxyService) private readonly proxies?: ProxyService,
 	) {}
+
+	private async resolveBindableProxyId(
+		proxyId: string | null | undefined,
+	): Promise<string | null> {
+		if (!proxyId) return null;
+		if (!this.proxies) {
+			throw mcpServiceError(
+				MCP_ERROR_CODES.INVALID_INPUT,
+				"出站代理服务不可用",
+				503,
+			);
+		}
+		const proxy = await this.proxies.assertBindableProxy(proxyId);
+		return proxy.id;
+	}
 
 	/** 幂等初始化内建 `vcpdeck` 上游与开箱即用 `default` Profile，并刷新内建工具快照。 */
 	async ensureBuiltinDefaults(): Promise<void> {
@@ -121,7 +138,10 @@ export class McpAdminService {
 	): Promise<PaginatedResult<McpUpstreamInfo>> {
 		const [rows, total] = await Promise.all([
 			this.prisma.mcpUpstream.findMany({
-				include: { _count: { select: { tools: true } } },
+				include: {
+					_count: { select: { tools: true } },
+					proxy: { select: { id: true, slug: true, name: true } },
+				},
 				orderBy: [{ createdAt: "asc" }, { id: "asc" }],
 				skip: (page - 1) * pageSize,
 				take: pageSize,
@@ -181,6 +201,7 @@ export class McpAdminService {
 					publicHeaders: input.publicHeaders ?? {},
 				});
 
+		const proxyId = await this.resolveBindableProxyId(input.proxyId);
 		const created = await this.prisma.mcpUpstream.create({
 			data: {
 				id: randomUUID(),
@@ -190,9 +211,11 @@ export class McpAdminService {
 				transport: input.transport,
 				enabled: input.enabled ?? true,
 				configJson,
+				proxyId,
 				...encrypted,
 				healthStatus: "unknown",
 			},
+			include: { proxy: { select: { id: true, slug: true, name: true } } },
 		});
 		return this.toUpstreamInfo(created, 0);
 	}
@@ -223,11 +246,12 @@ export class McpAdminService {
 				input.publicHeaders !== undefined ||
 				input.secretHeaders !== undefined ||
 				input.publicEnv !== undefined ||
-				input.secretEnv !== undefined)
+				input.secretEnv !== undefined ||
+				input.proxyId !== undefined)
 		) {
 			throw mcpServiceError(
 				MCP_ERROR_CODES.BUILTIN_IMMUTABLE,
-				"内建 VCPDeck 上游不允许修改传输、URL、命令或凭据",
+				"内建 VCPDeck 上游不允许修改传输、URL、命令、代理或凭据",
 				400,
 			);
 		}
@@ -374,6 +398,11 @@ export class McpAdminService {
 			}
 		}
 
+		const resolvedProxyId =
+			input.proxyId !== undefined
+				? await this.resolveBindableProxyId(input.proxyId)
+				: undefined;
+
 		const updated = await this.prisma.mcpUpstream.update({
 			where: { id },
 			data: {
@@ -385,10 +414,14 @@ export class McpAdminService {
 					? { transport: input.transport }
 					: {}),
 				...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+				...(resolvedProxyId !== undefined ? { proxyId: resolvedProxyId } : {}),
 				...(nextCfgJson !== undefined ? { configJson: nextCfgJson } : {}),
 				...secretPatch,
 			},
-			include: { _count: { select: { tools: true } } },
+			include: {
+				_count: { select: { tools: true } },
+				proxy: { select: { id: true, slug: true, name: true } },
+			},
 		});
 
 		await this.catalog.pool.invalidate(id);
@@ -441,14 +474,18 @@ export class McpAdminService {
 	}
 
 	private async findUpstreamRowByIdOrSlug(idOrSlug: string) {
+		const include = {
+			_count: { select: { tools: true } },
+			proxy: { select: { id: true, slug: true, name: true } },
+		};
 		const byId = await this.prisma.mcpUpstream.findUnique({
 			where: { id: idOrSlug },
-			include: { _count: { select: { tools: true } } },
+			include,
 		});
 		if (byId) return byId;
 		const bySlug = await this.prisma.mcpUpstream.findUnique({
 			where: { slug: idOrSlug },
-			include: { _count: { select: { tools: true } } },
+			include,
 		});
 		if (bySlug) return bySlug;
 		throw mcpServiceError(
@@ -1139,6 +1176,8 @@ export class McpAdminService {
 			configJson: string;
 			secretCiphertext: string | null;
 			secretHeaderNames: string;
+			proxyId?: string | null;
+			proxy?: { id: string; slug: string; name: string } | null;
 			healthStatus: string;
 			lastSyncedAt: Date | null;
 			lastErrorCode: string | null;
@@ -1168,6 +1207,9 @@ export class McpAdminService {
 			secretHeaderNames: isStdio ? [] : secretNames,
 			publicEnv: isStdio ? cfg.publicEnv : {},
 			secretEnvNames: isStdio ? secretNames : [],
+			proxyId: row.proxyId ?? null,
+			proxySlug: row.proxy?.slug ?? null,
+			proxyName: row.proxy?.name ?? null,
 			healthStatus: row.healthStatus as McpUpstreamHealthStatus,
 			lastSyncedAt: row.lastSyncedAt ? row.lastSyncedAt.toISOString() : null,
 			lastErrorCode: row.lastErrorCode,

@@ -14,6 +14,7 @@ import { AgentRegistryModule } from "./agent-registry/agent-registry.module.js";
 import { TaskModule } from "./task/task.module.js";
 import { A2aModule } from "./a2a/a2a.module.js";
 import { McpModule } from "./mcp/mcp.module.js";
+import { ProxyModule } from "./proxy/proxy.module.js";
 
 @Module({
 	imports: [
@@ -31,6 +32,7 @@ import { McpModule } from "./mcp/mcp.module.js";
 		AgentRegistryModule,
 		TaskModule,
 		A2aModule,
+		ProxyModule,
 		McpModule,
 	],
 })

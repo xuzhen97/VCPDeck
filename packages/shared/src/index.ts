@@ -773,7 +773,9 @@ export interface ActorContext {
 	isAdmin: boolean;
 	credentialId: string | null;
 	sessionId: string | null;
-	source: "web" | "cli";
+	source: "web" | "cli" | "mcp-oauth";
+	/** MCP OAuth 令牌绑定的目标 Profile；非 mcp-oauth 为 undefined。 */
+	oauthProfileSlug?: string;
 	requestId: string;
 }
 
@@ -1300,6 +1302,10 @@ export * from "./a2a.js";
 export * from "./acp.js";
 export * from "./task-client.js";
 
-// ── MCP Server 与懒加载 Gateway 契约（ADR-0068） ──
+// ── MCP Server 与懒加载 Gateway 契约（ADR-0068 / ADR-0073 / ADR-0075） ──
 export * from "./mcp.js";
+export * from "./mcp-oauth.js";
+
+// ── 受管出站代理池契约（ADR-0074） ──
+export * from "./proxy.js";
 

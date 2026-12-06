@@ -15,6 +15,7 @@ import { createTailnetApi } from "./tailnet.js";
 import { createTerminalsApi } from "./terminal.js";
 import { createAgentsApi } from "./agents.js";
 import { createMcpApi } from "./mcp.js";
+import { createProxiesApi } from "./proxies.js";
 
 /** SDK 认证模式；显式 cookie 仅用于不会自动维护 Cookie 的 Node.js 调用方。 */
 export type AuthMode =
@@ -84,6 +85,8 @@ export class VcpDeckClient {
 	readonly tailnet;
 	/** MCP Server 与懒加载网关管理（ADR-0068）。 */
 	readonly mcp;
+	/** 受管出站代理池（ADR-0074）。 */
+	readonly proxies;
 	/** Remote Dev Session（ADR-0058）。 */
 	readonly health = {
 		get: (signal?: AbortSignal) =>
@@ -111,6 +114,7 @@ export class VcpDeckClient {
 		this.agents = createAgentsApi(this);
 		this.tailnet = createTailnetApi(this);
 		this.mcp = createMcpApi(this);
+		this.proxies = createProxiesApi(this);
 	}
 
 	/** 发起 JSON REST 请求并归一化失败响应。 */

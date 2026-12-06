@@ -8,8 +8,8 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { NextFunction, Request, Response } from "express";
 
-/** 非 Frontend 前缀：REST 与 /client、/app 两个 Socket.IO 命名空间。 */
-const API_PREFIX_RE = /^\/(api|client|app)(\/|$)/;
+/** 非 Frontend 前缀：REST、/.well-known/* 元数据与 /client、/app 两个 Socket.IO 命名空间。 */
+const API_PREFIX_RE = /^\/(api|client|app|\.well-known)(\/|$)/;
 
 /** 静态根目录候选（按顺序取第一个含 index.html 的）。
  * 编译形态不同 __dirname 深度不同：tsc 产出 dist/static/，tsx 开发为 src/static/，

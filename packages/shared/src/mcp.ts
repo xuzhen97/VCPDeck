@@ -196,6 +196,10 @@ export interface McpUpstreamInfo {
 	secretHeaderNames: string[];
 	publicEnv: Record<string, string>;
 	secretEnvNames: string[];
+	/** 关联的受管出站代理 ID（null 表示直连，ADR-0074）。 */
+	proxyId: string | null;
+	proxySlug: string | null;
+	proxyName: string | null;
 	healthStatus: McpUpstreamHealthStatus;
 	lastSyncedAt: string | null;
 	lastErrorCode: string | null;
@@ -221,6 +225,8 @@ export interface McpUpstreamCreateInput {
 	secretHeaders?: Record<string, string>;
 	publicEnv?: Record<string, string>;
 	secretEnv?: Record<string, string>;
+	/** 可选绑定的受管出站代理 ID（null 或省略表示直连）。 */
+	proxyId?: string | null;
 }
 
 /** 更新上游入参；builtin 上游仅允许调整部分说明/开关字段。 */
@@ -240,6 +246,8 @@ export interface McpUpstreamUpdateInput {
 	publicEnv?: Record<string, string>;
 	/** 传入对象时按新密钥全量覆盖；传入 null 表示清空全部敏感环境变量；省略则保留原密文。 */
 	secretEnv?: Record<string, string> | null;
+	/** 传入代理 ID 绑定，传入 null 解除绑定，省略则保持原值。 */
+	proxyId?: string | null;
 }
 
 /** 从标准 `mcpServers` JSON 解析出的 stdio 候选配置。 */
@@ -798,6 +806,19 @@ export function parseMcpServersJson(
 	return out;
 }
 
+function parseOptionalProxyId(raw: unknown): string | null | undefined {
+	if (raw === undefined) return undefined;
+	if (raw === null || raw === "") return null;
+	if (typeof raw !== "string") {
+		throw new McpProtocolError("proxyId 必须是字符串或 null", -32602);
+	}
+	const trimmed = raw.trim();
+	if (trimmed.length > 128 || /[\r\n\0]/.test(trimmed)) {
+		throw new McpProtocolError("proxyId 格式无效", -32602);
+	}
+	return trimmed;
+}
+
 /** 校验创建外部 MCP 上游的请求体。 */
 export function parseMcpUpstreamCreateInput(
 	raw: unknown,
@@ -822,6 +843,7 @@ export function parseMcpUpstreamCreateInput(
 	}
 	const transport = raw.transport as McpExternalTransport;
 	const enabled = parseOptionalBoolean(raw.enabled, "enabled") ?? true;
+	const proxyId = parseOptionalProxyId(raw.proxyId) ?? null;
 
 	if (transport === "stdio") {
 		if (raw.url !== undefined && raw.url !== null && raw.url !== "") {
@@ -857,6 +879,7 @@ export function parseMcpUpstreamCreateInput(
 			enabled,
 			publicEnv,
 			secretEnv,
+			proxyId,
 		};
 	}
 
@@ -891,6 +914,7 @@ export function parseMcpUpstreamCreateInput(
 		enabled,
 		publicHeaders,
 		secretHeaders,
+		proxyId,
 	};
 }
 
@@ -955,6 +979,10 @@ export function parseMcpUpstreamUpdateInput(
 			raw.secretEnv === null
 				? null
 				: parseEnvMap(raw.secretEnv, "secretEnv");
+	}
+	const proxyId = parseOptionalProxyId(raw.proxyId);
+	if (proxyId !== undefined) {
+		out.proxyId = proxyId;
 	}
 	if (out.transport === "stdio" && out.url !== undefined) {
 		throw new McpProtocolError("stdio 上游不允许设置 url", -32602);

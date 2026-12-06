@@ -179,6 +179,7 @@ export function buildSafeChildEnv(
 	hostEnv: NodeJS.ProcessEnv = process.env,
 	publicEnv: Record<string, string> = {},
 	secretEnv: Record<string, string> = {},
+	proxyEnv: Record<string, string> = {},
 ): NodeJS.ProcessEnv {
 	const out: NodeJS.ProcessEnv = {};
 	for (const [key, value] of Object.entries(hostEnv)) {
@@ -188,6 +189,9 @@ export function buildSafeChildEnv(
 		if (SAFE_HOST_ENV_KEYS.has(lower)) {
 			out[key] = value;
 		}
+	}
+	for (const [key, value] of Object.entries(proxyEnv)) {
+		out[key] = value;
 	}
 	for (const [key, value] of Object.entries(publicEnv)) {
 		out[key] = value;

@@ -46,15 +46,7 @@ export class AuthService {
       throw new Error("AUTH_INVALID");
     }
 
-    const sessionToken = randomBytes(32).toString("hex");
-    await this.prisma.authSession.create({
-      data: {
-        id: randomUUID(),
-        identityId: identity.id,
-        sessionHash: sha256(sessionToken),
-        expiresAt: new Date(Date.now() + SESSION_TTL * 1000),
-      },
-    });
+    const sessionToken = await this.createSessionForIdentity(identity.id);
 
     return {
       sessionToken,
@@ -65,6 +57,20 @@ export class AuthService {
         isAdmin: identity.isAdmin,
       },
     };
+  }
+
+  /** 为已验证通过的 Identity 颁发 Web Session Cookie 原文并持久化 SHA-256 摘要。 */
+  async createSessionForIdentity(identityId: string): Promise<string> {
+    const sessionToken = randomBytes(32).toString("hex");
+    await this.prisma.authSession.create({
+      data: {
+        id: randomUUID(),
+        identityId,
+        sessionHash: sha256(sessionToken),
+        expiresAt: new Date(Date.now() + SESSION_TTL * 1000),
+      },
+    });
+    return sessionToken;
   }
 
   async logout(actor: ActorContext) {

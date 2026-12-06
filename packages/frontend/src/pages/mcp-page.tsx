@@ -9,6 +9,7 @@ import {
 	type McpResolvedToolsPreview,
 	type McpToolInfo,
 	type McpUpstreamInfo,
+	type OutboundProxyInfo,
 	type ParsedStdioServerCandidate,
 } from "@vcpdeck/shared";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
@@ -28,7 +29,9 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
-type McpTab = "profiles" | "upstreams" | "audit";
+import { McpOAuthSection } from "@/pages/mcp-oauth-section";
+
+type McpTab = "profiles" | "upstreams" | "audit" | "oauth";
 
 function parseHeadersLines(raw: string): Record<string, string> {
 	const out: Record<string, string> = {};
@@ -141,10 +144,17 @@ export function McpPage() {
 				>
 					调用审计
 				</Button>
+				<Button
+					variant={tab === "oauth" ? "secondary" : "ghost"}
+					onClick={() => setTab("oauth")}
+				>
+					OAuth 认证
+				</Button>
 			</nav>
 			{tab === "profiles" && <ProfilesSection />}
 			{tab === "upstreams" && <UpstreamsSection />}
 			{tab === "audit" && <AuditSection />}
+			{tab === "oauth" && <McpOAuthSection />}
 		</div>
 	);
 }
@@ -671,10 +681,15 @@ function ConnectGuideDialog({
 
 function UpstreamsSection() {
 	const sdk = useSdk();
-	const load = useCallback(
-		(signal: AbortSignal) => sdk.mcp.upstreams.list({ page: 1, pageSize: 100 }, signal),
-		[sdk],
-	);
+	const load = useCallback(async (signal: AbortSignal) => {
+		const [upstreams, proxies] = await Promise.all([
+			sdk.mcp.upstreams.list({ page: 1, pageSize: 100 }, signal),
+			sdk.proxies?.list({ page: 1, pageSize: 100 }, signal).catch(() => ({
+				data: [] as OutboundProxyInfo[],
+			})) ?? Promise.resolve({ data: [] as OutboundProxyInfo[] }),
+		]);
+		return { upstreams: upstreams.data, proxies: proxies.data };
+	}, [sdk]);
 	const resource = useResource(load);
 
 	const [editing, setEditing] = useState<McpUpstreamInfo | "new" | null>(null);
@@ -736,7 +751,7 @@ function UpstreamsSection() {
 			)}
 
 			<div className="space-y-3">
-				{resource.data?.data.map((u) => (
+				{resource.data?.upstreams.map((u) => (
 					<Card key={u.id}>
 						<CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
 							<div className="space-y-1">
@@ -744,6 +759,9 @@ function UpstreamsSection() {
 									<span className="font-medium">{u.name}</span>
 									<code className="rounded bg-muted px-1.5 py-0.5 text-xs">{u.slug}</code>
 									<StatusPill tone="slate">{u.transport}</StatusPill>
+									{u.proxySlug && (
+										<StatusPill tone="slate">{`代理: ${u.proxySlug}`}</StatusPill>
+									)}
 									<StatusPill
 										tone={
 											u.healthStatus === "healthy"
@@ -804,6 +822,7 @@ function UpstreamsSection() {
 			{editing && (
 				<UpstreamEditorDialog
 					initial={editing === "new" ? null : editing}
+					proxies={resource.data?.proxies ?? []}
 					onClose={() => setEditing(null)}
 					onSaved={() => {
 						setEditing(null);
@@ -847,10 +866,12 @@ function UpstreamsSection() {
 
 function UpstreamEditorDialog({
 	initial,
+	proxies,
 	onClose,
 	onSaved,
 }: {
 	initial: McpUpstreamInfo | null;
+	proxies: OutboundProxyInfo[];
 	onClose: () => void;
 	onSaved: () => void;
 }) {
@@ -875,6 +896,7 @@ function UpstreamEditorDialog({
 	const [timeoutMs, setTimeoutMs] = useState(
 		String(initial?.timeoutMs ?? 30000),
 	);
+	const [proxyId, setProxyId] = useState<string>(initial?.proxyId ?? "");
 	const [secretHeadersRaw, setSecretHeadersRaw] = useState("");
 	const [secretEnvRaw, setSecretEnvRaw] = useState("");
 	const [clearSecrets, setClearSecrets] = useState(false);
@@ -961,6 +983,7 @@ function UpstreamEditorDialog({
 						cwd: cwd.trim() || null,
 						timeoutMs: parsedTimeout,
 						publicEnv: parseEnvLines(publicEnvRaw),
+						proxyId: proxyId || null,
 						...(secretEnv !== undefined ? { secretEnv } : {}),
 					});
 				} else {
@@ -976,6 +999,7 @@ function UpstreamEditorDialog({
 						transport,
 						url,
 						timeoutMs: parsedTimeout,
+						proxyId: proxyId || null,
 						...(secretHeaders !== undefined ? { secretHeaders } : {}),
 					});
 				}
@@ -994,6 +1018,7 @@ function UpstreamEditorDialog({
 					enabled,
 					publicEnv: parseEnvLines(publicEnvRaw),
 					secretEnv,
+					proxyId: proxyId || null,
 				});
 			} else {
 				const secretHeaders =
@@ -1009,6 +1034,7 @@ function UpstreamEditorDialog({
 					timeoutMs: parsedTimeout,
 					enabled,
 					secretHeaders,
+					proxyId: proxyId || null,
 				});
 			}
 			onSaved();
@@ -1261,6 +1287,25 @@ function UpstreamEditorDialog({
 									</div>
 								</>
 							)}
+							<div className="space-y-1">
+								<Label htmlFor="up-proxy">出站代理（可选）</Label>
+								<select
+									id="up-proxy"
+									className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm"
+									value={proxyId}
+									onChange={(e) => setProxyId(e.target.value)}
+								>
+									<option value="">不使用代理（直连）</option>
+									{proxies
+										.filter((p) => p.enabled || p.id === proxyId)
+										.map((p) => (
+											<option key={p.id} value={p.id}>
+												{p.name} ({p.slug} · {p.protocol})
+												{!p.enabled ? " [已停用]" : ""}
+											</option>
+										))}
+								</select>
+							</div>
 						</>
 					)}
 					<label className="flex items-center gap-2 text-sm">

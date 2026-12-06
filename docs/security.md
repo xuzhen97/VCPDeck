@@ -51,7 +51,8 @@ Server 是控制面信任中心，但仍必须把 REST body、Socket payload、�
 - 禁用 Identity 会撤销 Session并阻止认证，但未撤销 Credential 会在重新启用后恢复有效；
 - 修改密码不撤销既有 Session/Token，`/app` 既有 Socket 也不会因后续禁用/撤销被主动断开；
 - 最后 admin 当前可被禁用，Bootstrap 又会把 disabled admin 计为已存在，存在管理面锁死风险；
-- admin-only 范围当前包含身份管理与 Server 本机 `stdio` MCP 上游配置（[ADR-0073](./adr/0073-mcp-server-local-stdio-upstreams.md)）；认证详情见 [`design/identity-and-authentication.md`](./design/identity-and-authentication.md)。
+- admin-only 范围当前包含身份管理、Server 本机 `stdio` MCP 上游配置（[ADR-0073](./adr/0073-mcp-server-local-stdio-upstreams.md)）、受管出站代理池写操作（[ADR-0074](./adr/0074-managed-outbound-proxies.md)）与 MCP OAuth 配置管理（[ADR-0075](./adr/0075-mcp-oauth2-dcr-and-google-login.md)）；
+- **MCP OAuth 2.1 双轨隔离**：启用 OAuth 后，签发的 `vcp_oa_...` 访问令牌仅存储 SHA-256 摘要，并严格绑定单个 `profileSlug`——除对应 `/api/mcp/<profileSlug>` 端点外，在 `AuthGuard` 层拦截一切管理接口、其他 Profile 及 `/api/proxies/*/resolve`。`vcpdeck_oauth_gstate` 与 Google 回调签发的 `vcpdeck_session` Cookie 使用 `SameSite=Lax` 以兼容跨站回调；Google `id_token` 本地执行 RSA-SHA256 JWKS 验签并强制 `email_verified` 与管理员配置的邮箱白名单映射。认证详情见 [`design/identity-and-authentication.md`](./design/identity-and-authentication.md)。
 
 ### 4.2 CLI 环境与凭据
 
@@ -174,6 +175,8 @@ Alibaba Release 上传的数据面直接连接 Provider：Server 只签发/刷�
 | Tailnet Auth key（密文） | Server DB（AES-256-GCM，`keyVersion` 分开记录）；Client 仅经当前注册 socket 的 30 秒单播拿到正文，写入权限受限的临时目录并在 Job 各终止路径清理 | 导入声明 `single`/`reusable`/`unknown` 与使用事实分离；同一 Job 只交付一次，`single`/`unknown` 交付后不自动重用，结果不明落 `uncertain`；删除本地记录**不撤销**提供方 key，也不证明设备退网 |
 | Tailnet 根密钥 | 缺省由 Server 在首次导入时创建于版本目录外的数据根（`<VCPDECK_APP_DIR | 工作目录>/data/tailnet/root.key`；POSIX 目录 `0700`/文件 `0600`，Windows ACL 授权运行账户、SYSTEM 与 Administrators）；显式 `VCPDECK_TAILNET_KEY_FILE` 优先且只读；不复用 Git SSH 根密钥，不进 DB/REST/Web/日志 | 缺失/非法/解密失败统一 `TAILNET_KEY_UNAVAILABLE` 并 fail closed；**必须与 SQLite 配对备份**；已有密文时不重建、不静默换钥；轮换需重新导入或重加密既有凭据 |
 | Release 签名私钥 | 托管于 Server 数据根 `<VCPDECK_APP_DIR | 工作目录>/data/release/signing.key`（POSIX 目录 `0700`/文件 `0600`，Windows ACL 授权运行账户、SYSTEM 与 Administrators）；显式 `VCPDECK_RELEASE_SIGNING_KEY_FILE` 优先且只读；不进 DB/REST/Web/日志 | 缺失/损坏/非 Ed25519 统一 `RELEASE_SIGNING_KEY_UNAVAILABLE` 并 fail closed，**绝不静默重建**；轮换必须先发版升级目标机 Launcher 内置公钥再切私钥 |
+| 出站代理根密钥与密码密文 | 根密钥托管 `<VCPDECK_APP_DIR | 工作目录>/data/proxy/root.key`（`VCPDECK_PROXY_KEY_FILE` 只读覆盖）；代理密码经 AES-256-GCM 存 `OutboundProxy`；仅 `POST /api/proxies/:idOrSlug/resolve`（`web`/`cli` 操作者）与内部代理通道按需解密，`stdio` 报错日志与连接测试错误自动脱敏凭据 | 根密钥与 SQLite **必须同批次备份**；缺失或损坏时加密/解密 fail closed；严禁 `mcp-oauth` (`vcp_oa_...`) 调用 `resolve` |
+| MCP 上游 / Google OAuth 根密钥与密文 | 根密钥托管 `<VCPDECK_APP_DIR | 工作目录>/data/mcp/root.key`（`VCPDECK_MCP_KEY_FILE` 只读覆盖）；加密存储上游敏感 Header、`stdio` `secretEnv` 与 `McpOAuthConfig.googleClientSecret` | 根密钥与 SQLite 同批次备份；OAuth Access/Refresh Token 仅存 SHA-256 摘要，支持管理后台逐条吊销与 Refresh 轮换 |
 
 PSK 当前不支持双密钥平滑轮换。轮换应安排维护窗口：停止 Client → 更新 Server PSK并重启 → 更新各 Client → 验证注册。
 
@@ -192,7 +195,9 @@ PSK 当前不支持双密钥平滑轮换。轮换应安排维护窗口：停止 
 - 签名 URL 过期、篡改、动作混用；
 - Release SHA-256 篡改与 zip 路径穿越；
 - 日志中无密钥、命令正文和签名 URL；
-- 依赖漏洞、secret scanning 和构件来源检查。
+- 依赖漏洞、secret scanning 和构件来源检查；
+- 受管出站代理池：HTTP CONNECT 与 SOCKS5（`ATYP=0x03`）协议级隧道、引用删除保护、密码密文与报错脱敏、`resolve` 禁止 `mcp-oauth`；
+- MCP OAuth 2.1 / Google 登录：`AuthGuard` 仅在 `/api/mcp/:profile` 输出 `WWW-Authenticate`、既有 Cookie 与 `vcp_...` 零回归、`vcp_oa_` 跨 Profile/后台越权拦截、PKCE S256、Refresh 轮换、Google `id_token` RSA-SHA256 验签与邮箱白名单。
 
 ## 13. 已知风险清单
 

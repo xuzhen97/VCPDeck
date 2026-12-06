@@ -39,6 +39,7 @@ const COMMAND_TREE: Record<string, string[]> = {
 	frp: ["instances", "mappings", "mapping"],
 	storage: ["status"],
 	mcp: ["stdio", "catalog", "search", "describe", "call", "upstreams", "profiles", "audit"],
+	proxies: ["list", "get", "url", "env", "add", "update", "delete", "test"],
 	release: ["list", "status", "wait", "upload", "retry", "signing-status", "seed-musl-pty"],
 	completions: ["bash", "powershell"],
 };

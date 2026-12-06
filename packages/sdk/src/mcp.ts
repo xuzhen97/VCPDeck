@@ -3,6 +3,11 @@ import type {
 	McpAuditStatus,
 	McpJsonRpcRequest,
 	McpJsonRpcResponse,
+	McpOAuthAuthorizationTxInfo,
+	McpOAuthClientInfo,
+	McpOAuthConfigInfo,
+	McpOAuthConfigUpdateInput,
+	McpOAuthTokenInfo,
 	McpProfileCreateInput,
 	McpProfileInfo,
 	McpProfileUpdateInput,
@@ -199,6 +204,71 @@ export function createMcpApi(client: Pick<VcpDeckClient, "request">) {
 					signal,
 				);
 			},
+		},
+		oauth: {
+			getConfig: (signal?: AbortSignal) =>
+				client.request<McpOAuthConfigInfo>(
+					"GET",
+					"/api/mcp-admin/oauth/config",
+					undefined,
+					signal,
+				),
+			updateConfig: (input: McpOAuthConfigUpdateInput, signal?: AbortSignal) =>
+				client.request<McpOAuthConfigInfo>(
+					"PUT",
+					"/api/mcp-admin/oauth/config",
+					input,
+					signal,
+				),
+			listClients: (signal?: AbortSignal) =>
+				client.request<McpOAuthClientInfo[]>(
+					"GET",
+					"/api/mcp-admin/oauth/clients",
+					undefined,
+					signal,
+				),
+			deleteClient: (clientId: string, signal?: AbortSignal) =>
+				client.request<{ deleted: true }>(
+					"DELETE",
+					`/api/mcp-admin/oauth/clients/${encodeURIComponent(clientId)}`,
+					undefined,
+					signal,
+				),
+			listTokens: (signal?: AbortSignal) =>
+				client.request<McpOAuthTokenInfo[]>(
+					"GET",
+					"/api/mcp-admin/oauth/tokens",
+					undefined,
+					signal,
+				),
+			revokeToken: (tokenId: string, signal?: AbortSignal) =>
+				client.request<{ revoked: true }>(
+					"DELETE",
+					`/api/mcp-admin/oauth/tokens/${encodeURIComponent(tokenId)}`,
+					undefined,
+					signal,
+				),
+			getAuthorizeTx: (txId: string, signal?: AbortSignal) =>
+				client.request<McpOAuthAuthorizationTxInfo>(
+					"GET",
+					`/api/mcp/oauth/tx/${encodeURIComponent(txId)}`,
+					undefined,
+					signal,
+				),
+			approveAuthorizeTx: (txId: string, signal?: AbortSignal) =>
+				client.request<{ redirectUrl: string }>(
+					"POST",
+					"/api/mcp/oauth/authorize/approve",
+					{ txId },
+					signal,
+				),
+			denyAuthorizeTx: (txId: string, signal?: AbortSignal) =>
+				client.request<{ redirectUrl: string }>(
+					"POST",
+					"/api/mcp/oauth/authorize/deny",
+					{ txId },
+					signal,
+				),
 		},
 	};
 }

@@ -7,6 +7,7 @@ import { StoragePanel } from "@/pages/storage-panel";
 import { GitSshPanel } from "@/pages/git-ssh-panel";
 import { TokensPanel } from "@/pages/tokens-panel";
 import { TailnetCredentialsPanel } from "@/pages/tailnet-credentials-panel";
+import { ProxiesPanel } from "@/pages/proxies-panel";
 
 /**
  * 设置模块：二级导航（个人资料 / Token / Git 密钥 / 存储 / Tailnet 凭据 / 身份管理）由 `ConsoleShell`
@@ -19,7 +20,17 @@ export function SettingsPage() {
 	const section = /^\/settings\/([^/]+)/.exec(location.pathname)?.[1] ?? "profile";
 	if (section === "identities" && !identity?.isAdmin)
 		return <Navigate to="/settings/profile" replace />;
-	if (!["profile", "tokens", "storage", "git-ssh", "tailnet", "identities"].includes(section))
+	if (
+		![
+			"profile",
+			"tokens",
+			"storage",
+			"git-ssh",
+			"tailnet",
+			"proxies",
+			"identities",
+		].includes(section)
+	)
 		return <Navigate to="/settings/profile" replace />;
 	return (
 		<div className="space-y-6">
@@ -34,6 +45,7 @@ export function SettingsPage() {
 			{section === "tokens" && <TokensPanel />}
 			{section === "git-ssh" && <GitSshPanel />}
 			{section === "tailnet" && <TailnetCredentialsPanel />}
+			{section === "proxies" && <ProxiesPanel />}
 			{section === "storage" && <StoragePanel />}
 			{section === "identities" && identity?.isAdmin && <IdentitiesPanel />}
 		</div>

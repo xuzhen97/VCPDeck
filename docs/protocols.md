@@ -280,8 +280,22 @@ VCPDeck Server 内置 `McpModule`（[ADR-0068](./adr/0068-mcp-server-and-lazy-ga
   - `lazy-meta`（默认省 Token）：`tools/list` 固定暴露 4 个元工具（`mcp_list_catalog`、`mcp_search_tools`、`mcp_describe_tools`、`mcp_call_tool`）与可选 `pinnedTools`。
   - `eager`：直接暴露 Profile 允许的全部工具（经 `compactedSchema` 瘦身，工具名规范为 `upstreamSlug__rawName` ≤64 字符）。
 - **管理面 REST API**：`/api/mcp-admin/upstreams`（CRUD、`/sync`、`/tools`）、`/api/mcp-admin/profiles`（CRUD、`/resolved-tools`）、`/api/mcp-admin/audit-logs`（分页均夹取 `pageSize` 1–100）。上游传输支持 `streamable-http`、`sse` 与 Server 本机 `stdio`（[ADR-0073](./adr/0073-mcp-server-local-stdio-upstreams.md)，仅 `admin` 可配置且受 `VCPDECK_MCP_STDIO_ENABLED` 开关控制）；敏感 Header 与敏感环境变量均以 AES-256-GCM 密文落库且永不回显；`McpAuditLog` 只记录元数据与耗时，不落入参或输出正文。
-- **内建网关自助工具（`builtin://vcpdeck`）**：除只读 `list_mcp_profiles`、`list_mcp_audit_logs`、`list_mcp_upstreams` 外，为管理员 Agent 提供 `import_mcp_servers`、`upsert_mcp_upstream`、`sync_mcp_upstream`、`delete_mcp_upstream`、`bind_mcp_profile`，可在无本地 Shell 环境下完成网关配置、同步与绑定，并在 `lazy-meta` 模式下立即可被后续 `mcp_search_tools` / `mcp_call_tool` 发现与调用。
+- **内建网关自助工具（`builtin://vcpdeck`）**：除只读 `list_mcp_profiles`、`list_mcp_audit_logs`、`list_mcp_upstreams`、`list_outbound_proxies` 外，为管理员 Agent 提供 `import_mcp_servers`、`upsert_mcp_upstream`（支持可选 `proxyId`）、`sync_mcp_upstream`、`delete_mcp_upstream`、`bind_mcp_profile`，可在无本地 Shell 环境下完成网关配置、同步与绑定，并在 `lazy-meta` 模式下立即可被后续 `mcp_search_tools` / `mcp_call_tool` 发现与调用。
+- **可选出站代理（[ADR-0074](./adr/0074-managed-outbound-proxies.md)）**：`McpUpstream` 支持可选绑定 `proxyId`（外键 `onDelete: Restrict`）。远程 `streamable-http` / `sse` 上游通过 `createProxyFetch` 走受管 HTTP/HTTPS CONNECT 或 SOCKS5（`socks5h` 远端 DNS 解析）隧道；`stdio` 子进程注入标准化 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` 并按需脱敏；代理变更或停用自动触发 `invalidateByProxyId` 清理连接池缓存。
+- **MCP OAuth 2.1 / DCR 与可选 Google 登录（[ADR-0075](./adr/0075-mcp-oauth2-dcr-and-google-login.md)）**：
+  - 与 Web Cookie / 静态 `vcp_...` Bearer Token 完全双轨并行，不影响既有调用链；
+  - 启用后，未认证请求 `/api/mcp/:profile` 返回 `401` 与 RFC 9728 `WWW-Authenticate: Bearer resource_metadata="..."`（其他 REST API 不返回 OAuth challenge）；
+  - 提供 `/.well-known/oauth-protected-resource`（含 `/api/mcp/:profile`）、`/.well-known/oauth-authorization-server`（已从 SPA fallback 放行）、`POST /api/mcp/oauth/register`（RFC 7591 DCR）、`GET /api/mcp/oauth/authorize`（跳转 `/oauth/authorize` 同意页）、`POST /api/mcp/oauth/token`（PKCE `S256` 与 `refresh_token` 轮换）、`POST /api/mcp/oauth/revoke`，以及 `/api/mcp-admin/oauth/*` 管理接口；
+  - `/oauth/authorize` 支持既有账号密码登录或可选 Google OAuth2 登录（`/api/mcp/oauth/google/start|callback`，请求 Google `/token` 与 JWKS 可独立绑定 `googleProxyId`，本地 RSA-SHA256 验签并校验邮箱白名单）；所签 `vcp_oa_...` 仅绑定单个 `profileSlug`。
 - **CLI 桥接**：`vcpdeck mcp stdio [--profile=<slug>]` 将 `stdin` NDJSON 消息转发至 `/api/mcp/:profile` 并将响应按行写回 `stdout`，用于兼容仅支持 `stdio` 的第三方客户端。
+
+### 2.14 受管出站代理池协议
+
+VCPDeck 提供受管出站代理池与外部程序凭据复用能力（[ADR-0074](./adr/0074-managed-outbound-proxies.md)）：
+
+- 支持 `http`、`https` 与 `socks5`（统一强制 `socks5h://` 远程域名解析，`ATYP=0x03`）协议；代理密码以 AES-256-GCM 密文落库且列表/详情仅返回 `hasPassword` 掩码标记。
+- 管理端（仅 `admin`）：`GET /api/proxies`（`PaginatedResult<OutboundProxyInfo>`，`pageSize` 1–100）、`GET /api/proxies/:idOrSlug`、`POST /api/proxies`、`PATCH /api/proxies/:idOrSlug`、`DELETE /api/proxies/:idOrSlug`（被 MCP 上游或 Google OAuth 引用时返回 `409 PROXY_IN_USE`）、`POST /api/proxies/:idOrSlug/test`。
+- **受限外部程序复用**：`POST /api/proxies/:idOrSlug/resolve`（响应头 `Cache-Control: no-store`）仅允许有效 VCPDeck 操作者（`web` / `cli`）调用，严格拒绝 `mcp-oauth` (`vcp_oa_...`) 令牌，返回完整代理 URI 及标准环境变量映射，供 CLI（`vcpdeck proxies url|env|...`）与同主机第三方工具按需动态读取。
 
 ## 3. `/client` Socket.IO 协议
 

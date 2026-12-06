@@ -1355,6 +1355,49 @@ export function buildExtendedBuiltinSpecs(
 			},
 		},
 
+		{
+			rawName: "list_outbound_proxies",
+			riskLevel: "read",
+			description:
+				"分页列出受管出站代理摘要（http/https/socks5、启用状态与最近测速状态，不含明文密码），供绑定到 MCP 上游时选用 proxyId。",
+			inputSchema: {
+				type: "object",
+				properties: {
+					page: { type: "integer", description: "页码（默认 1）" },
+					pageSize: { type: "integer", description: "每页条数（1–100，默认 20）" },
+				},
+			},
+			handler: async (args) => {
+				const prisma = requireService(ctx.prisma, "PrismaService");
+				const page = asOptionalInt(args.page, 1, 1, 1000);
+				const pageSize = asOptionalInt(args.pageSize, 20, 1, 100);
+				const [rows, total] = await Promise.all([
+					prisma.outboundProxy.findMany({
+						orderBy: [{ createdAt: "asc" }],
+						skip: (page - 1) * pageSize,
+						take: pageSize,
+					}),
+					prisma.outboundProxy.count(),
+				]);
+				return {
+					data: rows.map((row) => ({
+						id: row.id,
+						slug: row.slug,
+						name: row.name,
+						protocol: row.protocol,
+						host: row.host,
+						port: row.port,
+						enabled: row.enabled,
+						lastTestOk: row.lastTestOk,
+						lastTestLatencyMs: row.lastTestLatencyMs,
+					})),
+					total,
+					page,
+					pageSize,
+					totalPages: Math.max(1, Math.ceil(total / pageSize)),
+				};
+			},
+		},
 		// ── MCP 网关自助管理与一键导入（Agent 自动配置 MCP） ──
 		{
 			rawName: "list_mcp_upstreams",
@@ -1471,6 +1514,10 @@ export function buildExtendedBuiltinSpecs(
 					secretHeaders: { type: "object", description: "加密存储的敏感 HTTP Headers" },
 					publicEnv: { type: "object", description: "明文 stdio 环境变量" },
 					secretEnv: { type: "object", description: "加密存储的敏感 stdio 环境变量" },
+					proxyId: {
+						type: ["string", "null"],
+						description: "可选绑定的出站代理 id 或 slug（null 表示直连）",
+					},
 					sync: { type: "boolean", description: "保存后是否立即同步（默认 true）" },
 					profileSlug: { type: "string", description: "自动绑定目标 Profile（默认 default）" },
 					bindToProfile: { type: "boolean", description: "是否自动绑定 Profile（默认 true）" },
@@ -1511,6 +1558,9 @@ export function buildExtendedBuiltinSpecs(
 						: {}),
 					...(args.secretEnv !== undefined
 						? { secretEnv: asOptionalStringMap(args.secretEnv, "secretEnv") }
+						: {}),
+					...(args.proxyId !== undefined
+						? { proxyId: args.proxyId === null ? null : asOptionalString(args.proxyId) ?? null }
 						: {}),
 				};
 				return admin.upsertUpstream(

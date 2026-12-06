@@ -249,8 +249,10 @@ model Identity {
   disabledAt   DateTime?
   createdAt    DateTime       @default(now())
   updatedAt    DateTime       @updatedAt
-  credentials  Credential[]
-  sessions     AuthSession[]
+  credentials    Credential[]
+  sessions       AuthSession[]
+  mcpOAuthCodes  McpOAuthCode[]
+  mcpOAuthTokens McpOAuthToken[]
 }
 
 model Credential {
@@ -766,6 +768,8 @@ model McpUpstream {
   secretCiphertext  String?             // base64(iv || tag || ciphertext)，加密 JSON: { headers }
   secretKeyVersion  Int?
   secretHeaderNames String              @default("[]") // 仅存 header 键名供 UI 展示，不含值
+  proxyId           String?             // 可选绑定受管出站代理（ADR-0074）
+  proxy             OutboundProxy?      @relation(fields: [proxyId], references: [id], onDelete: Restrict)
   healthStatus      String              @default("unknown") // unknown | healthy | error
   lastSyncedAt      DateTime?
   lastErrorCode     String?
@@ -774,6 +778,8 @@ model McpUpstream {
   updatedAt         DateTime            @updatedAt
   tools             McpToolCache[]
   bindings          McpProfileBinding[]
+
+  @@index([proxyId])
 }
 
 /// 上游工具目录快照与瘦身 Schema 缓存，支撑冷启动目录检索与懒加载。
@@ -844,4 +850,104 @@ model McpAuditLog {
   @@index([createdAt])
   @@index([profileSlug, createdAt])
   @@index([upstreamSlug, createdAt])
+}
+
+/// 受管出站代理池（ADR-0074）：支持 HTTP / HTTPS / SOCKS5(socks5h) 并供 MCP 与外部程序复用。
+model OutboundProxy {
+  id                 String           @id
+  slug               String           @unique
+  name               String
+  description        String           @default("")
+  protocol           String           // http | https | socks5
+  host               String
+  port               Int
+  username           String?
+  passwordCiphertext String?          // AES-256-GCM 密文
+  passwordKeyVersion Int?
+  enabled            Boolean          @default(true)
+  lastTestedAt       DateTime?
+  lastTestOk         Boolean?
+  lastTestLatencyMs  Int?
+  lastTestError      String?
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+  mcpUpstreams       McpUpstream[]
+  mcpOAuthConfigs    McpOAuthConfig[]
+}
+
+/// MCP 网关 OAuth 2.1 / DCR 与可选 Google 登录全局配置（ADR-0075）。
+model McpOAuthConfig {
+  id                           String         @id
+  enabled                      Boolean        @default(false)
+  publicOrigin                 String?
+  allowDynamicRegistration     Boolean        @default(true)
+  accessTokenTtlSec            Int            @default(3600)
+  refreshTokenTtlSec           Int            @default(2592000)
+  googleEnabled                Boolean        @default(false)
+  googleClientId               String?
+  googleClientSecretCiphertext String?
+  googleClientSecretKeyVersion Int?
+  googleAllowedEmailsJson      String         @default("[]") // [{ email, identityId }]
+  googleProxyId                String?
+  googleProxy                  OutboundProxy? @relation(fields: [googleProxyId], references: [id], onDelete: Restrict)
+  updatedAt                    DateTime       @updatedAt
+
+  @@index([googleProxyId])
+}
+
+/// 已注册的 MCP OAuth 2.1 客户端（RFC 7591 DCR 或静态配置）。
+model McpOAuthClient {
+  clientId                String           @id
+  clientSecretHash        String?
+  clientName              String
+  redirectUrisJson        String           @default("[]")
+  grantTypesJson          String           @default("[]")
+  tokenEndpointAuthMethod String           @default("none")
+  registrationSource      String           @default("dcr") // dcr | manual
+  createdAt               DateTime         @default(now())
+  lastUsedAt              DateTime?
+  codes                   McpOAuthCode[]
+  tokens                  McpOAuthToken[]
+}
+
+/// MCP OAuth 2.1 一次性授权码（仅存 SHA-256 摘要）。
+model McpOAuthCode {
+  codeHash            String         @id
+  clientId            String
+  client              McpOAuthClient @relation(fields: [clientId], references: [clientId], onDelete: Cascade)
+  identityId          String
+  identity            Identity       @relation(fields: [identityId], references: [id], onDelete: Cascade)
+  profileSlug         String
+  resource            String
+  redirectUri         String
+  codeChallenge       String
+  codeChallengeMethod String         @default("S256")
+  scope               String         @default("")
+  expiresAt           DateTime
+  consumedAt          DateTime?
+  createdAt           DateTime       @default(now())
+
+  @@index([expiresAt])
+}
+
+/// MCP OAuth 2.1 受限令牌（仅存 SHA-256 摘要，严格绑定授权 profileSlug）。
+model McpOAuthToken {
+  id               String         @id
+  clientId         String
+  client           McpOAuthClient @relation(fields: [clientId], references: [clientId], onDelete: Cascade)
+  identityId       String
+  identity         Identity       @relation(fields: [identityId], references: [id], onDelete: Cascade)
+  profileSlug      String
+  resource         String
+  scope            String         @default("")
+  accessTokenHash  String         @unique
+  refreshTokenHash String         @unique
+  accessExpiresAt  DateTime
+  refreshExpiresAt DateTime
+  revokedAt        DateTime?
+  lastUsedAt       DateTime?
+  createdAt        DateTime       @default(now())
+
+  @@index([identityId])
+  @@index([refreshExpiresAt])
 }

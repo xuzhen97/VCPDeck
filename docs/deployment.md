@@ -284,6 +284,7 @@ node uninstall-client-procd.cjs --uninstall --purge --confirm-purge
 - **iStoreOS procd**：身份、服务 HOME 与运行台账在 `/opt/vcpdeck/state`，配置在 `/etc/vcpdeck`；卸载默认保留两者，`--purge` 才删除；`/opt/vcpdeck/client` 是可重建的应用目录，不存身份；
 - **VCPDeck 数据根**（`VCPDECK_CLIENT_DATA_DIR`，由安装器写入 Client env）：Windows SYSTEM 为 `C:\ProgramData\VCPDeck\Client\data`，Linux A2 为 `/var/lib/vcpdeck-client`，通用部署回退 `<VCPDECK_APP_DIR>/data`；其下 `pi/` 保存 agentDir、`sessions/<namespace>/`、cache、tmp、diagnostics 与 `install-secret`。**它必须位于版本目录之外**，Release 切换与回滚不会移动或删除它；
 - **Git SSH 共享私钥密文**（Server SQLite）与根密钥文件（缺省为 `<VCPDECK_APP_DIR | 工作目录>/data/git-ssh/root.key`，或 `VCPDECK_GIT_SSH_KEY_FILE` 指定的路径）——两者必须**同批次**备份且分开存放、不得与密文放在同一介质：只恢复数据库而缺少对应根密钥无法解密既有私钥。零配置启用不等于无需备份；Client 侧受管副本（`<VCPDECK_CLIENT_DATA_DIR>/git-ssh`）不需要备份，丢失后重新分发即可；
+- **受管出站代理与 MCP 凭据根密钥**：`<VCPDECK_APP_DIR | 工作目录>/data/proxy/root.key`（可由 `VCPDECK_PROXY_KEY_FILE` 只读指定）与 `<VCPDECK_APP_DIR | 工作目录>/data/mcp/root.key`（可由 `VCPDECK_MCP_KEY_FILE` 只读指定），用于加密代理密码、MCP 上游敏感 Header/`secretEnv` 及 Google OAuth Client Secret；同样必须与 SQLite 同批次备份。代理与 OAuth / Google 参数全部通过 Web UI、CLI 或 MCP 管理工具持久化入库，无需设置 `HTTP_PROXY` 等宿主机环境变量；
 - frpc 工作目录（需要恢复映射运行信息时）。
 
 持久数据必须位于版本目录之外，否则 Launcher 切换版本会造成数据丢失。

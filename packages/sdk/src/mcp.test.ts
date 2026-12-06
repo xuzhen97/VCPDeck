@@ -79,5 +79,68 @@ describe("sdk mcp api", () => {
 				}),
 			}),
 		);
+
+		await client.mcp.oauth.getConfig();
+		expect(fetchMock).toHaveBeenLastCalledWith(
+			"http://localhost:3001/api/mcp-admin/oauth/config",
+			expect.objectContaining({ method: "GET" }),
+		);
+
+		await client.mcp.oauth.updateConfig({ enabled: true, googleProxyId: "p1" });
+		expect(fetchMock).toHaveBeenLastCalledWith(
+			"http://localhost:3001/api/mcp-admin/oauth/config",
+			expect.objectContaining({
+				method: "PUT",
+				body: JSON.stringify({ enabled: true, googleProxyId: "p1" }),
+			}),
+		);
+
+		await client.mcp.oauth.listClients();
+		expect(fetchMock).toHaveBeenLastCalledWith(
+			"http://localhost:3001/api/mcp-admin/oauth/clients",
+			expect.objectContaining({ method: "GET" }),
+		);
+
+		await client.mcp.oauth.deleteClient("c1");
+		expect(fetchMock).toHaveBeenLastCalledWith(
+			"http://localhost:3001/api/mcp-admin/oauth/clients/c1",
+			expect.objectContaining({ method: "DELETE" }),
+		);
+
+		await client.mcp.oauth.listTokens();
+		expect(fetchMock).toHaveBeenLastCalledWith(
+			"http://localhost:3001/api/mcp-admin/oauth/tokens",
+			expect.objectContaining({ method: "GET" }),
+		);
+
+		await client.mcp.oauth.revokeToken("t1");
+		expect(fetchMock).toHaveBeenLastCalledWith(
+			"http://localhost:3001/api/mcp-admin/oauth/tokens/t1",
+			expect.objectContaining({ method: "DELETE" }),
+		);
+
+		await client.mcp.oauth.getAuthorizeTx("tx-1");
+		expect(fetchMock).toHaveBeenLastCalledWith(
+			"http://localhost:3001/api/mcp/oauth/tx/tx-1",
+			expect.objectContaining({ method: "GET" }),
+		);
+
+		await client.mcp.oauth.approveAuthorizeTx("tx-1");
+		expect(fetchMock).toHaveBeenLastCalledWith(
+			"http://localhost:3001/api/mcp/oauth/authorize/approve",
+			expect.objectContaining({
+				method: "POST",
+				body: JSON.stringify({ txId: "tx-1" }),
+			}),
+		);
+
+		await client.mcp.oauth.denyAuthorizeTx("tx-1");
+		expect(fetchMock).toHaveBeenLastCalledWith(
+			"http://localhost:3001/api/mcp/oauth/authorize/deny",
+			expect.objectContaining({
+				method: "POST",
+				body: JSON.stringify({ txId: "tx-1" }),
+			}),
+		);
 	});
 });

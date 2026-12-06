@@ -100,6 +100,83 @@ function mockSdk(): VcpDeckClient {
 					totalPages: 1,
 				}),
 			},
+			oauth: {
+				getConfig: vi.fn().mockResolvedValue({
+					enabled: false,
+					publicOrigin: null,
+					allowDynamicRegistration: true,
+					accessTokenTtlSec: 3600,
+					refreshTokenTtlSec: 2592000,
+					googleEnabled: false,
+					googleClientId: null,
+					hasGoogleClientSecret: false,
+					googleAllowedEmails: [],
+					googleProxyId: null,
+					googleProxySlug: null,
+					googleProxyName: null,
+					updatedAt: "2026-12-01T00:00:00.000Z",
+				}),
+				updateConfig: vi.fn().mockImplementation(async (input) => ({
+					enabled: Boolean(input.enabled),
+					publicOrigin: input.publicOrigin ?? null,
+					allowDynamicRegistration: true,
+					accessTokenTtlSec: 3600,
+					refreshTokenTtlSec: 2592000,
+					googleEnabled: Boolean(input.googleEnabled),
+					googleClientId: input.googleClientId ?? null,
+					hasGoogleClientSecret: Boolean(input.googleClientSecret),
+					googleAllowedEmails: input.googleAllowedEmails ?? [],
+					googleProxyId: input.googleProxyId ?? null,
+					googleProxySlug: input.googleProxyId ? "hk" : null,
+					googleProxyName: input.googleProxyId ? "香港代理" : null,
+					updatedAt: "2026-12-01T00:00:00.000Z",
+				})),
+				listClients: vi.fn().mockResolvedValue([]),
+				deleteClient: vi.fn(),
+				listTokens: vi.fn().mockResolvedValue([]),
+				revokeToken: vi.fn(),
+			},
+		},
+		proxies: {
+			list: vi.fn().mockResolvedValue({
+				data: [
+					{
+						id: "p-hk",
+						slug: "hk",
+						name: "香港代理",
+						protocol: "socks5",
+						host: "127.0.0.1",
+						port: 7890,
+						username: null,
+						hasPassword: false,
+						enabled: true,
+						description: null,
+						referenceCount: 0,
+						lastTestedAt: null,
+						lastTestOk: null,
+						lastTestLatencyMs: null,
+						lastTestError: null,
+						createdAt: "2026-12-01T00:00:00.000Z",
+						updatedAt: "2026-12-01T00:00:00.000Z",
+					},
+				],
+				total: 1,
+				page: 1,
+				pageSize: 100,
+				totalPages: 1,
+			}),
+		},
+		identities: {
+			list: vi.fn().mockResolvedValue([
+				{
+					id: "id-1",
+					username: "admin",
+					displayName: "Admin",
+					isAdmin: true,
+					disabledAt: null,
+					createdAt: "2026-12-01T00:00:00.000Z",
+				},
+			]),
 		},
 	} as unknown as VcpDeckClient;
 }
@@ -271,6 +348,43 @@ describe("McpPage", () => {
 					args: ["-y", "@modelcontextprotocol/server-github"],
 					timeoutMs: 60000,
 					secretEnv: { GITHUB_PERSONAL_ACCESS_TOKEN: "ghp_ui_secret" },
+				}),
+			);
+		});
+	});
+
+	it("configures MCP OAuth 2.1, Google login allowlist, and Google proxy in OAuth tab", async () => {
+		const user = userEvent.setup();
+		const sdk = mockSdk();
+		render(
+			<SdkProvider client={sdk}>
+				<AuthProvider>
+					<McpPage />
+				</AuthProvider>
+			</SdkProvider>,
+		);
+
+		await user.click(screen.getByRole("button", { name: "OAuth 认证" }));
+		await waitFor(() => {
+			expect(screen.getByText("OAuth 2.1 / DCR 与 Google 登录配置")).toBeInTheDocument();
+		});
+
+		await user.click(screen.getByLabelText("启用 MCP OAuth 2.1 认证服务器"));
+		await user.type(screen.getByLabelText("对外公网 Origin（可选）"), "https://vcpdeck.example.com");
+		await user.click(screen.getByLabelText("在 /oauth/authorize 同意页提供 Google OAuth2 登录"));
+		await user.selectOptions(screen.getByLabelText("Google 出站代理"), "p-hk");
+		await user.click(screen.getByRole("button", { name: "添加白名单邮箱" }));
+		await user.type(screen.getByPlaceholderText("owner@gmail.com"), "Owner@Gmail.com");
+		await user.click(screen.getByRole("button", { name: "保存 OAuth 配置" }));
+
+		await waitFor(() => {
+			expect(sdk.mcp.oauth.updateConfig).toHaveBeenCalledWith(
+				expect.objectContaining({
+					enabled: true,
+					publicOrigin: "https://vcpdeck.example.com",
+					googleEnabled: true,
+					googleProxyId: "p-hk",
+					googleAllowedEmails: [{ email: "owner@gmail.com", identityId: "id-1" }],
 				}),
 			);
 		});
