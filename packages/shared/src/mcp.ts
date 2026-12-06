@@ -78,7 +78,7 @@ export type McpErrorCode =
 
 /** 契约校验上限与格式约束。 */
 export const MCP_LIMITS = {
-	slugPattern: /^[a-z][a-z0-9-]{0,31}$/,
+	slugPattern: /^[a-z][a-z0-9_-]{0,31}$/,
 	maxNameLength: 80,
 	maxDescriptionLength: 500,
 	maxUrlLength: 2048,
@@ -110,9 +110,24 @@ export class McpProtocolError extends Error {
 	}
 }
 
-/** 合法 slug 校验。 */
+/** 合法 slug 校验（允许单下划线与短横线，禁止连续双下划线 '__' 以免与工具名分隔符冲突）。 */
 export function isValidMcpSlug(value: unknown): value is string {
-	return typeof value === "string" && MCP_LIMITS.slugPattern.test(value);
+	return (
+		typeof value === "string" &&
+		MCP_LIMITS.slugPattern.test(value) &&
+		!value.includes("__")
+	);
+}
+
+function parseMcpSlug(raw: unknown): string {
+	const slug = parseRequiredString(raw, "slug", 32);
+	if (!isValidMcpSlug(slug)) {
+		throw new McpProtocolError(
+			"slug 必须以小写字母开头，仅含小写字母、数字、下划线和短横线，且不能包含连续双下划线 '__'（最长 32 位）",
+			-32602,
+		);
+	}
+	return slug;
 }
 
 /** 校验远程 MCP URL（只允许 http/https，且不允许空白或用户信息嵌入）。 */
@@ -565,13 +580,7 @@ export function parseMcpUpstreamCreateInput(
 	if (!isPlainObject(raw)) {
 		throw new McpProtocolError("请求体必须是对象", -32602);
 	}
-	const slug = parseRequiredString(raw.slug, "slug", 32);
-	if (!isValidMcpSlug(slug)) {
-		throw new McpProtocolError(
-			"slug 必须以小写字母开头，仅含小写字母、数字和短横线（最长 32 位）",
-			-32602,
-		);
-	}
+	const slug = parseMcpSlug(raw.slug);
 	if (slug === MCP_BUILTIN_UPSTREAM_SLUG) {
 		throw new McpProtocolError("slug 'vcpdeck' 为内建上游保留", -32602);
 	}
@@ -665,13 +674,7 @@ export function parseMcpProfileCreateInput(
 	if (!isPlainObject(raw)) {
 		throw new McpProtocolError("请求体必须是对象", -32602);
 	}
-	const slug = parseRequiredString(raw.slug, "slug", 32);
-	if (!isValidMcpSlug(slug)) {
-		throw new McpProtocolError(
-			"slug 必须以小写字母开头，仅含小写字母、数字和短横线（最长 32 位）",
-			-32602,
-		);
-	}
+	const slug = parseMcpSlug(raw.slug);
 	const name = parseRequiredString(raw.name, "name", MCP_LIMITS.maxNameLength);
 	const description = parseOptionalDescription(raw.description, "description");
 	let exposureMode: McpExposureMode = "lazy-meta";

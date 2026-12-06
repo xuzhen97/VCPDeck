@@ -34,6 +34,14 @@ describe("shared mcp contracts", () => {
 		expect(created.timeoutMs).toBe(30_000);
 		expect(created.secretHeaders).toEqual({ Authorization: "Bearer secret" });
 
+		const withUnderscore = parseMcpUpstreamCreateInput({
+			slug: "nocturne_memory",
+			name: "Nocturne Memory",
+			transport: "streamable-http",
+			url: "https://example.com/nocturne",
+		});
+		expect(withUnderscore.slug).toBe("nocturne_memory");
+
 		expect(() =>
 			parseMcpUpstreamCreateInput({
 				slug: "vcpdeck",
@@ -43,14 +51,16 @@ describe("shared mcp contracts", () => {
 			}),
 		).toThrow(McpProtocolError);
 
-		expect(() =>
-			parseMcpUpstreamCreateInput({
-				slug: "Bad_Slug",
-				name: "Bad",
-				transport: "sse",
-				url: "https://example.com/sse",
-			}),
-		).toThrow(McpProtocolError);
+		for (const badSlug of ["Bad_Slug", "_leading", "bad__slug"]) {
+			expect(() =>
+				parseMcpUpstreamCreateInput({
+					slug: badSlug,
+					name: "Bad",
+					transport: "sse",
+					url: "https://example.com/sse",
+				}),
+			).toThrow(McpProtocolError);
+		}
 
 		const cleared = parseMcpUpstreamUpdateInput({ secretHeaders: null });
 		expect(cleared.secretHeaders).toBeNull();
@@ -71,6 +81,19 @@ describe("shared mcp contracts", () => {
 		expect(profile.exposureMode).toBe("lazy-meta");
 		expect(profile.maxOutputBytes).toBe(16_384);
 		expect(profile.bindings).toHaveLength(1);
+
+		const underscoreProfile = parseMcpProfileCreateInput({
+			slug: "memory_pack",
+			name: "Memory Pack",
+		});
+		expect(underscoreProfile.slug).toBe("memory_pack");
+
+		expect(() =>
+			parseMcpProfileCreateInput({
+				slug: "bad__profile",
+				name: "Bad",
+			}),
+		).toThrow(McpProtocolError);
 
 		expect(() =>
 			parseMcpProfileCreateInput({

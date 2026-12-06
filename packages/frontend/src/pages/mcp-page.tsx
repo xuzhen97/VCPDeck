@@ -402,7 +402,7 @@ function ProfileEditorDialog({
 								<Label htmlFor="prof-slug">Slug（路由标识）</Label>
 								<Input
 									id="prof-slug"
-									placeholder="例如 readonly 或 notes"
+									placeholder="例如 readonly 或 my_profile"
 									value={slug}
 									onChange={(e) => setSlug(e.target.value)}
 									required
@@ -895,7 +895,7 @@ function UpstreamEditorDialog({
 							<Label htmlFor="up-slug">Slug（工具前缀）</Label>
 							<Input
 								id="up-slug"
-								placeholder="例如 siyuan"
+								placeholder="例如 nocturne_memory 或 siyuan"
 								value={slug}
 								onChange={(e) => setSlug(e.target.value)}
 								required

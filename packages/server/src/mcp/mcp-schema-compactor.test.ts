@@ -12,6 +12,12 @@ describe("mcp schema compactor & output guard", () => {
 		expect(normalizeExposedToolName("siyuan", "read.note/v1")).toBe(
 			"siyuan__read_note_v1",
 		);
+		const underscoreTool = normalizeExposedToolName(
+			"nocturne_memory",
+			"read_memory",
+		);
+		expect(underscoreTool).toBe("nocturne_memory__read_memory");
+		expect(underscoreTool.split("__")[0]).toBe("nocturne_memory");
 		const longName = "a".repeat(80);
 		const normalized = normalizeExposedToolName("upstream", longName);
 		expect(normalized.length).toBe(64);

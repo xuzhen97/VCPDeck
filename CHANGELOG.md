@@ -2,6 +2,12 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
+## [Unreleased]
+
+### Changed
+
+- **MCP 上游与网关包 `slug` 支持单下划线 `_`**：放宽 [`packages/shared/src/mcp.ts`](packages/shared/src/mcp.ts) 中的 MCP `slug` 校验规则（允许小写字母开头及小写字母、数字、单下划线 `_`、短横线 `-`，最长 32 位；禁止保留冲突的连续双下划线 `__`），支持如 `nocturne_memory` 作为 MCP 上游工具前缀与 Profile 路由标识。
+
 ## [0.32.0] - 2026-12-06
 
 ### Added

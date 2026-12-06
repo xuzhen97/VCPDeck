@@ -4712,7 +4712,7 @@ var require_mcp = __commonJS({
       BUILTIN_IMMUTABLE: "MCP_BUILTIN_IMMUTABLE"
     };
     exports2.MCP_LIMITS = {
-      slugPattern: /^[a-z][a-z0-9-]{0,31}$/,
+      slugPattern: /^[a-z][a-z0-9_-]{0,31}$/,
       maxNameLength: 80,
       maxDescriptionLength: 500,
       maxUrlLength: 2048,
@@ -4741,7 +4741,14 @@ var require_mcp = __commonJS({
     };
     exports2.McpProtocolError = McpProtocolError;
     function isValidMcpSlug(value) {
-      return typeof value === "string" && exports2.MCP_LIMITS.slugPattern.test(value);
+      return typeof value === "string" && exports2.MCP_LIMITS.slugPattern.test(value) && !value.includes("__");
+    }
+    function parseMcpSlug(raw) {
+      const slug = parseRequiredString(raw, "slug", 32);
+      if (!isValidMcpSlug(slug)) {
+        throw new McpProtocolError("slug \u5FC5\u987B\u4EE5\u5C0F\u5199\u5B57\u6BCD\u5F00\u5934\uFF0C\u4EC5\u542B\u5C0F\u5199\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u4E0B\u5212\u7EBF\u548C\u77ED\u6A2A\u7EBF\uFF0C\u4E14\u4E0D\u80FD\u5305\u542B\u8FDE\u7EED\u53CC\u4E0B\u5212\u7EBF '__'\uFF08\u6700\u957F 32 \u4F4D\uFF09", -32602);
+      }
+      return slug;
     }
     function validateUpstreamHttpUrl(raw) {
       if (typeof raw !== "string") {
@@ -4900,10 +4907,7 @@ var require_mcp = __commonJS({
       if (!isPlainObject(raw)) {
         throw new McpProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61", -32602);
       }
-      const slug = parseRequiredString(raw.slug, "slug", 32);
-      if (!isValidMcpSlug(slug)) {
-        throw new McpProtocolError("slug \u5FC5\u987B\u4EE5\u5C0F\u5199\u5B57\u6BCD\u5F00\u5934\uFF0C\u4EC5\u542B\u5C0F\u5199\u5B57\u6BCD\u3001\u6570\u5B57\u548C\u77ED\u6A2A\u7EBF\uFF08\u6700\u957F 32 \u4F4D\uFF09", -32602);
-      }
+      const slug = parseMcpSlug(raw.slug);
       if (slug === exports2.MCP_BUILTIN_UPSTREAM_SLUG) {
         throw new McpProtocolError("slug 'vcpdeck' \u4E3A\u5185\u5EFA\u4E0A\u6E38\u4FDD\u7559", -32602);
       }
@@ -4967,10 +4971,7 @@ var require_mcp = __commonJS({
       if (!isPlainObject(raw)) {
         throw new McpProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61", -32602);
       }
-      const slug = parseRequiredString(raw.slug, "slug", 32);
-      if (!isValidMcpSlug(slug)) {
-        throw new McpProtocolError("slug \u5FC5\u987B\u4EE5\u5C0F\u5199\u5B57\u6BCD\u5F00\u5934\uFF0C\u4EC5\u542B\u5C0F\u5199\u5B57\u6BCD\u3001\u6570\u5B57\u548C\u77ED\u6A2A\u7EBF\uFF08\u6700\u957F 32 \u4F4D\uFF09", -32602);
-      }
+      const slug = parseMcpSlug(raw.slug);
       const name = parseRequiredString(raw.name, "name", exports2.MCP_LIMITS.maxNameLength);
       const description = parseOptionalDescription(raw.description, "description");
       let exposureMode = "lazy-meta";
