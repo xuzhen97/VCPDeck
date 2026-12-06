@@ -430,6 +430,14 @@ Alibaba 直传会话把版本、平台、SHA-256、大小、Provider file/upload
 
 两个平台构件齐备后编排自动开始，无需其他触发。
 
+#### 方式二：通过 VCPDeck Job / MCP `run_command` 远程驱动自更新约定
+
+若不从本机直接执行，而是通过 `vcpdeck jobs run` 或 MCP `vcpdeck__run_command` 在远端构建机触发发版，须遵守以下防自锁与权限隔离约定：
+
+1. **禁止在 Job 内同步执行 `pnpm release:ship` 或 `release upload --wait`**：`ship-release` 会将当前这条 `run_command` Job 判为 `running` 阻塞者直接中止；即使跳过预检，同步 `--wait` 也会令 `ServerDrain` 等待该 Job 结束而死锁。
+2. **拆成三段非阻塞执行**：① 确认无其它活跃 Job 且 `release signing-status` 就绪后，运行 `pnpm release --version=x.y.z`（仅构建并做远程签名，不触发停机）；② 运行 `release upload ... [--scope=server-only]` **且不加 `--wait`**，上传完成即退出 Job 释放 `ServerDrain`；③ 从外部（本机 CLI `release status` / `release wait` 或 MCP `get_release_status`）轮询直至终态 `done`。
+3. **Windows `SYSTEM` 构建机隔离**：若目标 Windows Client 以 `NT AUTHORITY\SYSTEM` 运行，Windows 内核会拒绝 `SYSTEM` 穿越普通用户创建的 `pnpm` NTFS junction（`untrusted mount point`），且默认 `%USERPROFILE%` 下无交互用户 CLI 配置。优先使用 Linux 构建机或交互用户会话；若必须在 Windows `SYSTEM` 会话内打包，请在 `SYSTEM` 持有的独立临时克隆目录执行 `CI=true pnpm install --frozen-lockfile` 后打包上传。
+
 ### 9.3 自动编排过程
 
 1. `uploaded → updating_server`：Server 通知本机 Launcher prepare（后台下载、SHA-256 校验、解压）；
