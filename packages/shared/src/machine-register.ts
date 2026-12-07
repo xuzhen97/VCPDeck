@@ -20,6 +20,10 @@ import {
 	type TailnetCapability,
 	type TailnetSnapshot,
 } from "./tailnet.js";
+import {
+	parseProjectForgeCapabilityStatus,
+	type ProjectForgeCapabilityStatus,
+} from "./projectforge.js";
 
 // ── 严格边界：字段长度上限（防御异常注册消息撑爆存储与 UI） ──
 const MAX_CLIENT_ID = 128;
@@ -181,6 +185,8 @@ export interface MachineRegister {
 		remoteDev?: RemoteDevCapabilityStatus;
 		/** 可选：Tailnet 管理协议能力（ADR-0062）；旧 Client 缺省即未报告 */
 		tailnet?: TailnetCapability;
+		/** 可选：分布式 ProjectForge 能力摘要（ADR-0076）；旧 Client 缺省即未报告 */
+		projectforge?: ProjectForgeCapabilityStatus;
 	};
 	/** 可选：Client 实际运行的发布目标平台（ADR-0065；旧 Client 缺省即未报告） */
 	releasePlatform?: ReleasePlatform;
@@ -423,6 +429,7 @@ export function parseMachineRegister(value: unknown): MachineRegister {
 			"acp",
 			"remoteDev",
 			"tailnet",
+			"projectforge",
 		] as const;
 		for (const key of Object.keys(details)) {
 			// ADR-0049 退役的键：旧 Client（如 0.18.2）仍会带 pi 摘要，
@@ -454,6 +461,11 @@ export function parseMachineRegister(value: unknown): MachineRegister {
 		}
 		if (details.tailnet !== undefined) {
 			parsedDetails.tailnet = parseTailnetCapability(details.tailnet);
+		}
+		if (details.projectforge !== undefined) {
+			parsedDetails.projectforge = parseProjectForgeCapabilityStatus(
+				details.projectforge,
+			);
 		}
 		result.capabilityDetails = parsedDetails;
 	}

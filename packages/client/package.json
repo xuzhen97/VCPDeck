@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@lydell/node-pty": "1.2.0-beta.15",
+    "@vcpdeck/projectforge-runtime": "workspace:*",
     "@vcpdeck/shared": "workspace:*",
     "@xterm/addon-serialize": "^0.14.0",
     "@xterm/headless": "^6.0.0",

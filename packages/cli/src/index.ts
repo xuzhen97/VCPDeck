@@ -103,6 +103,16 @@ export async function run(
 			await runProxiesCommand(subcommand, rest, { log });
 			return 0;
 		}
+		if (command === "pf" || command === "projectforge") {
+			const { runProjectForgeCommand } = await import("./projectforge-command.js");
+			await runProjectForgeCommand(subcommand, rest, { log });
+			return 0;
+		}
+		if (command === "vcp" || command === "vcp-bridge") {
+			const { runVcpBridgeCommand } = await import("./vcp-bridge-command.js");
+			await runVcpBridgeCommand(subcommand, rest, { log });
+			return 0;
+		}
 		if (command === "release") {
 			await runReleaseCommand(subcommand, rest, { log });
 			return 0;
@@ -216,6 +226,20 @@ export function helpText(): string {
 		"  vcpdeck proxies list|get|add|update|delete|test [--env=<name>] [--json]",
 		"  vcpdeck proxies url <slug|id> [--env=<name>]",
 		"  vcpdeck proxies env <slug|id> [--shell=bash|powershell|json] [--env=<name>]",
+		"",
+		"ProjectForge 分布式 V 工程（ADR-0076）:",
+		"  vcpdeck pf clients [--env=<name>] [--json]",
+		"  vcpdeck pf workspaces list|add|remove <client> [...] [--env=<name>] [--json]",
+		"  vcpdeck pf projects [--client=<name|id>] [--status=active|review|accepted] [--q=<kw>] [--env=<name>] [--json]",
+		"  vcpdeck pf invoke <client> <command> [--params=<json> | --params-file=<path>] [--timeout=<ms>] [--env=<name>] [--json]",
+		"",
+		"VCP 记忆与 OneRing（ADR-0077）:",
+		"  vcpdeck vcp config get|set [--env=<name>] [--json]",
+		"  vcpdeck vcp probe [--env=<name>] [--json]",
+		"  vcpdeck vcp agents list|create|delete [...] [--env=<name>] [--json]",
+		"  vcpdeck vcp memory <query> [--agent=<name>] [--diaries=<a,b>] [--k=<n>] [--associate] [--env=<name>] [--json]",
+		"  vcpdeck vcp diary <agentName> (--content=<text> --tags=<a,b> | --update --target=<old> --replace=<new>) [--env=<name>] [--json]",
+		"  vcpdeck vcp onering read|sync <agentName> [...] [--env=<name>] [--json]",
 		"",
 		"Terminal:",
 		"  vcpdeck terminal new <client> [--shell=<id>] [--cols=<n>] [--rows=<n>] [--env=<name>] [--json]",

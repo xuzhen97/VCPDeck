@@ -40,7 +40,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.35.0";
+    exports2.VERSION = "0.36.3";
   }
 });
 
@@ -2715,6 +2715,440 @@ var require_frp_runtime = __commonJS({
   }
 });
 
+// ../shared/dist/projectforge.js
+var require_projectforge = __commonJS({
+  "../shared/dist/projectforge.js"(exports2) {
+    "use strict";
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.PROJECTFORGE_PROJECT_STATUSES = exports2.PROJECTFORGE_MUTATING_COMMANDS = exports2.PROJECTFORGE_COMMANDS = exports2.ProjectForgeProtocolError = exports2.PROJECTFORGE_ERROR_CODES = exports2.PROJECTFORGE_MAX_SYNC_PROJECTS = exports2.PROJECTFORGE_MAX_TIMEOUT_MS = exports2.PROJECTFORGE_MIN_TIMEOUT_MS = exports2.PROJECTFORGE_DEFAULT_TIMEOUT_MS = exports2.PROJECTFORGE_PROTOCOL_VERSION = exports2.PROJECTFORGE_CAPABILITY = void 0;
+    exports2.isProjectForgeCommand = isProjectForgeCommand;
+    exports2.normalizeProjectForgeTimeout = normalizeProjectForgeTimeout;
+    exports2.parseProjectForgeCapabilityStatus = parseProjectForgeCapabilityStatus;
+    exports2.parseWorkspaceUpsertInput = parseWorkspaceUpsertInput;
+    exports2.parseProjectForgeInvokeInput = parseProjectForgeInvokeInput;
+    exports2.parseProjectForgeClientRequest = parseProjectForgeClientRequest;
+    exports2.parseProjectForgeClientResponse = parseProjectForgeClientResponse;
+    exports2.parseProjectForgeProjectSummary = parseProjectForgeProjectSummary;
+    exports2.parseProjectForgeProjectsSync = parseProjectForgeProjectsSync;
+    exports2.PROJECTFORGE_CAPABILITY = "projectforge";
+    exports2.PROJECTFORGE_PROTOCOL_VERSION = 1;
+    exports2.PROJECTFORGE_DEFAULT_TIMEOUT_MS = 3e4;
+    exports2.PROJECTFORGE_MIN_TIMEOUT_MS = 1e3;
+    exports2.PROJECTFORGE_MAX_TIMEOUT_MS = 18e4;
+    exports2.PROJECTFORGE_MAX_SYNC_PROJECTS = 1e3;
+    exports2.PROJECTFORGE_ERROR_CODES = {
+      CLIENT_OFFLINE: "PF_CLIENT_OFFLINE",
+      UNSUPPORTED: "PF_UNSUPPORTED",
+      BINARY_NOT_FOUND: "PF_BINARY_NOT_FOUND",
+      SCHEMA_MISMATCH: "PF_SCHEMA_MISMATCH",
+      REQUEST_TIMEOUT: "PF_REQUEST_TIMEOUT",
+      PROTOCOL_INVALID: "PF_PROTOCOL_INVALID",
+      COMMAND_FAILED: "PF_COMMAND_FAILED",
+      RESPONSE_TOO_LARGE: "PF_RESPONSE_TOO_LARGE",
+      WORKSPACE_NOT_FOUND: "PF_WORKSPACE_NOT_FOUND",
+      PROJECT_NOT_FOUND: "PF_PROJECT_NOT_FOUND"
+    };
+    var ProjectForgeProtocolError = class extends Error {
+      code = exports2.PROJECTFORGE_ERROR_CODES.PROTOCOL_INVALID;
+      constructor(message) {
+        super(message);
+        this.name = "ProjectForgeProtocolError";
+      }
+    };
+    exports2.ProjectForgeProtocolError = ProjectForgeProtocolError;
+    exports2.PROJECTFORGE_COMMANDS = [
+      // 工作区治理（由 Server 统一管理，Client 持久化）
+      "ListWorkspaces",
+      "UpsertWorkspace",
+      "RemoveWorkspace",
+      "SetActiveWorkspace",
+      // 工程与待办/报告
+      "CreateProject",
+      "ListProjects",
+      "SearchProjects",
+      "GetProject",
+      "UpdateTodos",
+      "SubmitReport",
+      "DeleteProjects",
+      "RestoreProjects",
+      "PurgeProjects",
+      // 代码检索与链路分析
+      "ReadCode",
+      "Outline",
+      "FindSymbol",
+      "References",
+      "Trace",
+      "Query",
+      // 原子编辑与代码搬运
+      "EditCode",
+      "ResolveEdit",
+      "CreateFile",
+      "RemoveFile",
+      "MoveFile",
+      "MoveCode",
+      "CopyCode",
+      // 历史与回退
+      "Rollback",
+      "SearchHistory",
+      "GetNodeDiff",
+      // 试跑与终端执行
+      "EvalSymbol",
+      "Bash"
+    ];
+    exports2.PROJECTFORGE_MUTATING_COMMANDS = /* @__PURE__ */ new Set([
+      "CreateProject",
+      "UpdateTodos",
+      "SubmitReport",
+      "DeleteProjects",
+      "RestoreProjects",
+      "PurgeProjects",
+      "EditCode",
+      "ResolveEdit",
+      "CreateFile",
+      "RemoveFile",
+      "MoveFile",
+      "MoveCode",
+      "CopyCode",
+      "Rollback"
+    ]);
+    exports2.PROJECTFORGE_PROJECT_STATUSES = [
+      "active",
+      "review",
+      "accepted"
+    ];
+    function isRecord3(value2) {
+      return typeof value2 === "object" && value2 !== null && !Array.isArray(value2);
+    }
+    function requireNonEmptyString(value2, field, maxLength) {
+      if (typeof value2 !== "string") {
+        throw new ProjectForgeProtocolError(`${field} \u5FC5\u987B\u4E3A\u5B57\u7B26\u4E32`);
+      }
+      const trimmed = value2.trim();
+      if (trimmed.length === 0 || trimmed.length > maxLength) {
+        throw new ProjectForgeProtocolError(`${field} \u957F\u5EA6\u5FC5\u987B\u5728 1-${maxLength} \u4E4B\u95F4`);
+      }
+      if (trimmed.includes("\0")) {
+        throw new ProjectForgeProtocolError(`${field} \u4E0D\u80FD\u5305\u542B NUL \u5B57\u8282`);
+      }
+      return trimmed;
+    }
+    function optionalString(value2, field, maxLength) {
+      if (value2 === void 0 || value2 === null)
+        return null;
+      if (typeof value2 !== "string") {
+        throw new ProjectForgeProtocolError(`${field} \u5FC5\u987B\u4E3A\u5B57\u7B26\u4E32\u6216 null`);
+      }
+      if (value2.includes("\0")) {
+        throw new ProjectForgeProtocolError(`${field} \u4E0D\u80FD\u5305\u542B NUL \u5B57\u8282`);
+      }
+      return value2.slice(0, maxLength);
+    }
+    function isProjectForgeCommand(value2) {
+      return typeof value2 === "string" && exports2.PROJECTFORGE_COMMANDS.includes(value2);
+    }
+    function normalizeProjectForgeTimeout(value2) {
+      if (value2 === void 0)
+        return exports2.PROJECTFORGE_DEFAULT_TIMEOUT_MS;
+      if (typeof value2 !== "number" || !Number.isInteger(value2) || value2 < exports2.PROJECTFORGE_MIN_TIMEOUT_MS || value2 > exports2.PROJECTFORGE_MAX_TIMEOUT_MS) {
+        throw new ProjectForgeProtocolError(`timeoutMs \u5FC5\u987B\u4E3A ${exports2.PROJECTFORGE_MIN_TIMEOUT_MS}-${exports2.PROJECTFORGE_MAX_TIMEOUT_MS} \u7684\u6574\u6570`);
+      }
+      return value2;
+    }
+    function parseProjectForgeCapabilityStatus(value2) {
+      if (!isRecord3(value2)) {
+        throw new ProjectForgeProtocolError("projectforge capability \u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const allowed = /* @__PURE__ */ new Set([
+        "available",
+        "protocolVersion",
+        "serviceSchemaVersion",
+        "binaryFound",
+        "workspaceCount",
+        "code"
+      ]);
+      for (const key of Object.keys(value2)) {
+        if (!allowed.has(key)) {
+          throw new ProjectForgeProtocolError(`projectforge capability \u542B\u672A\u77E5\u5B57\u6BB5 ${key}`);
+        }
+      }
+      if (typeof value2.available !== "boolean") {
+        throw new ProjectForgeProtocolError("projectforge.available \u5FC5\u987B\u4E3A boolean");
+      }
+      if (typeof value2.protocolVersion !== "number" || !Number.isInteger(value2.protocolVersion) || value2.protocolVersion < 1) {
+        throw new ProjectForgeProtocolError("projectforge.protocolVersion \u5FC5\u987B\u4E3A\u6B63\u6574\u6570");
+      }
+      if (typeof value2.binaryFound !== "boolean") {
+        throw new ProjectForgeProtocolError("projectforge.binaryFound \u5FC5\u987B\u4E3A boolean");
+      }
+      if (typeof value2.workspaceCount !== "number" || !Number.isInteger(value2.workspaceCount) || value2.workspaceCount < 0) {
+        throw new ProjectForgeProtocolError("projectforge.workspaceCount \u5FC5\u987B\u4E3A\u975E\u8D1F\u6574\u6570");
+      }
+      let serviceSchemaVersion;
+      if (value2.serviceSchemaVersion !== void 0) {
+        if (typeof value2.serviceSchemaVersion !== "number" || !Number.isInteger(value2.serviceSchemaVersion) || value2.serviceSchemaVersion < 1) {
+          throw new ProjectForgeProtocolError("projectforge.serviceSchemaVersion \u5FC5\u987B\u4E3A\u6B63\u6574\u6570");
+        }
+        serviceSchemaVersion = value2.serviceSchemaVersion;
+      }
+      let code;
+      if (value2.code !== void 0) {
+        if (value2.code !== "BINARY_NOT_FOUND" && value2.code !== "SCHEMA_MISMATCH" && value2.code !== "DISABLED") {
+          throw new ProjectForgeProtocolError(`projectforge.code \u975E\u6CD5: ${String(value2.code)}`);
+        }
+        code = value2.code;
+      }
+      return {
+        available: value2.available,
+        protocolVersion: value2.protocolVersion,
+        ...serviceSchemaVersion !== void 0 ? { serviceSchemaVersion } : {},
+        binaryFound: value2.binaryFound,
+        workspaceCount: value2.workspaceCount,
+        ...code !== void 0 ? { code } : {}
+      };
+    }
+    function parseWorkspaceUpsertInput(value2) {
+      if (!isRecord3(value2)) {
+        throw new ProjectForgeProtocolError("\u5DE5\u4F5C\u533A\u8BF7\u6C42\u4F53\u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const allowed = /* @__PURE__ */ new Set(["id", "alias", "path", "enabled", "setActive"]);
+      for (const key of Object.keys(value2)) {
+        if (!allowed.has(key)) {
+          throw new ProjectForgeProtocolError(`\u5DE5\u4F5C\u533A\u8BF7\u6C42\u542B\u672A\u77E5\u5B57\u6BB5 ${key}`);
+        }
+      }
+      const id = value2.id === void 0 ? void 0 : requireNonEmptyString(value2.id, "id", 128);
+      const alias = requireNonEmptyString(value2.alias, "alias", 64);
+      const wsPath = requireNonEmptyString(value2.path, "path", 1024);
+      if (value2.enabled !== void 0 && typeof value2.enabled !== "boolean") {
+        throw new ProjectForgeProtocolError("enabled \u5FC5\u987B\u4E3A boolean");
+      }
+      if (value2.setActive !== void 0 && typeof value2.setActive !== "boolean") {
+        throw new ProjectForgeProtocolError("setActive \u5FC5\u987B\u4E3A boolean");
+      }
+      return {
+        ...id !== void 0 ? { id } : {},
+        alias,
+        path: wsPath,
+        ...value2.enabled !== void 0 ? { enabled: value2.enabled } : {},
+        ...value2.setActive !== void 0 ? { setActive: value2.setActive } : {}
+      };
+    }
+    function parseProjectForgeInvokeInput(value2) {
+      if (!isRecord3(value2)) {
+        throw new ProjectForgeProtocolError("ProjectForge \u8C03\u7528\u4F53\u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const allowed = /* @__PURE__ */ new Set(["command", "params", "timeoutMs"]);
+      for (const key of Object.keys(value2)) {
+        if (!allowed.has(key)) {
+          throw new ProjectForgeProtocolError(`ProjectForge \u8C03\u7528\u4F53\u542B\u672A\u77E5\u5B57\u6BB5 ${key}`);
+        }
+      }
+      if (!isProjectForgeCommand(value2.command)) {
+        throw new ProjectForgeProtocolError(`\u4E0D\u652F\u6301\u7684 ProjectForge \u547D\u4EE4: ${String(value2.command)}`);
+      }
+      let params = {};
+      if (value2.params !== void 0) {
+        if (!isRecord3(value2.params)) {
+          throw new ProjectForgeProtocolError("params \u5FC5\u987B\u4E3A\u666E\u901A\u5BF9\u8C61");
+        }
+        params = { ...value2.params };
+      }
+      const timeoutMs = normalizeProjectForgeTimeout(value2.timeoutMs);
+      return {
+        command: value2.command,
+        params,
+        timeoutMs
+      };
+    }
+    function parseProjectForgeClientRequest(value2) {
+      if (!isRecord3(value2)) {
+        throw new ProjectForgeProtocolError("pf:request \u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const allowed = /* @__PURE__ */ new Set([
+        "requestId",
+        "protocolVersion",
+        "command",
+        "actorName",
+        "params",
+        "timeoutMs"
+      ]);
+      for (const key of Object.keys(value2)) {
+        if (!allowed.has(key)) {
+          throw new ProjectForgeProtocolError(`pf:request \u542B\u672A\u77E5\u5B57\u6BB5 ${key}`);
+        }
+      }
+      const requestId = requireNonEmptyString(value2.requestId, "requestId", 128);
+      if (value2.protocolVersion !== exports2.PROJECTFORGE_PROTOCOL_VERSION) {
+        throw new ProjectForgeProtocolError(`\u4E0D\u652F\u6301\u7684\u534F\u8BAE\u7248\u672C: ${String(value2.protocolVersion)}`);
+      }
+      if (!isProjectForgeCommand(value2.command)) {
+        throw new ProjectForgeProtocolError(`\u4E0D\u652F\u6301\u7684\u547D\u4EE4: ${String(value2.command)}`);
+      }
+      const actorName = requireNonEmptyString(value2.actorName, "actorName", 100);
+      if (!isRecord3(value2.params)) {
+        throw new ProjectForgeProtocolError("pf:request.params \u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const timeoutMs = normalizeProjectForgeTimeout(value2.timeoutMs);
+      return {
+        requestId,
+        protocolVersion: exports2.PROJECTFORGE_PROTOCOL_VERSION,
+        command: value2.command,
+        actorName,
+        params: value2.params,
+        timeoutMs
+      };
+    }
+    function parseProjectForgeClientResponse(value2) {
+      if (!isRecord3(value2)) {
+        throw new ProjectForgeProtocolError("pf:response \u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const allowed = /* @__PURE__ */ new Set(["requestId", "ok", "data", "error", "durationMs"]);
+      for (const key of Object.keys(value2)) {
+        if (!allowed.has(key)) {
+          throw new ProjectForgeProtocolError(`pf:response \u542B\u672A\u77E5\u5B57\u6BB5 ${key}`);
+        }
+      }
+      const requestId = requireNonEmptyString(value2.requestId, "requestId", 128);
+      if (typeof value2.ok !== "boolean") {
+        throw new ProjectForgeProtocolError("pf:response.ok \u5FC5\u987B\u4E3A boolean");
+      }
+      if (typeof value2.durationMs !== "number" || !Number.isFinite(value2.durationMs) || value2.durationMs < 0) {
+        throw new ProjectForgeProtocolError("pf:response.durationMs \u5FC5\u987B\u4E3A\u975E\u8D1F\u6570\u5B57");
+      }
+      let parsedError;
+      if (value2.error !== void 0) {
+        if (!isRecord3(value2.error)) {
+          throw new ProjectForgeProtocolError("pf:response.error \u5FC5\u987B\u4E3A\u5BF9\u8C61");
+        }
+        const code = requireNonEmptyString(value2.error.code, "error.code", 128);
+        const message = requireNonEmptyString(value2.error.message, "error.message", 2e3);
+        let statusCode;
+        if (value2.error.statusCode !== void 0) {
+          if (typeof value2.error.statusCode !== "number" || !Number.isInteger(value2.error.statusCode) || value2.error.statusCode < 400 || value2.error.statusCode > 599) {
+            throw new ProjectForgeProtocolError("error.statusCode \u5FC5\u987B\u4E3A 400-599 \u7684\u6574\u6570");
+          }
+          statusCode = value2.error.statusCode;
+        }
+        parsedError = {
+          code,
+          message,
+          ...statusCode !== void 0 ? { statusCode } : {}
+        };
+      }
+      return {
+        requestId,
+        ok: value2.ok,
+        ...value2.data !== void 0 ? { data: value2.data } : {},
+        ...parsedError !== void 0 ? { error: parsedError } : {},
+        durationMs: value2.durationMs
+      };
+    }
+    function parseProjectForgeProjectSummary(value2) {
+      if (!isRecord3(value2)) {
+        throw new ProjectForgeProtocolError("project summary \u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const allowed = /* @__PURE__ */ new Set([
+        "projectId",
+        "name",
+        "workspaceId",
+        "workspaceAlias",
+        "status",
+        "deletedAt",
+        "todoDone",
+        "todoTotal",
+        "hasReport",
+        "latestBatchId",
+        "latestReason",
+        "updatedAt"
+      ]);
+      for (const key of Object.keys(value2)) {
+        if (!allowed.has(key)) {
+          throw new ProjectForgeProtocolError(`project summary \u542B\u672A\u77E5\u5B57\u6BB5 ${key}`);
+        }
+      }
+      const projectId = requireNonEmptyString(value2.projectId, "projectId", 64);
+      const name = requireNonEmptyString(value2.name, "name", 256);
+      const workspaceId = optionalString(value2.workspaceId, "workspaceId", 128);
+      const workspaceAlias = optionalString(value2.workspaceAlias, "workspaceAlias", 128);
+      if (typeof value2.status !== "string" || !exports2.PROJECTFORGE_PROJECT_STATUSES.includes(value2.status)) {
+        throw new ProjectForgeProtocolError(`project.status \u975E\u6CD5: ${String(value2.status)}`);
+      }
+      const deletedAt = optionalString(value2.deletedAt, "deletedAt", 64);
+      if (typeof value2.todoDone !== "number" || !Number.isInteger(value2.todoDone) || value2.todoDone < 0) {
+        throw new ProjectForgeProtocolError("todoDone \u5FC5\u987B\u4E3A\u975E\u8D1F\u6574\u6570");
+      }
+      if (typeof value2.todoTotal !== "number" || !Number.isInteger(value2.todoTotal) || value2.todoTotal < 0) {
+        throw new ProjectForgeProtocolError("todoTotal \u5FC5\u987B\u4E3A\u975E\u8D1F\u6574\u6570");
+      }
+      if (typeof value2.hasReport !== "boolean") {
+        throw new ProjectForgeProtocolError("hasReport \u5FC5\u987B\u4E3A boolean");
+      }
+      let latestBatchId = null;
+      if (value2.latestBatchId !== void 0 && value2.latestBatchId !== null) {
+        if (typeof value2.latestBatchId !== "number" || !Number.isInteger(value2.latestBatchId) || value2.latestBatchId < 0) {
+          throw new ProjectForgeProtocolError("latestBatchId \u5FC5\u987B\u4E3A\u975E\u8D1F\u6574\u6570\u6216 null");
+        }
+        latestBatchId = value2.latestBatchId;
+      }
+      const latestReason = optionalString(value2.latestReason, "latestReason", 512);
+      const updatedAt = requireNonEmptyString(value2.updatedAt, "updatedAt", 64);
+      return {
+        projectId,
+        name,
+        workspaceId,
+        workspaceAlias,
+        status: value2.status,
+        deletedAt,
+        todoDone: value2.todoDone,
+        todoTotal: value2.todoTotal,
+        hasReport: value2.hasReport,
+        latestBatchId,
+        latestReason,
+        updatedAt
+      };
+    }
+    function parseProjectForgeProjectsSync(value2) {
+      if (!isRecord3(value2)) {
+        throw new ProjectForgeProtocolError("pf:projects-sync \u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const allowed = /* @__PURE__ */ new Set([
+        "protocolVersion",
+        "full",
+        "projects",
+        "purgedProjectIds"
+      ]);
+      for (const key of Object.keys(value2)) {
+        if (!allowed.has(key)) {
+          throw new ProjectForgeProtocolError(`pf:projects-sync \u542B\u672A\u77E5\u5B57\u6BB5 ${key}`);
+        }
+      }
+      if (value2.protocolVersion !== exports2.PROJECTFORGE_PROTOCOL_VERSION) {
+        throw new ProjectForgeProtocolError(`\u4E0D\u652F\u6301\u7684\u540C\u6B65\u534F\u8BAE\u7248\u672C: ${String(value2.protocolVersion)}`);
+      }
+      if (typeof value2.full !== "boolean") {
+        throw new ProjectForgeProtocolError("pf:projects-sync.full \u5FC5\u987B\u4E3A boolean");
+      }
+      if (!Array.isArray(value2.projects) || value2.projects.length > exports2.PROJECTFORGE_MAX_SYNC_PROJECTS) {
+        throw new ProjectForgeProtocolError(`pf:projects-sync.projects \u5FC5\u987B\u4E3A\u957F\u5EA6 <= ${exports2.PROJECTFORGE_MAX_SYNC_PROJECTS} \u7684\u6570\u7EC4`);
+      }
+      const projects = value2.projects.map(parseProjectForgeProjectSummary);
+      let purgedProjectIds;
+      if (value2.purgedProjectIds !== void 0) {
+        if (!Array.isArray(value2.purgedProjectIds) || value2.purgedProjectIds.length > exports2.PROJECTFORGE_MAX_SYNC_PROJECTS) {
+          throw new ProjectForgeProtocolError("purgedProjectIds \u5FC5\u987B\u4E3A\u5B57\u7B26\u4E32\u6570\u7EC4");
+        }
+        purgedProjectIds = value2.purgedProjectIds.map((id, i) => requireNonEmptyString(id, `purgedProjectIds[${i}]`, 64));
+      }
+      return {
+        protocolVersion: exports2.PROJECTFORGE_PROTOCOL_VERSION,
+        full: value2.full,
+        projects,
+        ...purgedProjectIds !== void 0 ? { purgedProjectIds } : {}
+      };
+    }
+  }
+});
+
 // ../shared/dist/machine-register.js
 var require_machine_register = __commonJS({
   "../shared/dist/machine-register.js"(exports2) {
@@ -2732,6 +3166,7 @@ var require_machine_register = __commonJS({
     var update_js_1 = require_update();
     var git_ssh_js_1 = require_git_ssh();
     var tailnet_js_1 = require_tailnet();
+    var projectforge_js_1 = require_projectforge();
     var MAX_CLIENT_ID = 128;
     var MAX_HOSTNAME = 256;
     var MAX_OS = 64;
@@ -2924,7 +3359,8 @@ var require_machine_register = __commonJS({
           "gitSsh",
           "acp",
           "remoteDev",
-          "tailnet"
+          "tailnet",
+          "projectforge"
         ];
         for (const key of Object.keys(details)) {
           if (RETIRED_DETAIL_KEYS.has(key))
@@ -2954,6 +3390,9 @@ var require_machine_register = __commonJS({
         }
         if (details.tailnet !== void 0) {
           parsedDetails.tailnet = (0, tailnet_js_1.parseTailnetCapability)(details.tailnet);
+        }
+        if (details.projectforge !== void 0) {
+          parsedDetails.projectforge = (0, projectforge_js_1.parseProjectForgeCapabilityStatus)(details.projectforge);
         }
         result.capabilityDetails = parsedDetails;
       }
@@ -5740,6 +6179,462 @@ var require_proxy = __commonJS({
   }
 });
 
+// ../shared/dist/vcp-bridge.js
+var require_vcp_bridge = __commonJS({
+  "../shared/dist/vcp-bridge.js"(exports2) {
+    "use strict";
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.VcpBridgeProtocolError = exports2.VCP_BRIDGE_ERROR_CODES = exports2.VCP_BRIDGE_LIMITS = exports2.VCP_BRIDGE_DEFAULT_SENDER_NAME = exports2.VCP_BRIDGE_DEFAULT_FRONTEND_SOURCE = exports2.VCP_BRIDGE_DEFAULT_HUMAN_TOOL_URL = exports2.VCP_BRIDGE_DEFAULT_VCP_URL = exports2.VCP_BRIDGE_CONNECTION_ID = void 0;
+    exports2.isLoopbackHostname = isLoopbackHostname;
+    exports2.cleanVcpPersonaText = cleanVcpPersonaText2;
+    exports2.validateVcpBridgeUrl = validateVcpBridgeUrl;
+    exports2.parseVcpBridgeConfigInput = parseVcpBridgeConfigInput;
+    exports2.parseVcpAgentBindingCreateInput = parseVcpAgentBindingCreateInput;
+    exports2.parseVcpAgentBindingUpdateInput = parseVcpAgentBindingUpdateInput;
+    exports2.parseVcpMemorySearchInput = parseVcpMemorySearchInput;
+    exports2.parseVcpDiaryWriteInput = parseVcpDiaryWriteInput;
+    exports2.parseVcpOneRingReadInput = parseVcpOneRingReadInput;
+    exports2.parseVcpOneRingSyncInput = parseVcpOneRingSyncInput;
+    exports2.VCP_BRIDGE_CONNECTION_ID = "default";
+    exports2.VCP_BRIDGE_DEFAULT_VCP_URL = "http://127.0.0.1:6005";
+    exports2.VCP_BRIDGE_DEFAULT_HUMAN_TOOL_URL = "http://127.0.0.1:6007";
+    exports2.VCP_BRIDGE_DEFAULT_FRONTEND_SOURCE = "VCPDeck";
+    exports2.VCP_BRIDGE_DEFAULT_SENDER_NAME = "User";
+    exports2.VCP_BRIDGE_LIMITS = {
+      maxNameLength: 64,
+      maxDiaries: 32,
+      maxCoreTags: 16,
+      maxQueryLength: 2e3,
+      maxK: 100,
+      maxOneRingLimit: 50,
+      maxDiaryContentLength: 2e4,
+      maxOneRingTextLength: 4e3,
+      maxTitleLength: 64,
+      maxPersonaTextLength: 64e3
+    };
+    exports2.VCP_BRIDGE_ERROR_CODES = {
+      PROTOCOL_INVALID: "VCP_PROTOCOL_INVALID",
+      NOT_CONFIGURED: "VCP_NOT_CONFIGURED",
+      DISABLED: "VCP_DISABLED",
+      ADMIN_REQUIRED: "VCP_ADMIN_REQUIRED",
+      KEY_UNAVAILABLE: "VCP_KEY_UNAVAILABLE",
+      SSRF_BLOCKED: "VCP_SSRF_BLOCKED",
+      COOLDOWN_ACTIVE: "VCP_COOLDOWN_ACTIVE",
+      AGENT_NOT_FOUND: "VCP_AGENT_NOT_FOUND",
+      AGENT_CONFLICT: "VCP_AGENT_CONFLICT",
+      AUTO_DIARY_DISABLED: "VCP_AUTO_DIARY_DISABLED",
+      UPSTREAM_FAILED: "VCP_UPSTREAM_FAILED"
+    };
+    var VcpBridgeProtocolError = class extends Error {
+      code = exports2.VCP_BRIDGE_ERROR_CODES.PROTOCOL_INVALID;
+      constructor(message) {
+        super(message);
+        this.name = "VcpBridgeProtocolError";
+      }
+    };
+    exports2.VcpBridgeProtocolError = VcpBridgeProtocolError;
+    function asPlainObject(value2, label) {
+      if (typeof value2 !== "object" || value2 === null || Array.isArray(value2)) {
+        throw new VcpBridgeProtocolError(`${label} \u5FC5\u987B\u662F JSON \u5BF9\u8C61`);
+      }
+      return value2;
+    }
+    function asOptionalBoolean(value2, field) {
+      if (value2 === void 0)
+        return void 0;
+      if (typeof value2 !== "boolean") {
+        throw new VcpBridgeProtocolError(`${field} \u5FC5\u987B\u662F\u5E03\u5C14\u503C`);
+      }
+      return value2;
+    }
+    function asBoundedInt(value2, field, min, max) {
+      if (value2 === void 0)
+        return void 0;
+      if (typeof value2 !== "number" || !Number.isInteger(value2) || value2 < min || value2 > max) {
+        throw new VcpBridgeProtocolError(`${field} \u5FC5\u987B\u662F ${min}..${max} \u4E4B\u95F4\u7684\u6574\u6570`);
+      }
+      return value2;
+    }
+    function sanitizeSegment(raw, field, maxLen) {
+      const trimmed = raw.trim();
+      if (!trimmed || trimmed.length > maxLen || /[\\/:*?"<>|\r\n]/.test(trimmed) || trimmed.includes("..")) {
+        throw new VcpBridgeProtocolError(`${field} \u975E\u6CD5\uFF08\u7981\u6B62\u7A7A\u503C\u3001\u8DEF\u5F84\u5206\u9694\u7B26\u6216 ..\uFF0C\u6700\u957F ${maxLen} \u5B57\u7B26\uFF09`);
+      }
+      return trimmed;
+    }
+    function normalizeStringArray(raw, field, maxItems, maxItemLen = 128) {
+      let items;
+      if (Array.isArray(raw)) {
+        items = raw.map((item) => {
+          if (typeof item !== "string") {
+            throw new VcpBridgeProtocolError(`${field} \u6210\u5458\u5FC5\u987B\u662F\u5B57\u7B26\u4E32`);
+          }
+          return item.trim();
+        });
+      } else if (typeof raw === "string") {
+        items = raw.split(/[,，\n]/).map((item) => item.trim());
+      } else {
+        throw new VcpBridgeProtocolError(`${field} \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6570\u7EC4\u6216\u9017\u53F7\u5206\u9694\u5B57\u7B26\u4E32`);
+      }
+      const unique = [];
+      const seen = /* @__PURE__ */ new Set();
+      for (const item of items) {
+        if (!item)
+          continue;
+        if (item.length > maxItemLen || /[\r\n]/.test(item)) {
+          throw new VcpBridgeProtocolError(`${field} \u6761\u76EE\u957F\u5EA6\u4E0D\u5F97\u8D85\u8FC7 ${maxItemLen} \u4E14\u4E0D\u80FD\u542B\u6362\u884C`);
+        }
+        if (!seen.has(item)) {
+          seen.add(item);
+          unique.push(item);
+        }
+        if (unique.length > maxItems) {
+          throw new VcpBridgeProtocolError(`${field} \u6700\u591A\u5141\u8BB8 ${maxItems} \u9879`);
+        }
+      }
+      return unique;
+    }
+    function isLoopbackHostname(hostname) {
+      const h = hostname.toLowerCase();
+      return h === "localhost" || h === "::1" || h === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(h);
+    }
+    function isBlockedMetadataHost(hostname) {
+      const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+      return h === "0.0.0.0" || h === "::" || h.startsWith("169.254.") || h.startsWith("fe80:");
+    }
+    function cleanVcpPersonaText2(rawText) {
+      let text = String(rawText ?? "").replace(/\r\n/g, "\n");
+      text = text.replace(/<---VCP记忆思维区Start--->[\s\S]*?<---VCP记忆思维区End--->/g, "");
+      text = text.replace(/##\s*核心视觉交互协议[\s\S]*?(?=\n##\s|\n我是你的主人|\n————|$)/g, "");
+      text = text.replace(/————工具箱————[\s\S]*?(?=\n##\s*自主学习|\n##\s*运行原则|$)/g, "");
+      text = text.replace(/\{\{[^}]+\}\}/g, "");
+      text = text.replace(/\[\[[^\]]+\]\]/g, "");
+      text = text.replace(/《《[^》]+》》/g, "");
+      text = text.replace(/默认\s*archery\s*:\s*no_reply[。.]?/gi, "");
+      text = text.replace(/archery\s*:\s*(?:「始」)?no_reply(?:「末」)?,?/gi, "");
+      return text.replace(/\n{3,}/g, "\n\n").trim();
+    }
+    function validateVcpBridgeUrl(rawUrl, options = {}) {
+      const field = options.field ?? "url";
+      if (typeof rawUrl !== "string" || !rawUrl.trim()) {
+        throw new VcpBridgeProtocolError(`${field} \u5FC5\u987B\u662F\u975E\u7A7A URL`);
+      }
+      let parsed;
+      try {
+        parsed = new URL(rawUrl.trim());
+      } catch {
+        throw new VcpBridgeProtocolError(`${field} \u4E0D\u662F\u5408\u6CD5 URL`);
+      }
+      if (parsed.username || parsed.password) {
+        throw new VcpBridgeProtocolError(`${field} \u4E0D\u5141\u8BB8\u5305\u542B\u7528\u6237\u540D\u6216\u5BC6\u7801`);
+      }
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        throw new VcpBridgeProtocolError(`${field} \u4EC5\u652F\u6301 http \u6216 https \u534F\u8BAE`);
+      }
+      if (isBlockedMetadataHost(parsed.hostname)) {
+        throw new VcpBridgeProtocolError(`${field} \u547D\u4E2D\u7981\u6B62\u8BBF\u95EE\u7684\u4FDD\u7559\u5730\u5740`);
+      }
+      if (parsed.protocol === "http:" && !isLoopbackHostname(parsed.hostname) && !options.allowPrivateHttp) {
+        throw new VcpBridgeProtocolError(`${field} \u4F7F\u7528\u975E\u672C\u673A HTTP \u65F6\u987B\u663E\u5F0F\u542F\u7528 allowPrivateHttp \u6216\u6539\u7528 HTTPS`);
+      }
+      const pathname = parsed.pathname.replace(/\/+$/, "");
+      return `${parsed.origin}${pathname === "/" ? "" : pathname}`;
+    }
+    function parseVcpBridgeConfigInput(raw) {
+      const obj = asPlainObject(raw, "VcpBridgeConfig");
+      const out = {};
+      const allowPrivateHttp = asOptionalBoolean(obj.allowPrivateHttp, "allowPrivateHttp");
+      if (allowPrivateHttp !== void 0) {
+        out.allowPrivateHttp = allowPrivateHttp;
+      }
+      if (obj.enabled !== void 0) {
+        out.enabled = asOptionalBoolean(obj.enabled, "enabled");
+      }
+      if (obj.vcpUrl !== void 0) {
+        out.vcpUrl = validateVcpBridgeUrl(obj.vcpUrl, {
+          allowPrivateHttp: allowPrivateHttp ?? true,
+          field: "vcpUrl"
+        });
+      }
+      if (obj.humanToolUrl !== void 0) {
+        out.humanToolUrl = validateVcpBridgeUrl(obj.humanToolUrl, {
+          allowPrivateHttp: allowPrivateHttp ?? true,
+          field: "humanToolUrl"
+        });
+      }
+      for (const tokenField of ["memoryToken", "humanToolToken"]) {
+        const value2 = obj[tokenField];
+        if (value2 === void 0)
+          continue;
+        if (value2 === null) {
+          out[tokenField] = null;
+          continue;
+        }
+        if (typeof value2 !== "string") {
+          throw new VcpBridgeProtocolError(`${tokenField} \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6216 null`);
+        }
+        const trimmed = value2.trim();
+        if (trimmed.length > 4096) {
+          throw new VcpBridgeProtocolError(`${tokenField} \u957F\u5EA6\u8FC7\u957F`);
+        }
+        out[tokenField] = trimmed.length > 0 ? trimmed : null;
+      }
+      if (obj.outboundProxyId !== void 0) {
+        if (obj.outboundProxyId === null || obj.outboundProxyId === "") {
+          out.outboundProxyId = null;
+        } else if (typeof obj.outboundProxyId === "string") {
+          out.outboundProxyId = obj.outboundProxyId.trim();
+        } else {
+          throw new VcpBridgeProtocolError("outboundProxyId \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6216 null");
+        }
+      }
+      if (obj.defaultFrontendSource !== void 0) {
+        if (typeof obj.defaultFrontendSource !== "string") {
+          throw new VcpBridgeProtocolError("defaultFrontendSource \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+        }
+        out.defaultFrontendSource = sanitizeSegment(obj.defaultFrontendSource, "defaultFrontendSource", 64);
+      }
+      if (obj.defaultSenderName !== void 0) {
+        if (typeof obj.defaultSenderName !== "string") {
+          throw new VcpBridgeProtocolError("defaultSenderName \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+        }
+        out.defaultSenderName = sanitizeSegment(obj.defaultSenderName, "defaultSenderName", 64);
+      }
+      return out;
+    }
+    function parseAgentBindingFields(obj, requireName) {
+      const out = {};
+      if (obj.name !== void 0) {
+        if (typeof obj.name !== "string") {
+          throw new VcpBridgeProtocolError("name \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+        }
+        out.name = sanitizeSegment(obj.name, "name", exports2.VCP_BRIDGE_LIMITS.maxNameLength);
+      } else if (requireName) {
+        throw new VcpBridgeProtocolError("\u7F3A\u5C11\u5FC5\u586B\u5B57\u6BB5: name");
+      }
+      if (obj.maid !== void 0) {
+        if (typeof obj.maid !== "string") {
+          throw new VcpBridgeProtocolError("maid \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+        }
+        out.maid = sanitizeSegment(obj.maid, "maid", exports2.VCP_BRIDGE_LIMITS.maxNameLength);
+      }
+      if (obj.diaries !== void 0) {
+        out.diaries = normalizeStringArray(obj.diaries, "diaries", exports2.VCP_BRIDGE_LIMITS.maxDiaries);
+      }
+      if (obj.defaultK !== void 0) {
+        out.defaultK = asBoundedInt(obj.defaultK, "defaultK", 1, exports2.VCP_BRIDGE_LIMITS.maxK);
+      }
+      if (obj.defaultAssociate !== void 0) {
+        out.defaultAssociate = asOptionalBoolean(obj.defaultAssociate, "defaultAssociate");
+      }
+      if (obj.coreTags !== void 0) {
+        out.coreTags = normalizeStringArray(obj.coreTags, "coreTags", exports2.VCP_BRIDGE_LIMITS.maxCoreTags, 64);
+      }
+      if (obj.metaThinkingEnabled !== void 0) {
+        out.metaThinkingEnabled = asOptionalBoolean(obj.metaThinkingEnabled, "metaThinkingEnabled");
+      }
+      if (obj.metaThinkingPool !== void 0) {
+        if (obj.metaThinkingPool === null || obj.metaThinkingPool === "") {
+          out.metaThinkingPool = null;
+        } else if (typeof obj.metaThinkingPool === "string") {
+          out.metaThinkingPool = obj.metaThinkingPool.trim().slice(0, 128);
+        } else {
+          throw new VcpBridgeProtocolError("metaThinkingPool \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6216 null");
+        }
+      }
+      if (obj.metaThinkingGroup !== void 0) {
+        out.metaThinkingGroup = asOptionalBoolean(obj.metaThinkingGroup, "metaThinkingGroup");
+      }
+      if (obj.personaText !== void 0) {
+        if (obj.personaText === null) {
+          out.personaText = null;
+        } else if (typeof obj.personaText === "string") {
+          const normalized = obj.personaText.replace(/\r\n/g, "\n").trim();
+          if (normalized.length > exports2.VCP_BRIDGE_LIMITS.maxPersonaTextLength) {
+            throw new VcpBridgeProtocolError(`personaText \u957F\u5EA6\u4E0D\u80FD\u8D85\u8FC7 ${exports2.VCP_BRIDGE_LIMITS.maxPersonaTextLength}`);
+          }
+          out.personaText = normalized.length > 0 ? normalized : null;
+        } else {
+          throw new VcpBridgeProtocolError("personaText \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6216 null");
+        }
+      }
+      if (obj.autoDiaryEnabled !== void 0) {
+        out.autoDiaryEnabled = asOptionalBoolean(obj.autoDiaryEnabled, "autoDiaryEnabled");
+      }
+      if (obj.oneRingEnabled !== void 0) {
+        out.oneRingEnabled = asOptionalBoolean(obj.oneRingEnabled, "oneRingEnabled");
+      }
+      if (obj.oneRingReadLimit !== void 0) {
+        out.oneRingReadLimit = asBoundedInt(obj.oneRingReadLimit, "oneRingReadLimit", 1, exports2.VCP_BRIDGE_LIMITS.maxOneRingLimit);
+      }
+      if (obj.autoSyncProjectForgeReport !== void 0) {
+        out.autoSyncProjectForgeReport = asOptionalBoolean(obj.autoSyncProjectForgeReport, "autoSyncProjectForgeReport");
+      }
+      if (obj.autoSyncA2aTask !== void 0) {
+        out.autoSyncA2aTask = asOptionalBoolean(obj.autoSyncA2aTask, "autoSyncA2aTask");
+      }
+      if (obj.enabled !== void 0) {
+        out.enabled = asOptionalBoolean(obj.enabled, "enabled");
+      }
+      return out;
+    }
+    function parseVcpAgentBindingCreateInput(raw) {
+      return parseAgentBindingFields(asPlainObject(raw, "VcpAgentBinding"), true);
+    }
+    function parseVcpAgentBindingUpdateInput(raw) {
+      return parseAgentBindingFields(asPlainObject(raw, "VcpAgentBinding"), false);
+    }
+    function parseVcpMemorySearchInput(raw) {
+      const obj = asPlainObject(raw, "VcpMemorySearchInput");
+      if (typeof obj.query !== "string" || !obj.query.trim()) {
+        throw new VcpBridgeProtocolError("query \u5FC5\u987B\u662F\u975E\u7A7A\u5B57\u7B26\u4E32");
+      }
+      const query = obj.query.trim();
+      if (query.length > exports2.VCP_BRIDGE_LIMITS.maxQueryLength) {
+        throw new VcpBridgeProtocolError(`query \u957F\u5EA6\u4E0D\u80FD\u8D85\u8FC7 ${exports2.VCP_BRIDGE_LIMITS.maxQueryLength}`);
+      }
+      const out = { query };
+      if (obj.agentName !== void 0 && obj.agentName !== null && obj.agentName !== "") {
+        if (typeof obj.agentName !== "string") {
+          throw new VcpBridgeProtocolError("agentName \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+        }
+        out.agentName = sanitizeSegment(obj.agentName, "agentName", exports2.VCP_BRIDGE_LIMITS.maxNameLength);
+      }
+      if (obj.diaries !== void 0) {
+        out.diaries = normalizeStringArray(obj.diaries, "diaries", exports2.VCP_BRIDGE_LIMITS.maxDiaries);
+      }
+      if (obj.k !== void 0) {
+        out.k = asBoundedInt(obj.k, "k", 1, exports2.VCP_BRIDGE_LIMITS.maxK);
+      }
+      if (obj.associate !== void 0) {
+        out.associate = asOptionalBoolean(obj.associate, "associate");
+      }
+      if (obj.coreTags !== void 0) {
+        out.coreTags = normalizeStringArray(obj.coreTags, "coreTags", exports2.VCP_BRIDGE_LIMITS.maxCoreTags, 64);
+      }
+      if (obj.metaThinking !== void 0) {
+        if (typeof obj.metaThinking === "boolean") {
+          out.metaThinking = obj.metaThinking;
+        } else {
+          const mt = asPlainObject(obj.metaThinking, "metaThinking");
+          const normalized = {};
+          if (mt.pool !== void 0) {
+            if (typeof mt.pool !== "string" || !mt.pool.trim()) {
+              throw new VcpBridgeProtocolError("metaThinking.pool \u5FC5\u987B\u662F\u975E\u7A7A\u5B57\u7B26\u4E32");
+            }
+            normalized.pool = mt.pool.trim().slice(0, 128);
+          }
+          if (mt.group !== void 0) {
+            normalized.group = asOptionalBoolean(mt.group, "metaThinking.group");
+          }
+          out.metaThinking = normalized;
+        }
+      }
+      return out;
+    }
+    function parseVcpDiaryWriteInput(raw) {
+      const obj = asPlainObject(raw, "VcpDiaryWriteInput");
+      if (typeof obj.agentName !== "string" || !obj.agentName.trim()) {
+        throw new VcpBridgeProtocolError("agentName \u5FC5\u586B");
+      }
+      const agentName = sanitizeSegment(obj.agentName, "agentName", exports2.VCP_BRIDGE_LIMITS.maxNameLength);
+      const mode = obj.mode === void 0 ? "create" : obj.mode;
+      if (mode !== "create" && mode !== "update") {
+        throw new VcpBridgeProtocolError("mode \u4EC5\u652F\u6301 create \u6216 update");
+      }
+      const out = { agentName, mode };
+      if (obj.folder !== void 0 && obj.folder !== null && obj.folder !== "") {
+        if (typeof obj.folder !== "string") {
+          throw new VcpBridgeProtocolError("folder \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+        }
+        out.folder = sanitizeSegment(obj.folder, "folder", 128);
+      }
+      if (obj.title !== void 0 && obj.title !== null && obj.title !== "") {
+        if (typeof obj.title !== "string") {
+          throw new VcpBridgeProtocolError("title \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+        }
+        out.title = sanitizeSegment(obj.title, "title", exports2.VCP_BRIDGE_LIMITS.maxTitleLength);
+      }
+      if (mode === "update") {
+        if (typeof obj.target !== "string" || obj.target.length < 15) {
+          throw new VcpBridgeProtocolError("DailyNote update \u8981\u6C42 target \u81F3\u5C11 15 \u4E2A\u5B57\u7B26");
+        }
+        if (typeof obj.replace !== "string") {
+          throw new VcpBridgeProtocolError("DailyNote update \u8981\u6C42 replace \u4E3A\u5B57\u7B26\u4E32");
+        }
+        out.target = obj.target;
+        out.replace = obj.replace;
+        return out;
+      }
+      if (obj.date !== void 0 && obj.date !== null && obj.date !== "") {
+        if (typeof obj.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(obj.date.trim())) {
+          throw new VcpBridgeProtocolError("date \u5FC5\u987B\u7B26\u5408 YYYY-MM-DD \u683C\u5F0F");
+        }
+        out.date = obj.date.trim();
+      }
+      if (typeof obj.content !== "string" || !obj.content.trim()) {
+        throw new VcpBridgeProtocolError("DailyNote create \u8981\u6C42\u975E\u7A7A content");
+      }
+      if (obj.content.trim().length > exports2.VCP_BRIDGE_LIMITS.maxDiaryContentLength) {
+        throw new VcpBridgeProtocolError(`content \u957F\u5EA6\u4E0D\u80FD\u8D85\u8FC7 ${exports2.VCP_BRIDGE_LIMITS.maxDiaryContentLength}`);
+      }
+      out.content = obj.content.trim();
+      const tags = obj.tags === void 0 ? [] : normalizeStringArray(obj.tags, "tags", 24, 64);
+      if (tags.length === 0 && !/(?:^|\n)Tag\s*:/i.test(out.content)) {
+        throw new VcpBridgeProtocolError("DailyNote create \u987B\u63D0\u4F9B\u81F3\u5C11\u4E00\u4E2A tag\uFF08\u6216\u5728\u6B63\u6587\u672B\u5C3E\u5305\u542B Tag: \u884C\uFF09");
+      }
+      out.tags = tags;
+      return out;
+    }
+    function parseVcpOneRingReadInput(raw) {
+      const obj = asPlainObject(raw, "VcpOneRingReadInput");
+      if (typeof obj.agentName !== "string" || !obj.agentName.trim()) {
+        throw new VcpBridgeProtocolError("agentName \u5FC5\u586B");
+      }
+      const out = {
+        agentName: sanitizeSegment(obj.agentName, "agentName", exports2.VCP_BRIDGE_LIMITS.maxNameLength)
+      };
+      if (obj.limit !== void 0) {
+        out.limit = asBoundedInt(obj.limit, "limit", 1, exports2.VCP_BRIDGE_LIMITS.maxOneRingLimit);
+      }
+      return out;
+    }
+    function parseVcpOneRingSyncInput(raw) {
+      const obj = asPlainObject(raw, "VcpOneRingSyncInput");
+      if (typeof obj.agentName !== "string" || !obj.agentName.trim()) {
+        throw new VcpBridgeProtocolError("agentName \u5FC5\u586B");
+      }
+      const agentName = sanitizeSegment(obj.agentName, "agentName", exports2.VCP_BRIDGE_LIMITS.maxNameLength);
+      const userText = typeof obj.userText === "string" ? obj.userText.trim().slice(0, exports2.VCP_BRIDGE_LIMITS.maxOneRingTextLength) : "";
+      const assistantText = typeof obj.assistantText === "string" ? obj.assistantText.trim().slice(0, exports2.VCP_BRIDGE_LIMITS.maxOneRingTextLength) : "";
+      if (!userText && !assistantText) {
+        throw new VcpBridgeProtocolError("userText \u4E0E assistantText \u81F3\u5C11\u4E00\u9879\u975E\u7A7A");
+      }
+      const out = {
+        agentName,
+        ...userText ? { userText } : {},
+        ...assistantText ? { assistantText } : {}
+      };
+      if (obj.senderName !== void 0 && obj.senderName !== null && obj.senderName !== "") {
+        if (typeof obj.senderName !== "string") {
+          throw new VcpBridgeProtocolError("senderName \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+        }
+        out.senderName = obj.senderName.trim().slice(0, 64);
+      }
+      if (obj.frontendSource !== void 0 && obj.frontendSource !== null && obj.frontendSource !== "") {
+        if (typeof obj.frontendSource !== "string") {
+          throw new VcpBridgeProtocolError("frontendSource \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+        }
+        out.frontendSource = obj.frontendSource.trim().slice(0, 64);
+      }
+      if (obj.maxRecords !== void 0) {
+        out.maxRecords = asBoundedInt(obj.maxRecords, "maxRecords", 10, 1e3);
+      }
+      return out;
+    }
+  }
+});
+
 // ../shared/dist/index.js
 var require_dist = __commonJS({
   "../shared/dist/index.js"(exports2) {
@@ -6049,7 +6944,11 @@ var require_dist = __commonJS({
       TASK_EVENT: "task:event",
       /** Server ⇄ Client：Tailnet 凭据短时交付（ADR-0062），正文仅目标 socket 接收 */
       TAILNET_SECRET_REQUEST: "tailnet:secret-request",
-      TAILNET_SECRET_RESPONSE: "tailnet:secret-response"
+      TAILNET_SECRET_RESPONSE: "tailnet:secret-response",
+      /** Server ⇄ Client：分布式 ProjectForge 专线（ADR-0076） */
+      PF_REQUEST: "pf:request",
+      PF_RESPONSE: "pf:response",
+      PF_PROJECTS_SYNC: "pf:projects-sync"
     };
     var JobType;
     (function(JobType2) {
@@ -6350,6 +7249,8 @@ var require_dist = __commonJS({
     __exportStar(require_mcp(), exports2);
     __exportStar(require_mcp_oauth(), exports2);
     __exportStar(require_proxy(), exports2);
+    __exportStar(require_projectforge(), exports2);
+    __exportStar(require_vcp_bridge(), exports2);
   }
 });
 
@@ -7193,6 +8094,56 @@ var init_mcp = __esm({
   }
 });
 
+// ../sdk/dist/projectforge.js
+function createProjectForgeApi(client) {
+  return {
+    listClients: (signal) => client.request("GET", "/api/projectforge/clients", void 0, signal),
+    listProjects: (options = {}, signal) => {
+      const params = new URLSearchParams();
+      if (options.clientId)
+        params.set("clientId", options.clientId);
+      if (options.status)
+        params.set("status", options.status);
+      if (options.q)
+        params.set("q", options.q);
+      if (options.includeDeleted)
+        params.set("includeDeleted", "true");
+      if (options.onlineOnly)
+        params.set("onlineOnly", "true");
+      if (options.page)
+        params.set("page", String(options.page));
+      if (options.pageSize)
+        params.set("pageSize", String(options.pageSize));
+      const qs = params.toString();
+      return client.request("GET", `/api/projectforge/projects${qs ? `?${qs}` : ""}`, void 0, signal);
+    },
+    listAudits: (options = {}, signal) => {
+      const params = new URLSearchParams();
+      if (options.clientId)
+        params.set("clientId", options.clientId);
+      if (options.page)
+        params.set("page", String(options.page));
+      if (options.pageSize)
+        params.set("pageSize", String(options.pageSize));
+      const qs = params.toString();
+      return client.request("GET", `/api/projectforge/audits${qs ? `?${qs}` : ""}`, void 0, signal);
+    },
+    listWorkspaces: (clientId, signal) => client.request("GET", `/api/clients/${encodeURIComponent(clientId)}/projectforge/workspaces`, void 0, signal),
+    upsertWorkspace: (clientId, input, signal) => client.request("POST", `/api/clients/${encodeURIComponent(clientId)}/projectforge/workspaces`, input, signal),
+    removeWorkspace: (clientId, workspaceRef, signal) => client.request("DELETE", `/api/clients/${encodeURIComponent(clientId)}/projectforge/workspaces/${encodeURIComponent(workspaceRef)}`, void 0, signal),
+    invoke: (clientId, command, params = {}, options = {}) => client.request("POST", `/api/clients/${encodeURIComponent(clientId)}/projectforge/invoke`, {
+      command,
+      params,
+      ...options.timeoutMs !== void 0 ? { timeoutMs: options.timeoutMs } : {}
+    }, options.signal)
+  };
+}
+var init_projectforge = __esm({
+  "../sdk/dist/projectforge.js"() {
+    "use strict";
+  }
+});
+
 // ../sdk/dist/proxies.js
 function createProxiesApi(client) {
   return {
@@ -7216,6 +8167,48 @@ function createProxiesApi(client) {
 }
 var init_proxies = __esm({
   "../sdk/dist/proxies.js"() {
+    "use strict";
+  }
+});
+
+// ../sdk/dist/vcp-bridge.js
+function createVcpBridgeApi(client) {
+  return {
+    getConfig: (signal) => client.request("GET", "/api/vcp-bridge/config", void 0, signal),
+    updateConfig: (input, signal) => client.request("PUT", "/api/vcp-bridge/config", input, signal),
+    probeHealth: (signal) => client.request("POST", "/api/vcp-bridge/probe", void 0, signal),
+    listAgents: (options = {}, signal) => {
+      const params = new URLSearchParams();
+      if (options.page)
+        params.set("page", String(options.page));
+      if (options.pageSize)
+        params.set("pageSize", String(options.pageSize));
+      if (options.enabledOnly)
+        params.set("enabledOnly", "true");
+      if (options.q)
+        params.set("q", options.q);
+      const qs = params.toString();
+      return client.request("GET", `/api/vcp-bridge/agents${qs ? `?${qs}` : ""}`, void 0, signal);
+    },
+    getAgent: (idOrName, signal) => client.request("GET", `/api/vcp-bridge/agents/${encodeURIComponent(idOrName)}`, void 0, signal),
+    createAgent: (input, signal) => client.request("POST", "/api/vcp-bridge/agents", input, signal),
+    updateAgent: (idOrName, input, signal) => client.request("PATCH", `/api/vcp-bridge/agents/${encodeURIComponent(idOrName)}`, input, signal),
+    deleteAgent: (idOrName, signal) => client.request("DELETE", `/api/vcp-bridge/agents/${encodeURIComponent(idOrName)}`, void 0, signal),
+    searchMemory: (input, signal) => client.request("POST", "/api/vcp-bridge/memory/search", input, signal),
+    writeDiary: (input, signal) => client.request("POST", "/api/vcp-bridge/diary", input, signal),
+    readOneRing: (agentName, options = {}, signal) => {
+      const params = new URLSearchParams();
+      if (options.limit !== void 0) {
+        params.set("limit", String(options.limit));
+      }
+      const qs = params.toString();
+      return client.request("GET", `/api/vcp-bridge/onering/${encodeURIComponent(agentName)}${qs ? `?${qs}` : ""}`, void 0, signal);
+    },
+    recordOneRing: (input, signal) => client.request("POST", "/api/vcp-bridge/onering/sync", input, signal)
+  };
+}
+var init_vcp_bridge = __esm({
+  "../sdk/dist/vcp-bridge.js"() {
     "use strict";
   }
 });
@@ -7258,7 +8251,9 @@ var init_client = __esm({
     init_terminal();
     init_agents();
     init_mcp();
+    init_projectforge();
     init_proxies();
+    init_vcp_bridge();
     VcpDeckApiError = class extends Error {
       status;
       code;
@@ -7301,6 +8296,10 @@ var init_client = __esm({
       mcp;
       /** 受管出站代理池（ADR-0074）。 */
       proxies;
+      /** 分布式 ProjectForge（ADR-0076）。 */
+      projectforge;
+      /** VCPToolBox 记忆与 OneRing 桥接（ADR-0077）。 */
+      vcpBridge;
       /** Remote Dev Session（ADR-0058）。 */
       health = {
         get: (signal) => this.request("GET", "/api/health", void 0, signal)
@@ -7328,6 +8327,8 @@ var init_client = __esm({
         this.tailnet = createTailnetApi(this);
         this.mcp = createMcpApi(this);
         this.proxies = createProxiesApi(this);
+        this.projectforge = createProjectForgeApi(this);
+        this.vcpBridge = createVcpBridgeApi(this);
       }
       /** 发起 JSON REST 请求并归一化失败响应。 */
       async request(method, path, body, signal) {
@@ -7407,7 +8408,9 @@ var init_dist = __esm({
     init_agents();
     init_terminal();
     init_mcp();
+    init_projectforge();
     init_proxies();
+    init_vcp_bridge();
   }
 });
 
@@ -19639,6 +20642,842 @@ var init_proxies_command = __esm({
   }
 });
 
+// dist/projectforge-command.js
+var projectforge_command_exports = {};
+__export(projectforge_command_exports, {
+  runProjectForgeCommand: () => runProjectForgeCommand
+});
+function hasHelp8(argv) {
+  return argv.includes("--help") || argv.includes("-h");
+}
+function pfUsage() {
+  return [
+    "ProjectForge\uFF08\u5206\u5E03\u5F0F V \u5DE5\u7A0B\uFF0CADR-0076\uFF09:",
+    "  vcpdeck pf clients [--env=<name>] [--json]",
+    "  vcpdeck pf workspaces list <client> [--env=<name>] [--json]",
+    "  vcpdeck pf workspaces add <client> --alias=<alias> --path=<dir> [--active] [--disabled] [--env=<name>] [--json]",
+    "  vcpdeck pf workspaces remove <client> <id-or-alias> [--env=<name>] [--json]",
+    "  vcpdeck pf projects [--client=<name|id>] [--status=<active|review|accepted>] [--q=<keyword>] [--include-deleted] [--online-only] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
+    "  vcpdeck pf audits [--client=<name|id>] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
+    "  vcpdeck pf invoke <client> <command> [--params=<json> | --params-file=<path>] [--timeout=<ms>] [--env=<name>] [--json]"
+  ].join("\n");
+}
+async function connectClient(options, context) {
+  const env = await resolveEnvironment({
+    environment: stringOption(options, "env") ?? stringOption(options, "environment"),
+    paths: context.paths,
+    processEnv: context.processEnv
+  });
+  return createAuthenticatedClient(env);
+}
+async function runProjectForgeCommand(subcommand, argv, context = {}) {
+  const log = context.log ?? console.log;
+  if (!subcommand || subcommand === "--help" || subcommand === "-h" || hasHelp8(argv)) {
+    log(pfUsage());
+    return;
+  }
+  if (subcommand === "clients") {
+    await runClients(argv, context);
+    return;
+  }
+  if (subcommand === "workspaces") {
+    await runWorkspaces(argv, context);
+    return;
+  }
+  if (subcommand === "projects") {
+    await runProjects(argv, context);
+    return;
+  }
+  if (subcommand === "audits") {
+    await runAudits(argv, context);
+    return;
+  }
+  if (subcommand === "invoke") {
+    await runInvoke(argv, context);
+    return;
+  }
+  throw new Error(pfUsage());
+}
+async function runClients(argv, context) {
+  const log = context.log ?? console.log;
+  const { options } = parseCommandArgs(argv, {
+    value: ["env", "environment"],
+    boolean: ["json"]
+  });
+  const client = await connectClient(options, context);
+  const list = await client.projectforge.listClients();
+  if (options.json) {
+    log(JSON.stringify(list, null, 2));
+    return;
+  }
+  if (list.length === 0) {
+    log("\u6682\u65E0\u673A\u5668");
+    return;
+  }
+  log(formatTable3(list.map((item) => ({
+    name: item.name,
+    client_id: item.clientId,
+    online: item.online ? "yes" : "no",
+    pf_ready: item.projectforge?.available ? "ready" : item.projectforge?.code ?? "unavailable",
+    workspaces: String(item.projectforge?.workspaceCount ?? 0),
+    projects: String(item.projectCount)
+  })), ["name", "client_id", "online", "pf_ready", "workspaces", "projects"]));
+}
+async function runWorkspaces(argv, context) {
+  const log = context.log ?? console.log;
+  const [action, ...rest] = argv;
+  if (!action)
+    throw new Error(pfUsage());
+  const { positionals, options } = parseCommandArgs(rest, {
+    value: ["env", "environment", "alias", "path", "id"],
+    boolean: ["json", "active", "disabled"]
+  });
+  const targetRef = positionals[0];
+  if (!targetRef)
+    throw new Error("\u7F3A\u5C11 <client> \u53C2\u6570");
+  const client = await connectClient(options, context);
+  const clientId = await resolveClientId(targetRef, client);
+  if (action === "list") {
+    const list = await client.projectforge.listWorkspaces(clientId);
+    if (options.json) {
+      log(JSON.stringify(list, null, 2));
+      return;
+    }
+    if (list.length === 0) {
+      log("\u8BE5\u673A\u5668\u5C1A\u672A\u914D\u7F6E ProjectForge \u5DE5\u4F5C\u533A");
+      return;
+    }
+    log(formatTable3(list.map((ws) => ({
+      id: ws.id,
+      alias: ws.alias,
+      active: ws.active ? "*" : "",
+      enabled: ws.enabled ? "yes" : "no",
+      path: ws.path
+    })), ["id", "alias", "active", "enabled", "path"]));
+    return;
+  }
+  if (action === "add" || action === "upsert") {
+    const alias = stringOption(options, "alias");
+    const wsPath = stringOption(options, "path");
+    if (!alias || !wsPath) {
+      throw new Error("workspaces add \u9700\u8981 --alias \u548C --path");
+    }
+    const res = await client.projectforge.upsertWorkspace(clientId, {
+      ...stringOption(options, "id") ? { id: stringOption(options, "id") } : {},
+      alias,
+      path: wsPath,
+      enabled: !options.disabled,
+      ...options.active ? { setActive: true } : {}
+    });
+    if (options.json) {
+      log(JSON.stringify(res, null, 2));
+      return;
+    }
+    log(`\u5DF2\u66F4\u65B0\u5DE5\u4F5C\u533A ${res.workspace.alias} (${res.workspace.path})`);
+    return;
+  }
+  if (action === "remove") {
+    const ref = positionals[1] ?? stringOption(options, "id") ?? stringOption(options, "alias");
+    if (!ref)
+      throw new Error("workspaces remove \u9700\u8981 <id-or-alias>");
+    const res = await client.projectforge.removeWorkspace(clientId, ref);
+    if (options.json) {
+      log(JSON.stringify(res, null, 2));
+      return;
+    }
+    log(`\u5DF2\u79FB\u9664\u5DE5\u4F5C\u533A ${res.removed}`);
+    return;
+  }
+  throw new Error(pfUsage());
+}
+async function runProjects(argv, context) {
+  const log = context.log ?? console.log;
+  const { options } = parseCommandArgs(argv, {
+    value: ["env", "environment", "client", "status", "q", "page", "page-size"],
+    boolean: ["json", "include-deleted", "online-only"]
+  });
+  const client = await connectClient(options, context);
+  const clientRef = stringOption(options, "client");
+  const clientId = clientRef ? await resolveClientId(clientRef, client) : void 0;
+  const pageOpt = stringOption(options, "page");
+  const page = pageOpt ? Math.max(1, Number.parseInt(pageOpt, 10) || 1) : 1;
+  const pageSizeOpt = stringOption(options, "page-size");
+  const pageSize = pageSizeOpt ? Math.min(100, Math.max(1, Number.parseInt(pageSizeOpt, 10) || 20)) : 20;
+  const result = await client.projectforge.listProjects({
+    clientId,
+    status: stringOption(options, "status"),
+    q: stringOption(options, "q"),
+    includeDeleted: Boolean(options["include-deleted"]),
+    onlineOnly: Boolean(options["online-only"]),
+    page,
+    pageSize
+  });
+  if (options.json) {
+    log(JSON.stringify(result, null, 2));
+    return;
+  }
+  if (result.data.length === 0) {
+    log("\u6682\u65E0\u5DF2\u6295\u5F71\u7684 V \u5DE5\u7A0B");
+    return;
+  }
+  log(formatTable3(result.data.map((p) => ({
+    client: p.clientName,
+    online: p.clientOnline ? "yes" : "offline",
+    project_id: p.projectId,
+    name: p.name,
+    workspace: p.workspaceAlias ?? "-",
+    status: p.deletedAt ? "deleted" : p.status,
+    todo: `${p.todoDone}/${p.todoTotal}`
+  })), ["client", "online", "project_id", "name", "workspace", "status", "todo"]));
+}
+async function runAudits(argv, context) {
+  const log = context.log ?? console.log;
+  const { options } = parseCommandArgs(argv, {
+    value: ["env", "environment", "client", "page", "page-size"],
+    boolean: ["json"]
+  });
+  const client = await connectClient(options, context);
+  const clientRef = stringOption(options, "client");
+  const clientId = clientRef ? await resolveClientId(clientRef, client) : void 0;
+  const pageOpt = stringOption(options, "page");
+  const pageSizeOpt = stringOption(options, "page-size");
+  const res = await client.projectforge.listAudits({
+    clientId,
+    page: pageOpt ? Math.max(1, Number.parseInt(pageOpt, 10) || 1) : 1,
+    pageSize: pageSizeOpt ? Math.min(100, Math.max(1, Number.parseInt(pageSizeOpt, 10) || 20)) : 20
+  });
+  if (options.json) {
+    log(JSON.stringify(res, null, 2));
+    return;
+  }
+  if (res.data.length === 0) {
+    log("\u6682\u65E0 ProjectForge \u5BA1\u8BA1\u8BB0\u5F55");
+    return;
+  }
+  log(formatTable3(res.data.map((a) => ({
+    time: a.createdAt,
+    client: a.clientId,
+    actor: a.actorName,
+    command: a.command,
+    project: a.projectId ?? "-",
+    ok: a.ok ? "ok" : a.errorCode ?? "err",
+    ms: String(a.durationMs)
+  })), ["time", "client", "actor", "command", "project", "ok", "ms"]));
+}
+async function runInvoke(argv, context) {
+  const log = context.log ?? console.log;
+  const { positionals, options } = parseCommandArgs(argv, {
+    value: ["env", "environment", "params", "params-file", "timeout"],
+    boolean: ["json"]
+  });
+  const [clientRef, command] = positionals;
+  if (!clientRef || !command) {
+    throw new Error("\u7528\u6CD5: vcpdeck pf invoke <client> <command> [--params=<json>]");
+  }
+  let params = {};
+  const rawParams = stringOption(options, "params");
+  const paramsFile = stringOption(options, "params-file");
+  if (rawParams && paramsFile) {
+    throw new Error("--params \u4E0E --params-file \u4E0D\u80FD\u540C\u65F6\u4F7F\u7528");
+  }
+  if (rawParams) {
+    params = JSON.parse(rawParams);
+  } else if (paramsFile) {
+    params = JSON.parse(await (0, import_promises9.readFile)(paramsFile, "utf8"));
+  }
+  const timeoutRaw = stringOption(options, "timeout");
+  const timeoutMs = timeoutRaw ? Number.parseInt(timeoutRaw, 10) : void 0;
+  const client = await connectClient(options, context);
+  const clientId = await resolveClientId(clientRef, client);
+  const result = await client.projectforge.invoke(clientId, command, params, { ...timeoutMs !== void 0 ? { timeoutMs } : {} });
+  if (options.json) {
+    log(JSON.stringify(result, null, 2));
+    return;
+  }
+  const maybeContent = result?.content;
+  if (Array.isArray(maybeContent)) {
+    for (const part of maybeContent) {
+      if (part?.type === "text" && typeof part.text === "string") {
+        log(part.text);
+      }
+    }
+    return;
+  }
+  log(JSON.stringify(result, null, 2));
+}
+var import_promises9;
+var init_projectforge_command = __esm({
+  "dist/projectforge-command.js"() {
+    "use strict";
+    import_promises9 = require("node:fs/promises");
+    init_arguments();
+    init_authenticated_client();
+    init_client_resolver();
+    init_environment();
+    init_table();
+  }
+});
+
+// dist/vcp-bridge-command.js
+var vcp_bridge_command_exports = {};
+__export(vcp_bridge_command_exports, {
+  runVcpBridgeCommand: () => runVcpBridgeCommand
+});
+function hasHelp9(argv) {
+  return argv.includes("--help") || argv.includes("-h");
+}
+function vcpUsage() {
+  return [
+    "VCPToolBox \u8BB0\u5FC6\u4E0E OneRing \u6865\u63A5\uFF08ADR-0077\uFF09:",
+    "  vcpdeck vcp config get [--env=<name>] [--json]",
+    "  vcpdeck vcp config set [--enable|--disable] [--vcp-url=<url>] [--human-url=<url>]",
+    "      [--memory-token-env=<VAR> | --memory-token-file=<path>] [--human-token-env=<VAR> | --human-token-file=<path>]",
+    "      [--allow-private-http|--deny-private-http] [--proxy=<id>] [--source=<name>] [--sender=<name>] [--env=<name>] [--json]",
+    "  vcpdeck vcp probe [--env=<name>] [--json]",
+    "  vcpdeck vcp agents list [--enabled-only] [--q=<kw>] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
+    "  vcpdeck vcp agents get <idOrName> [--env=<name>] [--json]",
+    "  vcpdeck vcp agents create <name> [--maid=<maid>] [--diaries=<a,b>] [--core-tags=<a,b>] [--k=<n>]",
+    "      [--persona=<text> | --persona-file=<path>] [--clean-persona] [--associate] [--no-auto-diary] [--no-onering] [--sync-a2a] [--no-sync-pf] [--env=<name>] [--json]",
+    "  vcpdeck vcp agents update <idOrName> [--name=<new>] [--maid=<maid>] [--diaries=<a,b>] [--core-tags=<a,b>] [--k=<n>]",
+    "      [--persona=<text> | --persona-file=<path> | --clear-persona] [--clean-persona] [--associate|--no-associate] [--auto-diary|--no-auto-diary] [--onering|--no-onering] [--sync-a2a|--no-sync-a2a] [--sync-pf|--no-sync-pf] [--env=<name>] [--json]",
+    "  vcpdeck vcp agents delete <idOrName> [--env=<name>] [--json]",
+    "  vcpdeck vcp memory <query> [--agent=<name>] [--diaries=<a,b>] [--k=<n>] [--associate] [--env=<name>] [--json]",
+    "  vcpdeck vcp diary <agentName> (--content=<text> --tags=<a,b> | --update --target=<old> --replace=<new>)",
+    "      [--title=<t>] [--folder=<f>] [--date=<YYYY-MM-DD>] [--env=<name>] [--json]",
+    "  vcpdeck vcp onering read <agentName> [--limit=<n>] [--env=<name>] [--json]",
+    "  vcpdeck vcp onering sync <agentName> [--user=<text>] [--assistant=<text>] [--sender=<name>] [--source=<src>] [--env=<name>] [--json]"
+  ].join("\n");
+}
+function parseIntOption(options, name) {
+  const raw = stringOption(options, name);
+  if (!raw)
+    return void 0;
+  const n = Number.parseInt(raw, 10);
+  if (!Number.isInteger(n) || n <= 0) {
+    throw new Error(`--${name} \u5FC5\u987B\u662F\u6B63\u6574\u6570`);
+  }
+  return n;
+}
+function splitCsv(raw) {
+  if (!raw)
+    return void 0;
+  return raw.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+}
+async function resolveSecretOption(options, envKeyOpt, fileOpt, processEnv) {
+  const envVar = stringOption(options, envKeyOpt);
+  if (envVar) {
+    const value2 = processEnv[envVar];
+    if (!value2 || !value2.trim()) {
+      throw new Error(`\u73AF\u5883\u53D8\u91CF ${envVar} \u672A\u8BBE\u7F6E\u6216\u4E3A\u7A7A`);
+    }
+    return value2.trim();
+  }
+  const filePath = stringOption(options, fileOpt);
+  if (filePath) {
+    const text = (await (0, import_promises10.readFile)(filePath, "utf8")).trim();
+    if (!text)
+      throw new Error(`\u5BC6\u94A5\u6587\u4EF6 ${filePath} \u4E3A\u7A7A`);
+    return text;
+  }
+  return void 0;
+}
+async function connectClient2(options, context) {
+  const env = await resolveEnvironment({
+    environment: stringOption(options, "env") ?? stringOption(options, "environment"),
+    paths: context.paths,
+    processEnv: context.processEnv
+  });
+  return createAuthenticatedClient(env);
+}
+async function runVcpBridgeCommand(subcommand, argv, context = {}) {
+  const log = context.log ?? console.log;
+  if (!subcommand || subcommand === "--help" || subcommand === "-h" || hasHelp9(argv)) {
+    log(vcpUsage());
+    return;
+  }
+  if (subcommand === "config") {
+    await runConfig(argv, context);
+    return;
+  }
+  if (subcommand === "probe") {
+    await runProbe(argv, context);
+    return;
+  }
+  if (subcommand === "agents") {
+    await runAgents(argv, context);
+    return;
+  }
+  if (subcommand === "memory") {
+    await runMemory(argv, context);
+    return;
+  }
+  if (subcommand === "diary") {
+    await runDiary(argv, context);
+    return;
+  }
+  if (subcommand === "onering") {
+    await runOneRing(argv, context);
+    return;
+  }
+  throw new Error(`\u672A\u77E5 vcp \u5B50\u547D\u4EE4: ${subcommand}
+
+${vcpUsage()}`);
+}
+async function runConfig(argv, context) {
+  const [action, ...rest] = argv;
+  const log = context.log ?? console.log;
+  const processEnv = context.processEnv ?? process.env;
+  if (!action || action === "get" || action === "show") {
+    const { options } = parseCommandArgs(rest, {
+      value: ["env", "environment"],
+      boolean: ["json"]
+    });
+    const client = await connectClient2(options, context);
+    const cfg = await client.vcpBridge.getConfig();
+    if (options.json) {
+      log(JSON.stringify(cfg, null, 2));
+      return;
+    }
+    log([
+      `configured: ${cfg.configured}  enabled: ${cfg.enabled}`,
+      `vcpUrl: ${cfg.vcpUrl}  hasMemoryToken: ${cfg.hasMemoryToken}`,
+      `humanToolUrl: ${cfg.humanToolUrl}  hasHumanToolToken: ${cfg.hasHumanToolToken}`,
+      `allowPrivateHttp: ${cfg.allowPrivateHttp}  outboundProxyId: ${cfg.outboundProxyId ?? "-"}`,
+      `defaultFrontendSource: ${cfg.defaultFrontendSource}  defaultSenderName: ${cfg.defaultSenderName}`,
+      `lastHealthOk: ${cfg.lastHealthOk ?? "-"}  lastHealthAt: ${cfg.lastHealthAt ?? "-"}`
+    ].join("\n"));
+    return;
+  }
+  if (action === "set") {
+    const { options } = parseCommandArgs(rest, {
+      value: [
+        "env",
+        "environment",
+        "vcp-url",
+        "human-url",
+        "memory-token-env",
+        "memory-token-file",
+        "human-token-env",
+        "human-token-file",
+        "proxy",
+        "source",
+        "sender"
+      ],
+      boolean: [
+        "enable",
+        "disable",
+        "allow-private-http",
+        "deny-private-http",
+        "clear-proxy",
+        "json"
+      ]
+    });
+    const patch = {};
+    if (options.enable)
+      patch.enabled = true;
+    if (options.disable)
+      patch.enabled = false;
+    const vcpUrl = stringOption(options, "vcp-url");
+    if (vcpUrl)
+      patch.vcpUrl = vcpUrl;
+    const humanUrl = stringOption(options, "human-url");
+    if (humanUrl)
+      patch.humanToolUrl = humanUrl;
+    if (options["allow-private-http"])
+      patch.allowPrivateHttp = true;
+    if (options["deny-private-http"])
+      patch.allowPrivateHttp = false;
+    if (options["clear-proxy"]) {
+      patch.outboundProxyId = null;
+    } else {
+      const proxy = stringOption(options, "proxy");
+      if (proxy)
+        patch.outboundProxyId = proxy;
+    }
+    const source = stringOption(options, "source");
+    if (source)
+      patch.defaultFrontendSource = source;
+    const sender = stringOption(options, "sender");
+    if (sender)
+      patch.defaultSenderName = sender;
+    const memToken = await resolveSecretOption(options, "memory-token-env", "memory-token-file", processEnv);
+    if (memToken !== void 0)
+      patch.memoryToken = memToken;
+    const htToken = await resolveSecretOption(options, "human-token-env", "human-token-file", processEnv);
+    if (htToken !== void 0)
+      patch.humanToolToken = htToken;
+    const client = await connectClient2(options, context);
+    const saved = await client.vcpBridge.updateConfig(patch);
+    if (options.json) {
+      log(JSON.stringify(saved, null, 2));
+      return;
+    }
+    log(`VCPBridge \u914D\u7F6E\u5DF2\u66F4\u65B0 (enabled=${saved.enabled})`);
+    return;
+  }
+  throw new Error(`\u672A\u77E5 vcp config \u5B50\u547D\u4EE4: ${action}
+
+${vcpUsage()}`);
+}
+async function runProbe(argv, context) {
+  const log = context.log ?? console.log;
+  const { options } = parseCommandArgs(argv, {
+    value: ["env", "environment"],
+    boolean: ["json"]
+  });
+  const client = await connectClient2(options, context);
+  const status = await client.vcpBridge.probeHealth();
+  if (options.json) {
+    log(JSON.stringify(status, null, 2));
+    return;
+  }
+  log(`memoryApi=${status.memoryApi} humanTool=${status.humanTool} oneRingBridge=${status.oneRingBridge}`);
+}
+async function runAgents(argv, context) {
+  const [action, ...rest] = argv;
+  const log = context.log ?? console.log;
+  if (!action || action === "list") {
+    const { options } = parseCommandArgs(rest, {
+      value: ["env", "environment", "q", "page", "page-size"],
+      boolean: ["enabled-only", "json"]
+    });
+    const client = await connectClient2(options, context);
+    const page = await client.vcpBridge.listAgents({
+      enabledOnly: options["enabled-only"] === true,
+      q: stringOption(options, "q"),
+      page: parseIntOption(options, "page"),
+      pageSize: parseIntOption(options, "page-size")
+    });
+    if (options.json) {
+      log(JSON.stringify(page, null, 2));
+      return;
+    }
+    if (page.data.length === 0) {
+      log("\u6682\u65E0 VCP Agent \u7ED1\u5B9A");
+      return;
+    }
+    log(formatTable3(page.data.map((a) => ({
+      name: a.name,
+      maid: a.maid,
+      diaries: a.diaries.join(",") || "-",
+      persona: a.personaText ? `${a.personaText.length}\u5B57` : "-",
+      onering: a.oneRingEnabled ? `on(${a.oneRingReadLimit})` : "off",
+      pf_sync: a.autoSyncProjectForgeReport ? "on" : "off",
+      a2a_sync: a.autoSyncA2aTask ? "on" : "off"
+    })), ["name", "maid", "diaries", "persona", "onering", "pf_sync", "a2a_sync"]));
+    return;
+  }
+  if (action === "get") {
+    const { positionals, options } = parseCommandArgs(rest, {
+      value: ["env", "environment"],
+      boolean: ["json"]
+    });
+    const ref = positionals[0];
+    if (!ref)
+      throw new Error("\u7528\u6CD5: vcpdeck vcp agents get <idOrName>");
+    const client = await connectClient2(options, context);
+    const agent = await client.vcpBridge.getAgent(ref);
+    if (options.json) {
+      log(JSON.stringify(agent, null, 2));
+      return;
+    }
+    log([
+      `${agent.name} (id=${agent.id}, maid=${agent.maid})`,
+      `\u65E5\u8BB0\u672C: ${agent.diaries.join(", ") || "-"} | k=${agent.defaultK} | associate=${agent.defaultAssociate}`,
+      `\u7B56\u7565: diary=${agent.autoDiaryEnabled} | onering=${agent.oneRingEnabled}(${agent.oneRingReadLimit}) | pfSync=${agent.autoSyncProjectForgeReport} | a2aSync=${agent.autoSyncA2aTask}`,
+      `\u4EBA\u8BBE\u63D0\u793A\u8BCD: ${agent.personaText ? `${agent.personaText.length} \u5B57
+---
+${agent.personaText}` : "\uFF08\u672A\u8BBE\u7F6E\uFF09"}`
+    ].join("\n"));
+    return;
+  }
+  if (action === "create") {
+    const { positionals, options } = parseCommandArgs(rest, {
+      value: [
+        "env",
+        "environment",
+        "maid",
+        "diaries",
+        "core-tags",
+        "k",
+        "persona",
+        "persona-file"
+      ],
+      boolean: [
+        "associate",
+        "no-auto-diary",
+        "no-onering",
+        "sync-a2a",
+        "no-sync-pf",
+        "clean-persona",
+        "json"
+      ]
+    });
+    const name = positionals[0];
+    if (!name)
+      throw new Error("\u7528\u6CD5: vcpdeck vcp agents create <name>");
+    let personaText;
+    const personaInline = stringOption(options, "persona");
+    const personaFile = stringOption(options, "persona-file");
+    if (personaInline !== void 0 && personaFile !== void 0) {
+      throw new Error("--persona \u4E0E --persona-file \u4E0D\u80FD\u540C\u65F6\u4F7F\u7528");
+    }
+    if (personaFile !== void 0) {
+      personaText = await (0, import_promises10.readFile)(personaFile, "utf8");
+    } else if (personaInline !== void 0) {
+      personaText = personaInline;
+    }
+    if (personaText !== void 0 && options["clean-persona"]) {
+      personaText = (0, import_shared13.cleanVcpPersonaText)(personaText);
+    }
+    const input = {
+      name,
+      ...stringOption(options, "maid") ? { maid: stringOption(options, "maid") } : {},
+      ...splitCsv(stringOption(options, "diaries")) ? { diaries: splitCsv(stringOption(options, "diaries")) } : {},
+      ...splitCsv(stringOption(options, "core-tags")) ? { coreTags: splitCsv(stringOption(options, "core-tags")) } : {},
+      ...parseIntOption(options, "k") ? { defaultK: parseIntOption(options, "k") } : {},
+      ...options.associate ? { defaultAssociate: true } : {},
+      ...options["no-auto-diary"] ? { autoDiaryEnabled: false } : {},
+      ...options["no-onering"] ? { oneRingEnabled: false } : {},
+      ...options["sync-a2a"] ? { autoSyncA2aTask: true } : {},
+      ...options["no-sync-pf"] ? { autoSyncProjectForgeReport: false } : {},
+      ...personaText !== void 0 ? { personaText } : {}
+    };
+    const client = await connectClient2(options, context);
+    const created = await client.vcpBridge.createAgent(input);
+    if (options.json) {
+      log(JSON.stringify(created, null, 2));
+      return;
+    }
+    log(`\u5DF2\u521B\u5EFA VCP Agent \u7ED1\u5B9A: ${created.name} (maid=${created.maid})`);
+    return;
+  }
+  if (action === "update") {
+    const { positionals, options } = parseCommandArgs(rest, {
+      value: [
+        "env",
+        "environment",
+        "name",
+        "maid",
+        "diaries",
+        "core-tags",
+        "k",
+        "persona",
+        "persona-file"
+      ],
+      boolean: [
+        "associate",
+        "no-associate",
+        "auto-diary",
+        "no-auto-diary",
+        "onering",
+        "no-onering",
+        "sync-a2a",
+        "no-sync-a2a",
+        "sync-pf",
+        "no-sync-pf",
+        "clean-persona",
+        "clear-persona",
+        "json"
+      ]
+    });
+    const ref = positionals[0];
+    if (!ref)
+      throw new Error("\u7528\u6CD5: vcpdeck vcp agents update <idOrName>");
+    let personaText;
+    const personaInline = stringOption(options, "persona");
+    const personaFile = stringOption(options, "persona-file");
+    if ([personaInline !== void 0, personaFile !== void 0, Boolean(options["clear-persona"])].filter(Boolean).length > 1) {
+      throw new Error("--persona / --persona-file / --clear-persona \u4E92\u65A5");
+    }
+    if (options["clear-persona"]) {
+      personaText = null;
+    } else if (personaFile !== void 0) {
+      personaText = await (0, import_promises10.readFile)(personaFile, "utf8");
+    } else if (personaInline !== void 0) {
+      personaText = personaInline;
+    }
+    if (typeof personaText === "string" && options["clean-persona"]) {
+      personaText = (0, import_shared13.cleanVcpPersonaText)(personaText);
+    }
+    const patch = {
+      ...stringOption(options, "name") ? { name: stringOption(options, "name") } : {},
+      ...stringOption(options, "maid") ? { maid: stringOption(options, "maid") } : {},
+      ...splitCsv(stringOption(options, "diaries")) ? { diaries: splitCsv(stringOption(options, "diaries")) } : {},
+      ...splitCsv(stringOption(options, "core-tags")) ? { coreTags: splitCsv(stringOption(options, "core-tags")) } : {},
+      ...parseIntOption(options, "k") ? { defaultK: parseIntOption(options, "k") } : {},
+      ...options.associate ? { defaultAssociate: true } : {},
+      ...options["no-associate"] ? { defaultAssociate: false } : {},
+      ...options["auto-diary"] ? { autoDiaryEnabled: true } : {},
+      ...options["no-auto-diary"] ? { autoDiaryEnabled: false } : {},
+      ...options.onering ? { oneRingEnabled: true } : {},
+      ...options["no-onering"] ? { oneRingEnabled: false } : {},
+      ...options["sync-a2a"] ? { autoSyncA2aTask: true } : {},
+      ...options["no-sync-a2a"] ? { autoSyncA2aTask: false } : {},
+      ...options["sync-pf"] ? { autoSyncProjectForgeReport: true } : {},
+      ...options["no-sync-pf"] ? { autoSyncProjectForgeReport: false } : {},
+      ...personaText !== void 0 ? { personaText } : {}
+    };
+    const client = await connectClient2(options, context);
+    const updated = await client.vcpBridge.updateAgent(ref, patch);
+    if (options.json) {
+      log(JSON.stringify(updated, null, 2));
+      return;
+    }
+    log(`\u5DF2\u66F4\u65B0 VCP Agent \u7ED1\u5B9A: ${updated.name} (maid=${updated.maid})`);
+    return;
+  }
+  if (action === "delete") {
+    const { positionals, options } = parseCommandArgs(rest, {
+      value: ["env", "environment"],
+      boolean: ["json"]
+    });
+    const ref = positionals[0];
+    if (!ref)
+      throw new Error("\u7528\u6CD5: vcpdeck vcp agents delete <idOrName>");
+    const client = await connectClient2(options, context);
+    const res = await client.vcpBridge.deleteAgent(ref);
+    if (options.json) {
+      log(JSON.stringify(res, null, 2));
+      return;
+    }
+    log(`\u5DF2\u5220\u9664 VCP Agent \u7ED1\u5B9A: ${ref}`);
+    return;
+  }
+  throw new Error(`\u672A\u77E5 vcp agents \u5B50\u547D\u4EE4: ${action}
+
+${vcpUsage()}`);
+}
+async function runMemory(argv, context) {
+  const log = context.log ?? console.log;
+  const { positionals, options } = parseCommandArgs(argv, {
+    value: ["env", "environment", "agent", "diaries", "k"],
+    boolean: ["associate", "json"]
+  });
+  const query = positionals.join(" ").trim();
+  if (!query)
+    throw new Error("\u7528\u6CD5: vcpdeck vcp memory <query> [options]");
+  const input = {
+    query,
+    ...stringOption(options, "agent") ? { agentName: stringOption(options, "agent") } : {},
+    ...splitCsv(stringOption(options, "diaries")) ? { diaries: splitCsv(stringOption(options, "diaries")) } : {},
+    ...parseIntOption(options, "k") ? { k: parseIntOption(options, "k") } : {},
+    ...options.associate ? { associate: true } : {}
+  };
+  const client = await connectClient2(options, context);
+  const result = await client.vcpBridge.searchMemory(input);
+  log(JSON.stringify(result, null, 2));
+}
+async function runDiary(argv, context) {
+  const log = context.log ?? console.log;
+  const { positionals, options } = parseCommandArgs(argv, {
+    value: [
+      "env",
+      "environment",
+      "content",
+      "tags",
+      "title",
+      "folder",
+      "date",
+      "target",
+      "replace"
+    ],
+    boolean: ["update", "json"]
+  });
+  const agentName = positionals[0];
+  if (!agentName) {
+    throw new Error("\u7528\u6CD5: vcpdeck vcp diary <agentName> ...");
+  }
+  const input = options.update ? {
+    agentName,
+    mode: "update",
+    target: stringOption(options, "target") ?? "",
+    replace: stringOption(options, "replace") ?? "",
+    ...stringOption(options, "folder") ? { folder: stringOption(options, "folder") } : {},
+    ...stringOption(options, "title") ? { title: stringOption(options, "title") } : {}
+  } : {
+    agentName,
+    mode: "create",
+    content: stringOption(options, "content") ?? "",
+    tags: splitCsv(stringOption(options, "tags")) ?? [],
+    ...stringOption(options, "folder") ? { folder: stringOption(options, "folder") } : {},
+    ...stringOption(options, "title") ? { title: stringOption(options, "title") } : {},
+    ...stringOption(options, "date") ? { date: stringOption(options, "date") } : {}
+  };
+  const client = await connectClient2(options, context);
+  const result = await client.vcpBridge.writeDiary(input);
+  log(JSON.stringify(result, null, 2));
+}
+async function runOneRing(argv, context) {
+  const [action, ...rest] = argv;
+  const log = context.log ?? console.log;
+  if (action === "read") {
+    const { positionals, options } = parseCommandArgs(rest, {
+      value: ["env", "environment", "limit"],
+      boolean: ["json"]
+    });
+    const agentName = positionals[0];
+    if (!agentName)
+      throw new Error("\u7528\u6CD5: vcpdeck vcp onering read <agentName>");
+    const client = await connectClient2(options, context);
+    const res = await client.vcpBridge.readOneRing(agentName, {
+      limit: parseIntOption(options, "limit")
+    });
+    if (options.json) {
+      log(JSON.stringify(res, null, 2));
+      return;
+    }
+    const lines = [];
+    if (res.memo?.summary) {
+      lines.push(`[Memo] ${res.memo.summary}`);
+    }
+    for (const msg of res.messages) {
+      lines.push(`[${msg.timestamp ?? "-"}] (${msg.frontendSource ?? "-"}) ${msg.senderName ?? msg.role}: ${msg.content}`);
+    }
+    log(lines.join("\n") || "(\u65E0 OneRing \u6D41\u6C34\u8BB0\u5F55)");
+    return;
+  }
+  if (action === "sync") {
+    const { positionals, options } = parseCommandArgs(rest, {
+      value: ["env", "environment", "user", "assistant", "sender", "source"],
+      boolean: ["json"]
+    });
+    const agentName = positionals[0];
+    if (!agentName)
+      throw new Error("\u7528\u6CD5: vcpdeck vcp onering sync <agentName> ...");
+    const input = {
+      agentName,
+      ...stringOption(options, "user") ? { userText: stringOption(options, "user") } : {},
+      ...stringOption(options, "assistant") ? { assistantText: stringOption(options, "assistant") } : {},
+      ...stringOption(options, "sender") ? { senderName: stringOption(options, "sender") } : {},
+      ...stringOption(options, "source") ? { frontendSource: stringOption(options, "source") } : {}
+    };
+    const client = await connectClient2(options, context);
+    const res = await client.vcpBridge.recordOneRing(input);
+    if (options.json) {
+      log(JSON.stringify(res, null, 2));
+      return;
+    }
+    log(`OneRing \u5DF2\u540C\u6B65 ${res.insertedCount} \u6761\u8BB0\u5F55 (${res.frontendSource})`);
+    return;
+  }
+  throw new Error(`\u672A\u77E5 vcp onering \u5B50\u547D\u4EE4: ${action ?? ""}
+
+${vcpUsage()}`);
+}
+var import_promises10, import_shared13;
+var init_vcp_bridge_command = __esm({
+  "dist/vcp-bridge-command.js"() {
+    "use strict";
+    import_promises10 = require("node:fs/promises");
+    import_shared13 = __toESM(require_dist(), 1);
+    init_arguments();
+    init_authenticated_client();
+    init_environment();
+    init_table();
+  }
+});
+
 // dist/index.js
 var index_exports = {};
 __export(index_exports, {
@@ -19646,7 +21485,7 @@ __export(index_exports, {
   run: () => run
 });
 module.exports = __toCommonJS(index_exports);
-var import_shared13 = __toESM(require_dist(), 1);
+var import_shared14 = __toESM(require_dist(), 1);
 
 // dist/env-command.js
 init_authenticated_client();
@@ -22384,7 +24223,7 @@ async function run(argv, context = {}) {
   const [command, subcommand, ...rest] = argv;
   try {
     if (command === "version" || command === "--version" || command === "-v") {
-      log(import_shared13.VERSION);
+      log(import_shared14.VERSION);
       return 0;
     }
     if (command === "env") {
@@ -22449,6 +24288,16 @@ async function run(argv, context = {}) {
     if (command === "proxies") {
       const { runProxiesCommand: runProxiesCommand2 } = await Promise.resolve().then(() => (init_proxies_command(), proxies_command_exports));
       await runProxiesCommand2(subcommand, rest, { log });
+      return 0;
+    }
+    if (command === "pf" || command === "projectforge") {
+      const { runProjectForgeCommand: runProjectForgeCommand2 } = await Promise.resolve().then(() => (init_projectforge_command(), projectforge_command_exports));
+      await runProjectForgeCommand2(subcommand, rest, { log });
+      return 0;
+    }
+    if (command === "vcp" || command === "vcp-bridge") {
+      const { runVcpBridgeCommand: runVcpBridgeCommand2 } = await Promise.resolve().then(() => (init_vcp_bridge_command(), vcp_bridge_command_exports));
+      await runVcpBridgeCommand2(subcommand, rest, { log });
       return 0;
     }
     if (command === "release") {
@@ -22559,6 +24408,20 @@ function helpText() {
     "  vcpdeck proxies list|get|add|update|delete|test [--env=<name>] [--json]",
     "  vcpdeck proxies url <slug|id> [--env=<name>]",
     "  vcpdeck proxies env <slug|id> [--shell=bash|powershell|json] [--env=<name>]",
+    "",
+    "ProjectForge \u5206\u5E03\u5F0F V \u5DE5\u7A0B\uFF08ADR-0076\uFF09:",
+    "  vcpdeck pf clients [--env=<name>] [--json]",
+    "  vcpdeck pf workspaces list|add|remove <client> [...] [--env=<name>] [--json]",
+    "  vcpdeck pf projects [--client=<name|id>] [--status=active|review|accepted] [--q=<kw>] [--env=<name>] [--json]",
+    "  vcpdeck pf invoke <client> <command> [--params=<json> | --params-file=<path>] [--timeout=<ms>] [--env=<name>] [--json]",
+    "",
+    "VCP \u8BB0\u5FC6\u4E0E OneRing\uFF08ADR-0077\uFF09:",
+    "  vcpdeck vcp config get|set [--env=<name>] [--json]",
+    "  vcpdeck vcp probe [--env=<name>] [--json]",
+    "  vcpdeck vcp agents list|create|delete [...] [--env=<name>] [--json]",
+    "  vcpdeck vcp memory <query> [--agent=<name>] [--diaries=<a,b>] [--k=<n>] [--associate] [--env=<name>] [--json]",
+    "  vcpdeck vcp diary <agentName> (--content=<text> --tags=<a,b> | --update --target=<old> --replace=<new>) [--env=<name>] [--json]",
+    "  vcpdeck vcp onering read|sync <agentName> [...] [--env=<name>] [--json]",
     "",
     "Terminal:",
     "  vcpdeck terminal new <client> [--shell=<id>] [--cols=<n>] [--rows=<n>] [--env=<name>] [--json]",

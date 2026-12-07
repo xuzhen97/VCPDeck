@@ -28,6 +28,8 @@ import type { TailnetService } from "../tailnet/tailnet.service.js";
 import type { TaskAuditService } from "../task/task-audit.service.js";
 import type { TaskService } from "../task/task.service.js";
 import type { TerminalService } from "../terminal/terminal.service.js";
+import type { ProjectForgeService } from "../projectforge/projectforge.service.js";
+import type { VcpBridgeService } from "../vcp-bridge/vcp-bridge.service.js";
 import { mcpServiceError } from "./mcp-crypto.js";
 import type { UpstreamToolItem } from "./mcp-upstream-client.js";
 
@@ -143,6 +145,8 @@ export interface BuiltinOpsContext {
 	taskAudit?: TaskAuditService;
 	a2a?: A2aService;
 	prisma?: PrismaService;
+	projectForge?: ProjectForgeService;
+	vcpBridge?: VcpBridgeService;
 	getMcpAdmin?: () => BuiltinMcpAdminOps | undefined;
 }
 

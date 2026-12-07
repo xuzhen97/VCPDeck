@@ -29,3 +29,18 @@ export function ErrorState({
 		</div>
 	);
 }
+
+export function EmptyState({
+	title,
+	description,
+}: {
+	title: string;
+	description?: string;
+}) {
+	return (
+		<div className="rounded-lg border border-dashed border-border/70 py-10 text-center text-sm text-muted-foreground">
+			<p className="font-medium text-foreground/80">{title}</p>
+			{description && <p className="mt-1 text-xs">{description}</p>}
+		</div>
+	);
+}

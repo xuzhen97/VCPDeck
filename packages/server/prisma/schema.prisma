@@ -44,6 +44,7 @@ model Client {
   agentPlacements    AgentPlacement[]
   sessionHostInstances SessionHostInstance[]
   features           Feature[]
+  projectForgeProjects ProjectForgeProjectIndex[]
 
   /// 退役视图（retiredAt 非空）与活跃视图（retiredAt + online 收敛）的高频查询路径（ADR-0070）
   @@index([retiredAt, online])
@@ -950,4 +951,94 @@ model McpOAuthToken {
 
   @@index([identityId])
   @@index([refreshExpiresAt])
+}
+
+/// 分布式 ProjectForge 轻量工程投影表（ADR-0076）：
+/// 仅存摘要元数据，源码与快照权威仍归各自 Client 本地 projectforge.db；
+/// 以 (clientId, projectId) 为复合唯一键，确保多机不撞号且机器离线时台账不消失。
+model ProjectForgeProjectIndex {
+  id               String    @id
+  clientId         String
+  client           Client    @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  projectId        String
+  name             String
+  workspaceId      String?
+  workspaceAlias   String?
+  status           String    @default("active")
+  deletedAt        DateTime?
+  todoDone         Int       @default(0)
+  todoTotal        Int       @default(0)
+  hasReport        Boolean   @default(false)
+  latestBatchId    Int?
+  latestReason     String?
+  projectUpdatedAt DateTime
+  syncedAt         DateTime  @default(now())
+
+  @@unique([clientId, projectId])
+  @@index([clientId, deletedAt, projectUpdatedAt])
+  @@index([status, deletedAt, projectUpdatedAt])
+}
+
+/// 分布式 ProjectForge 控制面最小审计（ADR-0076）：只记元数据与耗时，不记源码正文。
+model ProjectForgeAudit {
+  id         String   @id
+  clientId   String
+  command    String
+  projectId  String?
+  actorName  String
+  ok         Boolean
+  errorCode  String?
+  durationMs Int
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([clientId, createdAt])
+  @@index([projectId, createdAt])
+}
+
+/// VCPToolBox 记忆与 OneRing 控制面桥接连接配置（ADR-0077，单例）。
+model VcpBridgeConnection {
+  id                       String    @id
+  enabled                  Boolean   @default(false)
+  vcpUrl                   String    @default("http://127.0.0.1:6005")
+  humanToolUrl             String    @default("http://127.0.0.1:6007")
+  memoryTokenCiphertext    String?
+  memoryTokenKeyVersion    Int?
+  humanToolTokenCiphertext String?
+  humanToolTokenKeyVersion Int?
+  allowPrivateHttp         Boolean   @default(false)
+  outboundProxyId          String?
+  defaultFrontendSource    String    @default("VCPDeck")
+  defaultSenderName        String    @default("User")
+  lastHealthAt             DateTime?
+  lastHealthOk             Boolean?
+  lastHealthJson           String?
+  createdAt                DateTime  @default(now())
+  updatedAt                DateTime  @updatedAt
+}
+
+/// VCP 大脑角色绑定配置（ADR-0077）：将 VCP 角色（name/maid）绑定日记本与同步策略。
+model VcpAgentBinding {
+  id                         String   @id
+  name                       String   @unique
+  maid                       String
+  diariesJson                String   @default("[]")
+  defaultK                   Int      @default(5)
+  defaultAssociate           Boolean  @default(false)
+  coreTagsJson               String   @default("[]")
+  metaThinkingEnabled        Boolean  @default(false)
+  metaThinkingPool           String?
+  metaThinkingGroup          Boolean  @default(false)
+  personaText                String?
+  autoDiaryEnabled           Boolean  @default(true)
+  oneRingEnabled             Boolean  @default(true)
+  oneRingReadLimit           Int      @default(10)
+  autoSyncProjectForgeReport Boolean  @default(true)
+  autoSyncA2aTask            Boolean  @default(false)
+  enabled                    Boolean  @default(true)
+  createdAt                  DateTime @default(now())
+  updatedAt                  DateTime @updatedAt
+
+  @@index([enabled, name])
+  @@index([maid])
 }

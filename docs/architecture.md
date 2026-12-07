@@ -13,7 +13,7 @@ VCPDeck 当前是一个以 Server 为控制中心、以 Client 为远程执行�
 - 将身份、任务状态、会话元数据和发布状态集中保存在 Server；
 - 通过独立 Launcher 守护并更新 Server 与 Client。
 
-本文只描述现有代码。README 中的 TODO 工作流、VCPToolBox 双向桥接、聊天与规则引擎属于产品愿景，目前没有对应运行组件，因此不纳入当前架构图。
+本文只描述现有代码。README 中的聊天与规则引擎等尚未实施模块仍属于产品愿景，暂不纳入当前架构图；分布式 ProjectForge（ADR-0076）与 VCPToolBox 记忆/OneRing 桥接（ADR-0077）已作为控制面运行组件纳入当前架构。
 
 ## 2. 架构原则
 
@@ -127,8 +127,8 @@ flowchart TB
 | Frontend | 浏览器 | 驾驶台交互、REST 调用、终端渲染 | 直接访问数据库或远程机器 |
 | SDK | 浏览器或 Node.js 调用方 | 类型安全的 REST API 封装和错误归一化 | Socket.IO/SSE 生命周期、服务端业务状态机 |
 | CLI | 操作员机器或自动化环境 | 管理用户级/项目级目标环境；当前负责发布包上传；构建 Skill 的单文件入口 | 承担 Server/Client 运行逻辑，或让项目配置直接定义 Server/凭据 |
-| Server | 控制面主机 | 认证、资源 API、Client 连接、Job 调度、A2A Task 与 agent placement、状态持久化、实时流代理、更新编排 | 直接在远程机器执行命令、持有远程 PTY 或运行 ACP agent |
-| Client | 每台目标机器 | 能力探测、命令与文件操作、PTY、ACP Host、frpc、状态上报 | 用户身份管理和全局业务状态持久化 |
+| Server | 控制面主机 | 认证、资源 API、Client 连接、Job 调度、A2A Task 与 agent placement、分布式 ProjectForge 总控与轻量摘要投影、VCPToolBox 记忆与 OneRing 桥接（AES-256-GCM 凭据托管）、状态持久化、实时流代理、更新编排 | 直接在远程机器执行命令、持有远程 PTY、Run ACP agent、集中存储各机代码快照或维护第二套向量记忆库 |
+| Client | 每台目标机器 | 能力探测、命令与文件操作、PTY、ACP Host、ProjectForge 本地运行时与独立账本、frpc、状态上报 | 用户身份管理和全局业务状态持久化 |
 | Launcher | Server/Client 所在主机 | 守护业务进程、准备 Node.js、应用更新、探活和回退 | Job 调度与业务协议处理 |
 | SQLite | Server 主机 | 保存控制面关系数据和状态记录 | 保存终端正文、PTY 或远程进程内存 |
 | Storage Provider | Server 本地或外部存储 | 保存跨机器传输的文件内容和发布构件 | 作为 Job 队列或业务数据库 |

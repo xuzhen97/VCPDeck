@@ -52,6 +52,16 @@ function renderWorkspace(
 			}),
 		},
 		jobs: {},
+		projectforge: {
+			listProjects: async () => ({
+				data: [],
+				total: 0,
+				page: 1,
+				pageSize: 100,
+				totalPages: 1,
+			}),
+			listWorkspaces: async () => [],
+		},
 	} as unknown as VcpDeckClient;
 	return render(
 		<MemoryRouter initialEntries={[`/machines/c1/${tab}`]}>

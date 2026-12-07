@@ -11,6 +11,8 @@ import { JobModule } from "../job/job.module.js";
 import { PrismaModule } from "../prisma/prisma.module.js";
 import { ProxyModule } from "../proxy/proxy.module.js";
 import { ProxyService } from "../proxy/proxy.service.js";
+import { ProjectForgeModule } from "../projectforge/projectforge.module.js";
+import { VcpBridgeModule } from "../vcp-bridge/vcp-bridge.module.js";
 import { ReleaseModule } from "../release/release.module.js";
 import { StorageModule } from "../storage/storage.module.js";
 import { TailnetModule } from "../tailnet/tailnet.module.js";
@@ -47,6 +49,8 @@ import { McpOAuthService } from "./oauth/mcp-oauth.service.js";
 		TaskModule,
 		A2aModule,
 		ProxyModule,
+		ProjectForgeModule,
+		VcpBridgeModule,
 	],
 	controllers: [
 		McpProtocolController,

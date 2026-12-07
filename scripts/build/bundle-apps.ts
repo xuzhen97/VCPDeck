@@ -60,6 +60,7 @@ export async function bundleServer(outfile: string): Promise<void> {
  */
 export const CLIENT_EXTERNAL = [
 	"@lydell/*",
+	"@vcpdeck/projectforge-runtime",
 	"*.node",
 ];
 

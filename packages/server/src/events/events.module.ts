@@ -14,6 +14,7 @@ import { GitSshModule } from "../git-ssh/git-ssh.module.js";
 import { TaskModule } from "../task/task.module.js";
 import { TailnetModule } from "../tailnet/tailnet.module.js";
 import { TailnetController } from "../tailnet/tailnet.controller.js";
+import { ProjectForgeModule } from "../projectforge/projectforge.module.js";
 
 @Module({
 	imports: [
@@ -28,6 +29,7 @@ import { TailnetController } from "../tailnet/tailnet.controller.js";
 		GitSshModule,
 		TaskModule,
 		TailnetModule,
+		ProjectForgeModule,
 	],
 	providers: [ClientGateway, AppGateway],
 	exports: [ClientGateway],

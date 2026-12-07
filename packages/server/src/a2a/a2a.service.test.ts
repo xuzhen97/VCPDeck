@@ -181,4 +181,53 @@ describe("A2aService", () => {
 			expect(history?.map((item) => item.messageId)).toEqual(["a2", "a3"]);
 		}
 	});
+
+	it("SendMessage 新任务开启 VcpBridge 时会前置注入近期记忆与 OneRing 上下文", async () => {
+		const { tasks, agents } = makeService();
+		const dispatch = {
+			start: vi.fn(async () => undefined),
+			prompt: vi.fn(async () => undefined),
+			resolvePermission: vi.fn(async () => undefined),
+		};
+		const audit = { record: vi.fn(async () => undefined) };
+		const vcpBridge = {
+			buildA2aStartupContext: vi.fn(
+				async () => '<vcp_context agent="Kerr">\n### OneRing 近期跨端流水\n- [VCPChat] hi\n</vcp_context>',
+			),
+		};
+		const service = A2aService.withDeps(
+			tasks as never,
+			agents as never,
+			dispatch as never,
+			audit,
+			vcpBridge,
+		);
+		await service.rpc(
+			{
+				jsonrpc: "2.0",
+				id: 9,
+				method: "SendMessage",
+				params: {
+					message: {
+						messageId: "m-ctx",
+						role: "user",
+						parts: [{ text: "继续完成接口联调" }],
+					},
+					metadata: {
+						agentId: "Kerr",
+						intent: "联调接口",
+					},
+				},
+			},
+			ACTOR,
+		);
+		expect(vcpBridge.buildA2aStartupContext).toHaveBeenCalledWith(
+			["Kerr"],
+			"联调接口\n继续完成接口联调",
+		);
+		expect(dispatch.start).toHaveBeenCalledWith(
+			"t1",
+			'<vcp_context agent="Kerr">\n### OneRing 近期跨端流水\n- [VCPChat] hi\n</vcp_context>\n\n继续完成接口联调',
+		);
+	});
 });

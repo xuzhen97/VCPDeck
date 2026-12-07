@@ -19,7 +19,9 @@ import { MachinesPage } from "@/pages/machines-page";
 import { MachineWorkspace } from "@/pages/machine-workspace";
 import { OAuthAuthorizePage } from "@/pages/oauth-authorize-page";
 import { ReleasesPage } from "@/pages/releases-page";
+import { ProjectForgePage } from "@/pages/projectforge-page";
 import { SettingsPage } from "@/pages/settings-page";
+import { VcpMemoryPage } from "@/pages/vcp-memory-page";
 
 /** 应用认证路由。 */
 export function AppRoutes() {
@@ -55,6 +57,8 @@ export function AppRoutes() {
 				<Route path="/jobs" element={<JobsPage />} />
 				<Route path="/jobs/:jobId" element={<JobDetailPage />} />
 				<Route path="/agent-tasks" element={<AgentTasksPage />} />
+				<Route path="/projectforge" element={<ProjectForgePage />} />
+				<Route path="/vcp-memory" element={<VcpMemoryPage />} />
 				<Route path="/frp" element={<FrpPage />} />
 				<Route path="/features" element={<FeaturesPage />} />
 				<Route path="/mcp" element={<McpPage />} />

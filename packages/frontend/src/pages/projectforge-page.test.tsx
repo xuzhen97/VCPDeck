@@ -1,0 +1,306 @@
+import type { VcpDeckClient } from "@vcpdeck/sdk";
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
+import { SdkProvider } from "@/api/context";
+import { AuthProvider } from "@/auth-context";
+import { MachineProjectForgePanel } from "./machine-projectforge-panel";
+import { ProjectForgePage } from "./projectforge-page";
+
+describe("ProjectForge Frontend Pages", () => {
+	it("renders cross-machine ProjectForgePage with online/offline states and audit toggle", async () => {
+		const sdk = {
+			auth: {
+				me: vi.fn(async () => ({
+					id: "id-admin",
+					username: "admin",
+					displayName: "Admin",
+					isAdmin: true,
+					disabledAt: null,
+					createdAt: "2026-12-07T00:00:00.000Z",
+				})),
+			},
+			projectforge: {
+				listClients: vi.fn(async () => [
+					{
+						clientId: "c1",
+						name: "alpha-win",
+						online: true,
+						projectCount: 1,
+						projectforge: {
+							available: true,
+							protocolVersion: 1,
+							serviceSchemaVersion: 5,
+							binaryFound: true,
+							workspaceCount: 2,
+						},
+					},
+					{
+						clientId: "c2",
+						name: "beta-linux",
+						online: false,
+						projectCount: 1,
+						projectforge: {
+							available: false,
+							protocolVersion: 1,
+							binaryFound: false,
+							workspaceCount: 0,
+							code: "BINARY_NOT_FOUND",
+						},
+					},
+				]),
+				listProjects: vi.fn(async () => ({
+					data: [
+						{
+							clientId: "c1",
+							clientName: "alpha-win",
+							clientOnline: true,
+							projectId: "p101",
+							name: "distributed-pf",
+							workspaceId: "ws_1",
+							workspaceAlias: "repo",
+							status: "active",
+							deletedAt: null,
+							todoDone: 2,
+							todoTotal: 4,
+							hasReport: false,
+							latestBatchId: 3,
+							latestReason: "refactor broker",
+							updatedAt: "2026-12-07T08:00:00.000Z",
+							syncedAt: "2026-12-07T08:00:00.000Z",
+						},
+						{
+							clientId: "c2",
+							clientName: "beta-linux",
+							clientOnline: false,
+							projectId: "p202",
+							name: "offline-service",
+							workspaceId: "ws_2",
+							workspaceAlias: "svc",
+							status: "accepted",
+							deletedAt: null,
+							todoDone: 5,
+							todoTotal: 5,
+							hasReport: true,
+							latestBatchId: 9,
+							latestReason: "done",
+							updatedAt: "2026-12-06T12:00:00.000Z",
+							syncedAt: "2026-12-06T12:00:00.000Z",
+						},
+					],
+					total: 2,
+					page: 1,
+					pageSize: 20,
+					totalPages: 1,
+				})),
+				listAudits: vi.fn(async () => ({
+					data: [
+						{
+							id: "a1",
+							clientId: "c1",
+							command: "EditCode",
+							projectId: "p101",
+							actorName: "Kerr",
+							ok: true,
+							errorCode: null,
+							durationMs: 45,
+							createdAt: "2026-12-07T08:00:00.000Z",
+						},
+					],
+					total: 1,
+					page: 1,
+					pageSize: 20,
+					totalPages: 1,
+				})),
+			},
+		} as unknown as VcpDeckClient;
+
+		render(
+			<MemoryRouter initialEntries={["/projectforge"]}>
+				<SdkProvider client={sdk}>
+					<AuthProvider>
+						<ProjectForgePage />
+					</AuthProvider>
+				</SdkProvider>
+			</MemoryRouter>,
+		);
+
+		expect(await screen.findByText("distributed-pf")).toBeInTheDocument();
+		expect(screen.getByText("offline-service")).toBeInTheDocument();
+		expect(screen.getByText("进入施工台")).toBeInTheDocument();
+		expect(screen.getByText("查看摘要")).toBeInTheDocument();
+
+		await userEvent.click(screen.getByRole("button", { name: "控制面审计" }));
+		expect(await screen.findByText("EditCode")).toBeInTheDocument();
+		expect(screen.getByText(/45ms/)).toBeInTheDocument();
+	});
+
+	it("renders MachineProjectForgePanel with Todos, Timeline, Diff and SubmitReport", async () => {
+		const invoke = vi.fn(async (_clientId: string, command: string) => {
+			if (command === "GetProject") {
+				return {
+					details: {
+						project: { id: "p101", name: "demo-proj", report: "# Report" },
+						todos: [{ seq: 1, title: "实现路由", status: "pending" }],
+						stats: { nodeCount: 2, fileCount: 1, added: 10, removed: 2 },
+						timeline: [
+							{
+								id: 1,
+								kind: "edit",
+								reason: "initial edit",
+								maid: "Kerr",
+								nodeCount: 2,
+								added: 10,
+								removed: 2,
+							},
+						],
+					},
+				};
+			}
+			if (command === "GetNodeDiff") {
+				return {
+					content: [{ type: "text", text: "--- a/a.ts\n+++ b/a.ts\n+const ok = true;" }],
+				};
+			}
+			if (command === "SearchHistory") {
+				return {
+					details: {
+						command: "SearchHistory",
+						count: 1,
+						nodes: [
+							{
+								id: 10,
+								batch_id: 1,
+								op: "edit",
+								file_path: "src/a.ts",
+								reason: "fix edge",
+								maid: "Kerr",
+							},
+						],
+					},
+				};
+			}
+			return { ok: true };
+		});
+
+		const sdk = {
+			projectforge: {
+				listProjects: vi.fn(async () => ({
+					data: [
+						{
+							clientId: "c1",
+							clientName: "alpha",
+							clientOnline: true,
+							projectId: "p101",
+							name: "demo-proj",
+							workspaceId: "ws_1",
+							workspaceAlias: "repo",
+							status: "active",
+							deletedAt: null,
+							todoDone: 0,
+							todoTotal: 1,
+							hasReport: false,
+							latestBatchId: 1,
+							latestReason: "initial edit",
+							updatedAt: "2026-12-07T08:00:00.000Z",
+							syncedAt: "2026-12-07T08:00:00.000Z",
+						},
+					],
+					total: 1,
+					page: 1,
+					pageSize: 100,
+					totalPages: 1,
+				})),
+				listWorkspaces: vi.fn(async () => [
+					{
+						id: "ws_1",
+						alias: "repo",
+						path: "D:/repo",
+						enabled: true,
+						createdAt: "2026-12-07T00:00:00Z",
+						updatedAt: "2026-12-07T00:00:00Z",
+					},
+				]),
+				invoke,
+			},
+		} as unknown as VcpDeckClient;
+
+		render(
+			<MemoryRouter initialEntries={["/machines/c1/projectforge?projectId=p101"]}>
+				<SdkProvider client={sdk}>
+					<Routes>
+						<Route
+							path="/machines/:clientId/:tab?"
+							element={
+								<MachineProjectForgePanel
+									clientId="c1"
+									client={{
+										clientId: "c1",
+										name: "alpha",
+										hostname: "ALPHA",
+										os: "win32",
+										cpuModel: "CPU",
+										totalMemMB: 8192,
+										clientVersion: "0.35.0",
+										launcherVersion: "0.35.0",
+										online: true,
+										cpuPercent: 5,
+										memPercent: 20,
+										disks: [],
+										lastHeartbeatAt: "2026-12-07T08:00:00.000Z",
+										capabilities: ["projectforge"],
+										capabilityDetails: {
+											projectforge: {
+												available: true,
+												protocolVersion: 1,
+												serviceSchemaVersion: 5,
+												binaryFound: true,
+												workspaceCount: 1,
+											},
+										},
+									}}
+								/>
+							}
+						/>
+					</Routes>
+				</SdkProvider>
+			</MemoryRouter>,
+		);
+
+		expect(await screen.findByText("实现路由")).toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "完成" }));
+		expect(invoke).toHaveBeenCalledWith("c1", "UpdateTodos", {
+			projectId: "p101",
+			done: [1],
+		});
+
+		await userEvent.click(screen.getByRole("button", { name: /开发脉络/ }));
+		expect(await screen.findByText("initial edit")).toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "查看 Diff" }));
+		expect(await screen.findByText("+const ok = true;")).toBeInTheDocument();
+
+		await userEvent.click(screen.getByRole("button", { name: /历史检索/ }));
+		await userEvent.type(screen.getByPlaceholderText(/操作者/), "Kerr");
+		await userEvent.selectOptions(screen.getByLabelText("操作类型"), "edit");
+		await userEvent.click(screen.getByRole("button", { name: "检索历史" }));
+		expect(invoke).toHaveBeenCalledWith("c1", "SearchHistory", {
+			projectId: "p101",
+			byMaid: "Kerr",
+			op: "edit",
+			limit: 30,
+		});
+		expect(await screen.findByText("src/a.ts")).toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "单文件回退" }));
+		expect(invoke).toHaveBeenCalledWith("c1", "Rollback", {
+			projectId: "p101",
+			node: 10,
+			mode: "before",
+			dryRun: false,
+			reason: "单文件回退 n10 (src/a.ts)",
+		});
+
+		await userEvent.click(screen.getByRole("button", { name: /验收报告/ }));
+		expect(await screen.findByRole("heading", { name: "Report" })).toBeInTheDocument();
+	});
+});

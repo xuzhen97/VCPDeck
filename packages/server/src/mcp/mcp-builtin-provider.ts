@@ -35,6 +35,8 @@ import { TailnetService } from "../tailnet/tailnet.service.js";
 import { TaskAuditService } from "../task/task-audit.service.js";
 import { TaskService } from "../task/task.service.js";
 import { TerminalService } from "../terminal/terminal.service.js";
+import { ProjectForgeService } from "../projectforge/projectforge.service.js";
+import { VcpBridgeService } from "../vcp-bridge/vcp-bridge.service.js";
 import { buildExtendedBuiltinSpecs } from "./mcp-builtin-ops.js";
 import {
 	asOptionalInt,
@@ -127,6 +129,12 @@ export class McpBuiltinProvider {
 		@Optional()
 		@Inject(PrismaService)
 		private readonly prisma?: PrismaService,
+		@Optional()
+		@Inject(ProjectForgeService)
+		private readonly projectForge?: ProjectForgeService,
+		@Optional()
+		@Inject(VcpBridgeService)
+		private readonly vcpBridge?: VcpBridgeService,
 	) {
 		this.specs = this.buildSpecs();
 		for (const spec of this.specs) {
@@ -796,6 +804,8 @@ export class McpBuiltinProvider {
 				taskAudit: this.taskAudit,
 				a2a: this.a2a,
 				prisma: this.prisma,
+				projectForge: this.projectForge,
+				vcpBridge: this.vcpBridge,
 				getMcpAdmin: () => this.mcpAdmin,
 			}),
 		];

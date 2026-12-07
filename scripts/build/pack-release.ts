@@ -267,7 +267,69 @@ export function resolveExternalDeps(
 const stageRequire = createRequire(import.meta.url);
 
 
+/** 判断是否属于 Linux 裸 ProjectForge 索引器（需要 0o755 可执行权限）。 */
+function isLinuxProjectForgeIndexerPath(relPath: string): boolean {
+	return relPath.endsWith(
+		"/@vcpdeck/projectforge-runtime/bin/linux-x64/projectforge_indexer",
+	);
+}
+
+/** 从已过滤文件集合中提取 linux-x64 `projectforge_indexer.gz` 并内存解压为 0o755 裸 ELF。 */
+function extractLinuxProjectForgeElfs(
+	packedFiles: Array<{
+		abs: string;
+		name: string;
+		sha256: string;
+		size: number;
+		mode: number;
+	}>,
+): {
+	files: typeof packedFiles;
+	elfs: Array<{ entry: string; content: Buffer }>;
+} {
+	const gzSuffix =
+		"/@vcpdeck/projectforge-runtime/bin/linux-x64/projectforge_indexer.gz";
+	const elfs: Array<{ entry: string; content: Buffer }> = [];
+	const dropped = new Set<string>();
+	for (const f of packedFiles) {
+		if (!f.name.endsWith(gzSuffix)) continue;
+		const bareEntry = f.name.slice(0, -3);
+		dropped.add(f.name);
+		dropped.add(bareEntry);
+		elfs.push({
+			entry: bareEntry,
+			content: gunzipSync(readFileSync(f.abs)),
+		});
+	}
+	if (elfs.length === 0) {
+		return { files: packedFiles, elfs };
+	}
+	return {
+		files: packedFiles.filter((f) => !dropped.has(f.name)),
+		elfs,
+	};
+}
+
 /** 组装单个构件的生产部署目录（esbuild 单文件 + frp + 外部依赖精简安装） */
+function stageProjectForgeRuntime(
+	nodeModulesRoot: string,
+	platform: "win32-x64" | "linux-x64" | "all",
+): void {
+	const srcRoot = join(ROOT, "packages", "projectforge-runtime");
+	const destRoot = join(nodeModulesRoot, "@vcpdeck", "projectforge-runtime");
+	mkdirSync(destRoot, { recursive: true });
+	cpSync(join(srcRoot, "package.json"), join(destRoot, "package.json"));
+	cpSync(join(srcRoot, "src"), join(destRoot, "src"), { recursive: true });
+	const binSrc = join(srcRoot, "bin");
+	if (!existsSync(binSrc)) return;
+	const targets = platform === "all" ? ["win32-x64", "linux-x64"] : [platform];
+	for (const plat of targets) {
+		const platBin = join(binSrc, plat);
+		if (existsSync(platBin)) {
+			cpSync(platBin, join(destRoot, "bin", plat), { recursive: true });
+		}
+	}
+}
 /** 安装资产源路径：musl 输入锁在 scripts/build/，其余在 scripts/ 根。 */
 export function installerAssetSource(name: string): string {
 	return name === "musl-inputs.lock.json"
@@ -431,6 +493,9 @@ async function stagePackage(
 		throw new Error(
 			`${pkgName} 外部依赖安装失败: ${e instanceof Error ? e.message : String(e)}`,
 		);
+	}
+	if (pkgName === "client") {
+		stageProjectForgeRuntime(join(target, "node_modules"), "all");
 	}
 
 }
@@ -706,6 +771,14 @@ async function stageUniversalClient(
 	copyNativePlatform("win-x64", "node-pty-win32-x64");
 	copyNativePlatform("linux-x64", "node-pty-linux-x64");
 	copyNativePlatform("linux-x64-musl", "node-pty-linux-x64");
+	stageProjectForgeRuntime(
+		join(target, "native", "win-x64", "node_modules"),
+		"win32-x64",
+	);
+	stageProjectForgeRuntime(
+		join(target, "native", "linux-x64", "node_modules"),
+		"linux-x64",
+	);
 
 	const muslPrebuildDir = join(
 		target,
@@ -806,12 +879,14 @@ export function collectFiles(
 			} else if (entry.isFile()) {
 				const content = readFileSync(abs);
 				const stats = statSync(abs);
+				const rawMode = stats.mode & 0o777;
+				const mode = isLinuxProjectForgeIndexerPath(relPath) ? 0o755 : rawMode;
 				out.push({
 					abs,
 					name: relPath,
 					sha256: createHash("sha256").update(content).digest("hex"),
 					size: stats.size,
-					mode: stats.mode & 0o777,
+					mode,
 				});
 			}
 		}
@@ -849,7 +924,7 @@ export async function createArchive(
 
 	// 包内磁盘文件按 variant 排除规则裁剪；manifest.json 不再原样入包，改由下方写入 variant 专属清单。
 	// linux-x64 同时剔除已准备内存解压为裸 ELF 的 frpc.gz（以及历史测试夹具中的 frps.gz），避免双份打包。
-	const packedFiles = collectFiles(stagingDir, VARIANT_EXCLUDES[variant]).filter(
+	const rawPackedFiles = collectFiles(stagingDir, VARIANT_EXCLUDES[variant]).filter(
 		(f) =>
 			f.name !== "manifest.json" &&
 			!(
@@ -858,20 +933,28 @@ export async function createArchive(
 					f.name === "server/dist/frp/linux-x64/frps.gz")
 			),
 	);
+	const pfExtracted =
+		variant === "linux-x64"
+			? extractLinuxProjectForgeElfs(rawPackedFiles)
+			: { files: rawPackedFiles, elfs: [] };
+	const packedFiles = pfExtracted.files;
 
-	// linux frp 裸 ELF 由 .gz 内存解压注入（开发机杀毒会删磁盘裸 ELF），仅 linux-x64 的 Client frpc 需要。
+	// linux frp 与可选 projectforge_indexer 裸 ELF 由 .gz 内存解压注入（开发机杀毒会删磁盘裸 ELF）。
 	const linuxElfs: Array<{ entry: string; content: Buffer }> =
 		variant === "win-x64"
 			? []
 			: [
-					{
-						gz: join(stagingDir, "client", "dist", "frp", "linux-x64", "frpc.gz"),
-						entry: "client/dist/frp/linux-x64/frpc",
-					},
-				].map(({ gz, entry }) => {
-					if (!existsSync(gz)) throw new Error(`缺少 gz 包装: ${gz}`);
-					return { entry, content: gunzipSync(readFileSync(gz)) };
-				});
+					...[
+						{
+							gz: join(stagingDir, "client", "dist", "frp", "linux-x64", "frpc.gz"),
+							entry: "client/dist/frp/linux-x64/frpc",
+						},
+					].map(({ gz, entry }) => {
+						if (!existsSync(gz)) throw new Error(`缺少 gz 包装: ${gz}`);
+						return { entry, content: gunzipSync(readFileSync(gz)) };
+					}),
+					...pfExtracted.elfs,
+				];
 
 	// 以磁盘清单元数据为权威，按包内实际条目投影：清单条目集合严格等于包内非元数据文件集合，
 	// 裸 ELF 按解压内容补 sha256/size/mode，杜绝两份包共用同一份全平台清单。
@@ -920,7 +1003,12 @@ export async function createArchive(
 		out.on("error", reject);
 		archive.on("error", reject);
 		archive.pipe(out);
-		for (const f of packedFiles) archive.file(f.abs, { name: f.name });
+		for (const f of packedFiles) {
+			archive.file(f.abs, {
+				name: f.name,
+				...(f.mode & 0o111 ? { mode: f.mode } : {}),
+			});
+		}
 		for (const { entry, content } of linuxElfs) {
 			// mode 0o755：zip 内记录 Unix 可执行位，Linux unzip 解压后 frpc/frps 可直接运行
 			archive.append(content, { name: entry, mode: 0o755 });
@@ -943,11 +1031,13 @@ export async function createUniversalArchive(
 	) as Record<string, unknown>;
 	const localPrivateKeyPem = signer ? null : readReleasePrivateKeyPem();
 
-	const packedFiles = collectFiles(stagingDir, [".pdb", ".d.ts", ".d.ts.map", ".js.map"]).filter(
+	const rawPackedFiles = collectFiles(stagingDir, [".pdb", ".d.ts", ".d.ts.map", ".js.map"]).filter(
 		(f) =>
 			f.name !== "manifest.json" &&
 			f.name !== "client/dist/frp/linux-x64/frpc.gz",
 	);
+	const pfExtracted = extractLinuxProjectForgeElfs(rawPackedFiles);
+	const packedFiles = pfExtracted.files;
 	const gz = join(stagingDir, "client", "dist", "frp", "linux-x64", "frpc.gz");
 	if (!existsSync(gz)) throw new Error(`缺少 gz 包装: ${gz}`);
 	const frpcContent = gunzipSync(readFileSync(gz));
@@ -957,6 +1047,14 @@ export async function createUniversalArchive(
 		size: frpcContent.length,
 		mode: 0o755,
 	};
+	const pfElfEntries: ReleaseFileEntry[] = pfExtracted.elfs.map(
+		({ entry, content }) => ({
+			path: entry,
+			sha256: createHash("sha256").update(content).digest("hex"),
+			size: content.length,
+			mode: 0o755,
+		}),
+	);
 
 	const baseFiles = Array.isArray(baseManifest.files)
 		? (baseManifest.files as ReleaseFileEntry[])
@@ -971,6 +1069,7 @@ export async function createUniversalArchive(
 			return declared;
 		}),
 		frpcEntry,
+		...pfElfEntries,
 	].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 
 	const manifest: Record<string, unknown> = {
@@ -997,8 +1096,16 @@ export async function createUniversalArchive(
 		out.on("error", reject);
 		archive.on("error", reject);
 		archive.pipe(out);
-		for (const f of packedFiles) archive.file(f.abs, { name: f.name });
+		for (const f of packedFiles) {
+			archive.file(f.abs, {
+				name: f.name,
+				...(f.mode & 0o111 ? { mode: f.mode } : {}),
+			});
+		}
 		archive.append(frpcContent, { name: frpcEntry.path, mode: 0o755 });
+		for (const { entry, content } of pfExtracted.elfs) {
+			archive.append(content, { name: entry, mode: 0o755 });
+		}
 		archive.append(manifestJson, { name: "manifest.json" });
 		archive.append(signature, { name: "manifest.json.sig" });
 		void archive.finalize();
@@ -1176,7 +1283,7 @@ export async function createMuslClientArchive(
 			)
 		: null;
 
-	const packedFiles = collectFiles(stagingDir, []).filter((f) => {
+	const rawMuslFiles = collectFiles(stagingDir, []).filter((f) => {
 		if (f.name === "manifest.json" || f.name === "client/release-target.json") {
 			return false;
 		}
@@ -1189,6 +1296,8 @@ export async function createMuslClientArchive(
 		}
 		return includeInMuslClientArchive(f.name);
 	});
+	const pfExtractedMusl = extractLinuxProjectForgeElfs(rawMuslFiles);
+	const packedFiles = pfExtractedMusl.files;
 	// 描述文件只写入 musl 包与对应签名清单，旧平台包内容保持不变。
 	const descriptorBytes = Buffer.from(
 		`${JSON.stringify(muslLock, null, 2)}\n`,
@@ -1236,6 +1345,12 @@ export async function createMuslClientArchive(
 		})),
 		...cachedEntries,
 		frpcEntry,
+		...pfExtractedMusl.elfs.map(({ entry, content }) => ({
+			path: entry,
+			sha256: createHash("sha256").update(content).digest("hex"),
+			size: content.length,
+			mode: 0o755,
+		})),
 		descriptorEntry,
 	].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 
@@ -1271,7 +1386,12 @@ export async function createMuslClientArchive(
 		out.on("error", reject);
 		archive.on("error", reject);
 		archive.pipe(out);
-		for (const f of packedFiles) archive.file(f.abs, { name: f.name });
+		for (const f of packedFiles) {
+			archive.file(f.abs, {
+				name: f.name,
+				...(f.mode & 0o111 ? { mode: f.mode } : {}),
+			});
+		}
 		if (cachedPty) {
 			archive.append(cachedPty.ptyBytes, {
 				name: MUSL_PTY_RELATIVE_PATH,
@@ -1283,6 +1403,9 @@ export async function createMuslClientArchive(
 			});
 		}
 		archive.append(frpc, { name: frpcEntry.path, mode: 0o755 });
+		for (const { entry, content } of pfExtractedMusl.elfs) {
+			archive.append(content, { name: entry, mode: 0o755 });
+		}
 		archive.append(descriptorBytes, {
 			name: descriptorEntry.path,
 			mode: descriptorEntry.mode,

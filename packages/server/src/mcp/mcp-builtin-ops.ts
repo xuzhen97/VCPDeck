@@ -36,6 +36,8 @@ import {
 	type BuiltinOpsContext,
 	type BuiltinToolSpec,
 } from "./mcp-builtin-types.js";
+import { buildProjectForgeBuiltinSpecs } from "./mcp-projectforge-ops.js";
+import { buildVcpBridgeBuiltinSpecs } from "./mcp-vcp-bridge-ops.js";
 
 function toPublicShareUrl(
 	baseUrl: string | undefined,
@@ -1656,5 +1658,7 @@ export function buildExtendedBuiltinSpecs(
 				});
 			},
 		},
+		...buildProjectForgeBuiltinSpecs(ctx),
+		...buildVcpBridgeBuiltinSpecs(ctx),
 	];
 }

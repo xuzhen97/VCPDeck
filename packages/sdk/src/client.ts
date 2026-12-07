@@ -15,7 +15,9 @@ import { createTailnetApi } from "./tailnet.js";
 import { createTerminalsApi } from "./terminal.js";
 import { createAgentsApi } from "./agents.js";
 import { createMcpApi } from "./mcp.js";
+import { createProjectForgeApi } from "./projectforge.js";
 import { createProxiesApi } from "./proxies.js";
+import { createVcpBridgeApi } from "./vcp-bridge.js";
 
 /** SDK 认证模式；显式 cookie 仅用于不会自动维护 Cookie 的 Node.js 调用方。 */
 export type AuthMode =
@@ -87,6 +89,10 @@ export class VcpDeckClient {
 	readonly mcp;
 	/** 受管出站代理池（ADR-0074）。 */
 	readonly proxies;
+	/** 分布式 ProjectForge（ADR-0076）。 */
+	readonly projectforge;
+	/** VCPToolBox 记忆与 OneRing 桥接（ADR-0077）。 */
+	readonly vcpBridge;
 	/** Remote Dev Session（ADR-0058）。 */
 	readonly health = {
 		get: (signal?: AbortSignal) =>
@@ -115,6 +121,8 @@ export class VcpDeckClient {
 		this.tailnet = createTailnetApi(this);
 		this.mcp = createMcpApi(this);
 		this.proxies = createProxiesApi(this);
+		this.projectforge = createProjectForgeApi(this);
+		this.vcpBridge = createVcpBridgeApi(this);
 	}
 
 	/** 发起 JSON REST 请求并归一化失败响应。 */

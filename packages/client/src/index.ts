@@ -60,6 +60,8 @@ import { probeTailnet } from "./tailnet/probe.js";
 import { cleanupTailnetSecretFiles } from "./tailnet/secret-file.js";
 import { createAcpHost } from "./acp/acp-host.js";
 import { attachAcpTaskBridge } from "./acp/acp-bridge.js";
+import { ProjectForgeHost } from "./projectforge/projectforge-host.js";
+import { attachProjectForgeBridge } from "./projectforge/projectforge-bridge.js";
 import { ClientLauncher } from "./launcher-control.js";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -355,8 +357,9 @@ export function connect(): Socket {
 		reconnectionDelayMax: 10_000,
 	});
 
-	// M1 迁移验证模式：仍注册/心跳，但不挂载任何 operational 处理器。
+	// 迁移验证模式：仍注册/心跳，但不挂载任何 operational 处理器。
 	const verifyOnly = isMigrationVerifyOnly();
+	const projectForgeHost = verifyOnly ? null : new ProjectForgeHost();
 
 	// 连接自愈必须先挂：服务端主动断开不会自动重连。
 	attachConnectionRecovery(socket);
@@ -395,7 +398,7 @@ export function connect(): Socket {
 		void cleanupTailnetSecretFiles().catch(() => undefined);
 	}
 
-	// 自更新：有界 drain + 本机 Launcher 两阶段更新；apply 前计划内释放 frpc。
+	// 自更新：有界 drain + 本机 Launcher 两阶段更新；apply 前计划内释放 frpc 与 ProjectForge 原生进程。
 	attachUpdateHandler({
 		socket,
 		launcher: new ClientLauncher(),
@@ -406,6 +409,7 @@ export function connect(): Socket {
 			for (const jobId of getActiveTailnetJobIds()) {
 				cancelTailnetJob(jobId);
 			}
+			await projectForgeHost?.dispose();
 			await shutdownFsHelper();
 			return shutdownFrpRuntime();
 		},
@@ -439,6 +443,15 @@ export function connect(): Socket {
 			createHost: createAcpHost,
 		});
 	}
+	const projectForgeBridge = projectForgeHost
+		? attachProjectForgeBridge(socket, projectForgeHost)
+		: null;
+	if (projectForgeBridge) {
+		socket.on("ack", (payload: { event?: string }) => {
+			if (payload?.event === Events.REGISTER) projectForgeBridge.markRegistered();
+		});
+		socket.on("disconnect", () => projectForgeBridge.markDisconnected());
+	}
 
 	// 进程级停机：Terminal 与 FRP 都已建立后才注册，重复信号只释放一次。
 	// 先 dispose 桥（关闭本代次上报资格）→ 并发释放受管资源（8s 上限）→ exit(0)。
@@ -447,10 +460,12 @@ export function connect(): Socket {
 		() => shutdownFrpRuntime(),
 		() => terminalManager.shutdown(),
 		() => shutdownFsHelper(),
+		() => projectForgeHost?.dispose() ?? Promise.resolve(),
 	]);
 	for (const signal of ["SIGTERM", "SIGINT"] as const) {
 		process.on(signal, () => {
 			frpBridge.dispose();
+			projectForgeBridge?.dispose();
 			void shutdown()
 				.catch(() => {
 					console.error("[shutdown] 受管资源释放未全部完成（忽略）");
@@ -523,6 +538,7 @@ export function connect(): Socket {
 				process.env,
 				gitSshStatus,
 				tailnetStatus,
+				projectForgeHost?.probe(),
 			),
 		getTailnetStatus: () => probeWithTimeout(probeTailnet, 1500),
 		getStatusReport: () => ({

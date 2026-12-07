@@ -1,0 +1,9 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "allowJs": false,
+    "rootDir": "."
+  },
+  "include": ["src/index.d.ts", "test/**/*.mts"]
+}

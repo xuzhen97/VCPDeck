@@ -7,12 +7,14 @@ import type {
 	FrpCapabilityStatus,
 	GitSshCapability,
 	MachineRegister,
+	ProjectForgeCapabilityStatus,
 	TailnetSnapshot,
 	TerminalCapabilityStatus,
 } from "@vcpdeck/shared";
 import {
 	FRP_RECONCILE_PROTOCOL_VERSION,
 	LAUNCHER_FEATURES,
+	PROJECTFORGE_CAPABILITY,
 	TAILNET_CAPABILITY,
 	TAILNET_PROTOCOL_VERSION,
 	VERSION,
@@ -65,6 +67,7 @@ export function getRegisterInfo(
 	env: NodeJS.ProcessEnv = process.env,
 	gitSshStatus?: GitSshCapability,
 	tailnetStatus?: TailnetSnapshot,
+	projectforgeStatus?: ProjectForgeCapabilityStatus,
 ): MachineRegister {
 	const verifyOnly = isMigrationVerifyOnly(env);
 	const cpus = os.cpus();
@@ -81,6 +84,9 @@ export function getRegisterInfo(
 		caps.push("acp");
 		// RDS 依赖 ACP Host 与本地终端/端口运行时；capability 只表示宿主存在。
 		caps.push(TAILNET_CAPABILITY);
+		if (projectforgeStatus?.available) {
+			caps.push(PROJECTFORGE_CAPABILITY);
+		}
 	}
 	const capabilityDetails: MachineRegister["capabilityDetails"] = {};
 	if (!verifyOnly) {
@@ -99,6 +105,9 @@ export function getRegisterInfo(
 		capabilityDetails.tailnet = {
 			protocolVersion: TAILNET_PROTOCOL_VERSION,
 		};
+		if (projectforgeStatus !== undefined) {
+			capabilityDetails.projectforge = projectforgeStatus;
+		}
 	}
 	// 运行时安全摘要两种模式都上报（M1 验证依赖 privileged 与 installation）；不含本地路径或凭据。
 	if (runtimeSecurity?.privileged !== undefined) {

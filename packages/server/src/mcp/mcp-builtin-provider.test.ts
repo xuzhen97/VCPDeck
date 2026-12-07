@@ -15,7 +15,7 @@ const ACTOR: ActorContext = {
 	requestId: "req-1",
 };
 
-function createProviderFixture() {
+function createProviderFixture(projectForge?: unknown, vcpBridge?: unknown) {
 	const clients = {
 		listAll: vi.fn(async () => [
 			{
@@ -305,6 +305,8 @@ function createProviderFixture() {
 		taskAudit as any,
 		a2a as any,
 		prisma as any,
+		projectForge as any,
+		vcpBridge as any,
 	);
 
 	return {
@@ -336,7 +338,7 @@ describe("McpBuiltinProvider", () => {
 	it("registers 65 unique control-plane tools within schema and 64-char naming bounds", () => {
 		const { provider } = createProviderFixture();
 		const tools = provider.listTools();
-		expect(tools).toHaveLength(65);
+		expect(tools).toHaveLength(77);
 
 		const seen = new Set<string>();
 		for (const tool of tools) {
@@ -586,5 +588,90 @@ describe("McpBuiltinProvider", () => {
 		);
 		expect(okRes.isError).toBeUndefined();
 		expect(importMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("routes distributed ProjectForge builtin tools to ProjectForgeService", async () => {
+		const projectForge = {
+			listClients: vi.fn(async () => [
+				{ clientId: "c1", name: "alpha", online: true, projectCount: 1 },
+			]),
+			listProjects: vi.fn(async () => ({
+				data: [{ clientId: "c1", projectId: "p1", name: "demo" }],
+				total: 1,
+				page: 1,
+				pageSize: 20,
+				totalPages: 1,
+			})),
+			invoke: vi.fn(async (_clientId: string, input: unknown) => ({
+				ok: true,
+				input,
+			})),
+		};
+		const { provider } = createProviderFixture(projectForge);
+
+		const listRes = await provider.callTool("pf_projects", {}, ACTOR);
+		expect(listRes.isError).toBeUndefined();
+		expect(projectForge.listProjects).toHaveBeenCalledTimes(1);
+
+		const editRes = await provider.callTool(
+			"pf_edit",
+			{
+				client: "alpha",
+				command: "EditCode",
+				params: { projectId: "p1", path: "src/a.ts", reason: "fix" },
+			},
+			ACTOR,
+		);
+		expect(editRes.isError).toBeUndefined();
+		expect(projectForge.invoke).toHaveBeenCalledWith(
+			"c1",
+			{
+				command: "EditCode",
+				params: { projectId: "p1", path: "src/a.ts", reason: "fix" },
+			},
+			ACTOR,
+		);
+	});
+
+	it("routes VcpBridge builtin tools (agents/memory/diary/onering) to VcpBridgeService", async () => {
+		const vcpBridge = {
+			listAgents: vi.fn(async () => ({ data: [], total: 0, page: 1, pageSize: 100, totalPages: 1 })),
+			getAgent: vi.fn(async (idOrName: string) => ({ id: "vcp_ag_1", name: idOrName, personaText: "persona" })),
+			searchMemory: vi.fn(async (input: unknown) => ({ ok: true, input })),
+			writeDiary: vi.fn(async (input: unknown) => ({ ok: true, input })),
+			readOneRing: vi.fn(async (input: unknown) => ({ ok: true, input })),
+			recordOneRing: vi.fn(async (input: unknown) => ({ ok: true, input })),
+		};
+		const { provider } = createProviderFixture(undefined, vcpBridge);
+
+		const agentRes = await provider.callTool(
+			"vcp_agents",
+			{ agentName: "Kerr" },
+			ACTOR,
+		);
+		expect(agentRes.isError).toBeUndefined();
+		expect(vcpBridge.getAgent).toHaveBeenCalledWith("Kerr", ACTOR);
+
+		const searchRes = await provider.callTool(
+			"vcp_memory_search",
+			{ agentName: "Kerr", query: "ProjectForge" },
+			ACTOR,
+		);
+		expect(searchRes.isError).toBeUndefined();
+		expect(vcpBridge.searchMemory).toHaveBeenCalledWith(
+			{ agentName: "Kerr", query: "ProjectForge" },
+			ACTOR,
+		);
+
+		const ringRes = await provider.callTool(
+			"vcp_onering_read",
+			{ agentName: "Kerr", limit: 5 },
+			ACTOR,
+		);
+		expect(ringRes.isError).toBeUndefined();
+		expect(vcpBridge.readOneRing).toHaveBeenCalledWith(
+			{ agentName: "Kerr", limit: 5 },
+			ACTOR,
+		);
 	});
 });

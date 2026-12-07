@@ -277,6 +277,10 @@ export const Events = {
 	/** Server ⇄ Client：Tailnet 凭据短时交付（ADR-0062），正文仅目标 socket 接收 */
 	TAILNET_SECRET_REQUEST: "tailnet:secret-request",
 	TAILNET_SECRET_RESPONSE: "tailnet:secret-response",
+	/** Server ⇄ Client：分布式 ProjectForge 专线（ADR-0076） */
+	PF_REQUEST: "pf:request",
+	PF_RESPONSE: "pf:response",
+	PF_PROJECTS_SYNC: "pf:projects-sync",
 } as const;
 
 // ── Job type ──
@@ -511,6 +515,8 @@ export interface ClientInfo {
 		remoteDev?: RemoteDevCapabilityStatus;
 		/** 可选：Tailnet 管理协议能力（ADR-0062，旧 Client 缺省即未报告） */
 		tailnet?: TailnetCapability;
+		/** 可选：分布式 ProjectForge 能力摘要（ADR-0076，旧 Client 缺省即未报告） */
+		projectforge?: import("./projectforge.js").ProjectForgeCapabilityStatus;
 	};
 	/** 可选：Client 实际运行的发布目标平台（ADR-0065；旧 Client 缺省即未报告） */
 	releasePlatform?: ReleasePlatform;
@@ -1308,4 +1314,11 @@ export * from "./mcp-oauth.js";
 
 // ── 受管出站代理池契约（ADR-0074） ──
 export * from "./proxy.js";
+
+// ── 分布式 ProjectForge 契约（ADR-0076） ──
+export * from "./projectforge.js";
+
+// ── VCPToolBox 记忆与 OneRing 桥接契约（ADR-0077） ──
+export * from "./vcp-bridge.js";
+
 

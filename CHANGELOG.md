@@ -2,6 +2,50 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
+## [0.36.3] - 2026-12-08
+
+### Added
+
+- **元思考 V3 星池（`metaThinking` / `metaFormula`）与核心幽灵锚（`coreTags`）Web/A2A 全链路补齐**：
+  - 设置弹窗（[`vcp-bridge-settings-panel.tsx`](packages/frontend/src/pages/vcp-bridge-settings-panel.tsx)）开放 `coreTags`、`metaThinkingEnabled`、`metaThinkingPool`、`metaThinkingGroup` 与 `oneRingReadLimit` 配置并在角色卡片直观展示；
+  - 记忆检索页面（[`vcp-memory-page.tsx`](packages/frontend/src/pages/vcp-memory-page.tsx)）增加单次检索 `元思考 V3` 开关，并单独高亮渲染上游返回的 `metaFormula` 推理链公式；
+  - `VcpBridgeService.buildA2aStartupContext`（[`vcp-bridge.service.ts`](packages/server/src/vcp-bridge/vcp-bridge.service.ts)）在 A2A 启动召回中显式提取并注入 `metaFormula` 推理链区块。
+
+## [0.36.2] - 2026-12-08
+
+### Changed
+
+- **VCP Agent 绑定日记本改为多选勾选界面（对齐 `vcp-agent-studio`）**：
+  - [`vcp-bridge-settings-panel.tsx`](packages/frontend/src/pages/vcp-bridge-settings-panel.tsx) 将逗号输入改为「扫描受控节点 `dailynote` 目录 + 关键字过滤 + 复选框网格 + 手动追加自定义日记本」，并同步展示目标目录下可选的 `Agent/*.txt` 人设快捷点选标签。
+
+## [0.36.1] - 2026-12-08
+
+### Added
+
+- **VCP Agent 角色人设提示词托管与导入（对齐 `vcp-agent-studio` 单向模式）**：
+  - `VcpAgentBinding` 新增可空 `personaText` 字段（[@vcpdeck/shared](packages/shared/src/vcp-bridge.ts)、Prisma schema），并在 `@vcpdeck/shared` 提供 `cleanVcpPersonaText` 清洗 VCPChat 专属占位区与标签；
+  - Web 设置页「VCP 桥接」（[`vcp-bridge-settings-panel.tsx`](packages/frontend/src/pages/vcp-bridge-settings-panel.tsx)）与「记忆与流水」（[`vcp-memory-page.tsx`](packages/frontend/src/pages/vcp-memory-page.tsx)）支持人设编辑、本地文件导入、从在线受控节点（`file.read`）单向读取导入、一键清洗与查看，均不回写 VCPToolBox 源文件；
+  - `VcpBridgeService.buildA2aStartupContext` 在目标 Agent 配置了 `personaText` 时自动前置注入 `<vcp_persona>`；`builtin://vcpdeck` 新增只读 `vcp_agents`（内建工具总数 `76` → `77`），CLI 新增 `vcpdeck vcp agents get|update` 及 `--persona*` 选项。
+
+## [0.36.0] - 2026-12-07
+
+### Added
+
+- **Web 驾驶台 Phase 3：分布式 V工程施工台与 VCP 大脑界面**：
+  - 一级导航新增「V工程」（`/projectforge`，[`projectforge-page.tsx`](packages/frontend/src/pages/projectforge-page.tsx)）与「记忆与流水」（`/vcp-memory`，[`vcp-memory-page.tsx`](packages/frontend/src/pages/vcp-memory-page.tsx)），展示跨机工程投影（含离线节点只读摘要）、控制面审计、OneRing 跨端流水、RiverMemo 语义检索及 DailyNote 快捷记录。
+  - 机器工作台新增「V工程」Tab（`/machines/:clientId/projectforge`，[`machine-projectforge-panel.tsx`](packages/frontend/src/pages/machine-projectforge-panel.tsx)）：集成工作区白名单治理、新建工程、Todo 看板推进、开发脉络 Timeline、历史检索（`SearchHistory`）、Unified Diff 视图与预演/执行回退（`Rollback`）以及验收报告提交（`SubmitReport`）。
+  - 设置二级导航新增「VCP 桥接」（`/settings/vcp-bridge`，[`vcp-bridge-settings-panel.tsx`](packages/frontend/src/pages/vcp-bridge-settings-panel.tsx)，仅 `admin`）：支持加密凭据配置、出站代理绑定、一键探活及 VCP Agent 角色同步策略管理。
+- **VCPToolBox 记忆（RiverMemo / DailyNote）与 OneRing 跨端流水桥接 Phase 2（[ADR-0077](docs/adr/0077-vcp-memory-and-onering-bridge.md)）**：
+  - `@vcpdeck/shared` 新增 [`packages/shared/src/vcp-bridge.ts`](packages/shared/src/vcp-bridge.ts) 契约、URL 安全校验（HTTPS/回环 HTTP 默认放行，`allowPrivateHttp` 显式开启且拦截保留元数据地址）与全套参数严格解析器。
+  - `@vcpdeck/server` 新增 `VcpBridgeConnection`、`VcpAgentBinding` 表及 `VcpBridgeModule`：独立受管根密钥（`data/vcp-bridge/root.key`）AES-256-GCM 加密托管 `memoryToken`/`humanToolToken`（永不回显明文），对接 VCPToolBox `/v1/memory/search`（含 403 `metaThinking` 自动降级与 30s 失败冷却熔断）与 `/v1/human/tool`（`DailyNote` `create`/`update`、`OneRingBridge` `list`/`read`/`record`）。
+  - 完成多模块联动：在 `builtin://vcpdeck` 新增 4 个内建 MCP 工具（`vcp_memory_search` / `vcp_diary_write` / `vcp_onering_read` / `vcp_onering_sync`，内建工具总数 `72` → `76`）；ProjectForge `SubmitReport` 成功后按 Agent 策略异步非阻塞回写 OneRing（`frontendSource="VCPDeck"`）；A2A `SendMessage` 创建新任务前支持按开关自动召回 OneRing 近期流水与 Top-K 记忆片段。
+  - 配套 `@vcpdeck/sdk` `sdk.vcpBridge` 与 CLI `vcpdeck vcp config|probe|agents|memory|diary|onering`。
+- **分布式 ProjectForge（V 工程）控制面与多机托管 Phase 1（[ADR-0076](docs/adr/0076-distributed-projectforge-control-plane.md)）**：
+  - 新增 [`packages/projectforge-runtime`](packages/projectforge-runtime/package.json)（内置 Rust 索引器源码 [`native/Cargo.toml`](packages/projectforge-runtime/native/Cargo.toml)、`win32-x64/projectforge_indexer.exe` 及跨平台构建脚本 `pnpm build:pf-indexer`），剥离 Electron/VCPChat 耦合并在无 `eslint`/`stylelint` 环境内置 `node --check` 零依赖 JS/ESM 语法审查降级。
+  - `@vcpdeck/shared` 新增 `pf:request`、`pf:response`、`pf:projects-sync` 事件、`projectforge` 能力探测契约与全部命令严格解析器；Client 接入集群零本地手工配置开箱托管独立 `~/.vcpdeck/projectforge/projectforge.db` 与 `~/.vcpdeck/projectforge/workspaces.json`，并在自更新/停机前自动释放原生进程锁。
+  - `@vcpdeck/server` 新增 `ProjectForgeModule`（`ProjectForgeBroker` 专线转发 + 强制注入登录者 `actorName` + 轻量跨机工程投影表 `ProjectForgeProjectIndex` 以 `(clientId, projectId)` 复合定位实现毫秒级聚合与离线只读可见 + `ProjectForgeAudit` 最小审计），暴露 `/api/projectforge/*` 与 `/api/clients/:clientId/projectforge/*` REST 接口，并在 `builtin://vcpdeck` 新增 7 个内建 MCP 工具（`pf_clients` / `pf_workspaces` / `pf_projects` / `pf_inspect` / `pf_edit` / `pf_history` / `pf_run`，内建工具总数 `65` → `72`）。
+  - 配套 `@vcpdeck/sdk` `sdk.projectforge`、CLI `vcpdeck pf clients|workspaces|projects|audits|invoke` 与 Release 构建链路分发。
+
 ## [0.35.0] - 2026-12-06
 
 ### Added

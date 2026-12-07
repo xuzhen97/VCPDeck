@@ -8,6 +8,7 @@ import { GitSshPanel } from "@/pages/git-ssh-panel";
 import { TokensPanel } from "@/pages/tokens-panel";
 import { TailnetCredentialsPanel } from "@/pages/tailnet-credentials-panel";
 import { ProxiesPanel } from "@/pages/proxies-panel";
+import { VcpBridgeSettingsPanel } from "@/pages/vcp-bridge-settings-panel";
 
 /**
  * 设置模块：二级导航（个人资料 / Token / Git 密钥 / 存储 / Tailnet 凭据 / 身份管理）由 `ConsoleShell`
@@ -18,7 +19,7 @@ export function SettingsPage() {
 	const location = useLocation();
 	// 只取 /settings/ 之后的第一段；无段时落到个人资料
 	const section = /^\/settings\/([^/]+)/.exec(location.pathname)?.[1] ?? "profile";
-	if (section === "identities" && !identity?.isAdmin)
+	if ((section === "identities" || section === "vcp-bridge") && !identity?.isAdmin)
 		return <Navigate to="/settings/profile" replace />;
 	if (
 		![
@@ -28,6 +29,7 @@ export function SettingsPage() {
 			"git-ssh",
 			"tailnet",
 			"proxies",
+			"vcp-bridge",
 			"identities",
 		].includes(section)
 	)
@@ -46,6 +48,9 @@ export function SettingsPage() {
 			{section === "git-ssh" && <GitSshPanel />}
 			{section === "tailnet" && <TailnetCredentialsPanel />}
 			{section === "proxies" && <ProxiesPanel />}
+			{section === "vcp-bridge" && identity?.isAdmin && (
+				<VcpBridgeSettingsPanel />
+			)}
 			{section === "storage" && <StoragePanel />}
 			{section === "identities" && identity?.isAdmin && <IdentitiesPanel />}
 		</div>

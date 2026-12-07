@@ -5,7 +5,11 @@
 			"packages/**/src/**/*",
 			"scripts/**/*",
 			"!**/*.css",
-			"!**/src/pi-web/**"
+			"!**/src/pi-web/**",
+			"!packages/projectforge-runtime/src/engine/**",
+			"!packages/projectforge-runtime/src/fileKit/**",
+			"!packages/projectforge-runtime/src/vendor/**",
+			"!packages/projectforge-runtime/native/**"
 		]
 	},
 	"formatter": {

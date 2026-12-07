@@ -29,6 +29,7 @@ import {
 	TaskService,
 	TaskServiceError,
 } from "../task/task.service.js";
+import { VcpBridgeService } from "../vcp-bridge/vcp-bridge.service.js";
 
 function ok(id: string | number, result: unknown): A2aJsonRpcResponse {
 	return { jsonrpc: "2.0", id, result };
@@ -76,6 +77,9 @@ export class A2aService {
 		@Optional()
 		@Inject(TaskAuditService)
 		private readonly audit?: TaskAuditService,
+		@Optional()
+		@Inject(VcpBridgeService)
+		private readonly vcpBridge?: VcpBridgeService,
 	) {}
 
 	/** 测试构造：注入任务、代理、派发与审计替身。 */
@@ -84,12 +88,14 @@ export class A2aService {
 		agents: AgentRegistryService,
 		dispatch?: TaskDispatchService,
 		audit?: Pick<TaskAuditService, "record">,
+		vcpBridge?: Pick<VcpBridgeService, "buildA2aStartupContext">,
 	): A2aService {
 		return new A2aService(
 			tasks,
 			agents,
 			dispatch,
 			audit as TaskAuditService | undefined,
+			vcpBridge as VcpBridgeService | undefined,
 		);
 	}
 
@@ -277,7 +283,17 @@ export class A2aService {
 			fidelity: "summary",
 		});
 		if (this.dispatch) {
-			await this.dispatch.start(task.id, text);
+			let dispatchPrompt = text;
+			if (this.vcpBridge) {
+				const vcpCtx = await this.vcpBridge.buildA2aStartupContext(
+					[agentId],
+					`${intent}\n${text}`,
+				);
+				if (vcpCtx) {
+					dispatchPrompt = `${vcpCtx}\n\n${text}`;
+				}
+			}
+			await this.dispatch.start(task.id, dispatchPrompt);
 			return toA2aTask(await this.tasks.getTask(task.id));
 		}
 		return toA2aTask(task);

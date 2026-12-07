@@ -37,6 +37,7 @@ describe("MACHINE_TABS", () => {
 			"jobs",
 			"terminal",
 			"features",
+			"projectforge",
 		]);
 	});
 });

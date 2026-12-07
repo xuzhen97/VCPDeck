@@ -4,7 +4,7 @@
       "name": "VCPDeckBridge",
       "displayName": "VCPDeck 个人 AI 驾驶台连接桥",
       "description": "连接 VCPDeck 控制面与懒加载 MCP 网关：仅暴露 4 个元命令按需检索并调用 VCPDeck 全量远程运维能力及网关挂载的全部外部 MCP 服务，synchronous/stdio 架构，零 npm 依赖。",
-      "version": "0.35.0",
+      "version": "0.36.3",
       "author": "xuzhen97",
       "category": "system-integration",
       "icon": "server",

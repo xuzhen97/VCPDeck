@@ -1349,4 +1349,63 @@ describe("universal 打包与增量筛选（Stage 2）", () => {
 			dirs.cleanup();
 		}
 	});
+
+	it("linux-x64 与 universal 支持 projectforge_indexer.gz 内存解压及 0o755 可执行权限", async () => {
+		const { collectFiles, createArchive, createUniversalArchive } = await packRelease;
+		const { dirs } = await makeVariantStage();
+		try {
+			const indexerElf = Buffer.from("#!/bin/sh\necho pf-indexer\n", "utf8");
+			const relGz =
+				"client/node_modules/@vcpdeck/projectforge-runtime/bin/linux-x64/projectforge_indexer.gz";
+			const relBare =
+				"client/node_modules/@vcpdeck/projectforge-runtime/bin/linux-x64/projectforge_indexer";
+			const { gzipSync } = await import("node:zlib");
+			const { writeFileSync } = await import("node:fs");
+			writeStageFile(dirs.staging, relGz, gzipSync(indexerElf));
+			const all = collectFiles(dirs.staging, []).filter(
+				(f) => f.name !== "manifest.json",
+			);
+			writeFileSync(
+				join(dirs.staging, "manifest.json"),
+				JSON.stringify(
+					{
+						version: "0.35.0",
+						protocolVersion: 2,
+						sha256: "",
+						files: all.map((f) => ({
+							path: f.name,
+							sha256: f.sha256,
+							size: f.size,
+							mode: f.mode,
+						})),
+					},
+					null,
+					2,
+				),
+			);
+
+			await withPrivateKeyEnv(privateKeyPem, undefined, async () => {
+				for (const creator of [
+					() => createArchive(dirs.staging, "0.35.0", dirs.outputRel, "linux-x64"),
+					() => createUniversalArchive(dirs.staging, "0.35.0", dirs.outputRel),
+				]) {
+					const zipPath = await creator();
+					const entries = readZipEntries(zipPath);
+					const manifest = JSON.parse(
+						entries.get("manifest.json")?.toString("utf8") ?? "{}",
+					) as {
+						files: Array<{ path: string; sha256: string; size: number; mode: number }>;
+					};
+					assert.equal(entries.has(relGz), false, "zip 不应保留 .gz 包装文件");
+					assert.deepEqual(entries.get(relBare), indexerElf);
+					const entry = manifest.files.find((f) => f.path === relBare);
+					assert.ok(entry, "清单中应存在解压后的 projectforge_indexer");
+					assert.equal(entry.mode, 0o755);
+					assert.equal(verifyZipManifest(entries), true);
+				}
+			});
+		} finally {
+			dirs.cleanup();
+		}
+	});
 });

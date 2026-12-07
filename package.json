@@ -1,6 +1,6 @@
 {
   "name": "vcpdeck",
-  "version": "0.35.0",
+  "version": "0.36.3",
   "private": true,
   "packageManager": "pnpm@10.26.0",
   "exports": {
@@ -29,6 +29,7 @@
     "release": "npx tsx scripts/build/pack-release.ts",
     "release:ship": "npx tsx scripts/build/ship-release.ts",
     "download:frp": "npx tsx scripts/build/download-frp.ts",
+    "build:pf-indexer": "node packages/projectforge-runtime/native/build-runtime.cjs",
     "test:frp": "node scripts/tests/manual/test-frp.cjs",
     "test:cli": "node scripts/tests/e2e/test-cli-capabilities.cjs",
     "test:vcp-plugin": "node scripts/tests/e2e/test-vcp-plugin.cjs",

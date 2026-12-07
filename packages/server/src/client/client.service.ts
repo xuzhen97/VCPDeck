@@ -13,6 +13,7 @@ import {
 	parseLauncherFeatures,
 	parseLauncherVersion,
 	parsePrivilegedCapabilityStatus,
+	parseProjectForgeCapabilityStatus,
 	parseReleasePlatform,
 	parseTailnetCapability,
 	type ClientAnnotations,
@@ -1014,6 +1015,7 @@ export class ClientService {
       acp?: ClientInfo["capabilityDetails"]["acp"];
       remoteDev?: ClientInfo["capabilityDetails"]["remoteDev"];
       tailnet?: ClientInfo["capabilityDetails"]["tailnet"];
+      projectforge?: ClientInfo["capabilityDetails"]["projectforge"];
     };
     installation: MachineInstallationStatus | null;
     /** 已持久化的发布平台；旧记录/无法探测时为 null（未报告），不推断 */
@@ -1032,6 +1034,7 @@ export class ClientService {
         acp?: ClientInfo["capabilityDetails"]["acp"];
         remoteDev?: ClientInfo["capabilityDetails"]["remoteDev"];
         tailnet?: ClientInfo["capabilityDetails"]["tailnet"];
+        projectforge?: ClientInfo["capabilityDetails"]["projectforge"];
       };
       installation: MachineInstallationStatus | null;
       releasePlatform: ReleasePlatform | null;
@@ -1098,6 +1101,15 @@ export class ClientService {
         result.details.tailnet = parseTailnetCapability(record.tailnet);
       } catch {
         // tailnet 能力摘要损坏：省略；旧 Client 缺省时视为未声明。
+      }
+    }
+    if (record.projectforge !== undefined) {
+      try {
+        result.details.projectforge = parseProjectForgeCapabilityStatus(
+          record.projectforge,
+        );
+      } catch {
+        // projectforge 摘要损坏：省略；旧 Client 缺省时视为未声明。
       }
     }
     if (record.releasePlatform !== undefined) {

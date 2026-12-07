@@ -32,7 +32,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.35.0";
+    exports2.VERSION = "0.36.3";
   }
 });
 
@@ -2707,6 +2707,440 @@ var require_frp_runtime = __commonJS({
   }
 });
 
+// ../shared/dist/projectforge.js
+var require_projectforge = __commonJS({
+  "../shared/dist/projectforge.js"(exports2) {
+    "use strict";
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.PROJECTFORGE_PROJECT_STATUSES = exports2.PROJECTFORGE_MUTATING_COMMANDS = exports2.PROJECTFORGE_COMMANDS = exports2.ProjectForgeProtocolError = exports2.PROJECTFORGE_ERROR_CODES = exports2.PROJECTFORGE_MAX_SYNC_PROJECTS = exports2.PROJECTFORGE_MAX_TIMEOUT_MS = exports2.PROJECTFORGE_MIN_TIMEOUT_MS = exports2.PROJECTFORGE_DEFAULT_TIMEOUT_MS = exports2.PROJECTFORGE_PROTOCOL_VERSION = exports2.PROJECTFORGE_CAPABILITY = void 0;
+    exports2.isProjectForgeCommand = isProjectForgeCommand;
+    exports2.normalizeProjectForgeTimeout = normalizeProjectForgeTimeout;
+    exports2.parseProjectForgeCapabilityStatus = parseProjectForgeCapabilityStatus;
+    exports2.parseWorkspaceUpsertInput = parseWorkspaceUpsertInput;
+    exports2.parseProjectForgeInvokeInput = parseProjectForgeInvokeInput;
+    exports2.parseProjectForgeClientRequest = parseProjectForgeClientRequest;
+    exports2.parseProjectForgeClientResponse = parseProjectForgeClientResponse;
+    exports2.parseProjectForgeProjectSummary = parseProjectForgeProjectSummary;
+    exports2.parseProjectForgeProjectsSync = parseProjectForgeProjectsSync;
+    exports2.PROJECTFORGE_CAPABILITY = "projectforge";
+    exports2.PROJECTFORGE_PROTOCOL_VERSION = 1;
+    exports2.PROJECTFORGE_DEFAULT_TIMEOUT_MS = 3e4;
+    exports2.PROJECTFORGE_MIN_TIMEOUT_MS = 1e3;
+    exports2.PROJECTFORGE_MAX_TIMEOUT_MS = 18e4;
+    exports2.PROJECTFORGE_MAX_SYNC_PROJECTS = 1e3;
+    exports2.PROJECTFORGE_ERROR_CODES = {
+      CLIENT_OFFLINE: "PF_CLIENT_OFFLINE",
+      UNSUPPORTED: "PF_UNSUPPORTED",
+      BINARY_NOT_FOUND: "PF_BINARY_NOT_FOUND",
+      SCHEMA_MISMATCH: "PF_SCHEMA_MISMATCH",
+      REQUEST_TIMEOUT: "PF_REQUEST_TIMEOUT",
+      PROTOCOL_INVALID: "PF_PROTOCOL_INVALID",
+      COMMAND_FAILED: "PF_COMMAND_FAILED",
+      RESPONSE_TOO_LARGE: "PF_RESPONSE_TOO_LARGE",
+      WORKSPACE_NOT_FOUND: "PF_WORKSPACE_NOT_FOUND",
+      PROJECT_NOT_FOUND: "PF_PROJECT_NOT_FOUND"
+    };
+    var ProjectForgeProtocolError = class extends Error {
+      code = exports2.PROJECTFORGE_ERROR_CODES.PROTOCOL_INVALID;
+      constructor(message) {
+        super(message);
+        this.name = "ProjectForgeProtocolError";
+      }
+    };
+    exports2.ProjectForgeProtocolError = ProjectForgeProtocolError;
+    exports2.PROJECTFORGE_COMMANDS = [
+      // 工作区治理（由 Server 统一管理，Client 持久化）
+      "ListWorkspaces",
+      "UpsertWorkspace",
+      "RemoveWorkspace",
+      "SetActiveWorkspace",
+      // 工程与待办/报告
+      "CreateProject",
+      "ListProjects",
+      "SearchProjects",
+      "GetProject",
+      "UpdateTodos",
+      "SubmitReport",
+      "DeleteProjects",
+      "RestoreProjects",
+      "PurgeProjects",
+      // 代码检索与链路分析
+      "ReadCode",
+      "Outline",
+      "FindSymbol",
+      "References",
+      "Trace",
+      "Query",
+      // 原子编辑与代码搬运
+      "EditCode",
+      "ResolveEdit",
+      "CreateFile",
+      "RemoveFile",
+      "MoveFile",
+      "MoveCode",
+      "CopyCode",
+      // 历史与回退
+      "Rollback",
+      "SearchHistory",
+      "GetNodeDiff",
+      // 试跑与终端执行
+      "EvalSymbol",
+      "Bash"
+    ];
+    exports2.PROJECTFORGE_MUTATING_COMMANDS = /* @__PURE__ */ new Set([
+      "CreateProject",
+      "UpdateTodos",
+      "SubmitReport",
+      "DeleteProjects",
+      "RestoreProjects",
+      "PurgeProjects",
+      "EditCode",
+      "ResolveEdit",
+      "CreateFile",
+      "RemoveFile",
+      "MoveFile",
+      "MoveCode",
+      "CopyCode",
+      "Rollback"
+    ]);
+    exports2.PROJECTFORGE_PROJECT_STATUSES = [
+      "active",
+      "review",
+      "accepted"
+    ];
+    function isRecord3(value) {
+      return typeof value === "object" && value !== null && !Array.isArray(value);
+    }
+    function requireNonEmptyString(value, field, maxLength) {
+      if (typeof value !== "string") {
+        throw new ProjectForgeProtocolError(`${field} \u5FC5\u987B\u4E3A\u5B57\u7B26\u4E32`);
+      }
+      const trimmed = value.trim();
+      if (trimmed.length === 0 || trimmed.length > maxLength) {
+        throw new ProjectForgeProtocolError(`${field} \u957F\u5EA6\u5FC5\u987B\u5728 1-${maxLength} \u4E4B\u95F4`);
+      }
+      if (trimmed.includes("\0")) {
+        throw new ProjectForgeProtocolError(`${field} \u4E0D\u80FD\u5305\u542B NUL \u5B57\u8282`);
+      }
+      return trimmed;
+    }
+    function optionalString(value, field, maxLength) {
+      if (value === void 0 || value === null)
+        return null;
+      if (typeof value !== "string") {
+        throw new ProjectForgeProtocolError(`${field} \u5FC5\u987B\u4E3A\u5B57\u7B26\u4E32\u6216 null`);
+      }
+      if (value.includes("\0")) {
+        throw new ProjectForgeProtocolError(`${field} \u4E0D\u80FD\u5305\u542B NUL \u5B57\u8282`);
+      }
+      return value.slice(0, maxLength);
+    }
+    function isProjectForgeCommand(value) {
+      return typeof value === "string" && exports2.PROJECTFORGE_COMMANDS.includes(value);
+    }
+    function normalizeProjectForgeTimeout(value) {
+      if (value === void 0)
+        return exports2.PROJECTFORGE_DEFAULT_TIMEOUT_MS;
+      if (typeof value !== "number" || !Number.isInteger(value) || value < exports2.PROJECTFORGE_MIN_TIMEOUT_MS || value > exports2.PROJECTFORGE_MAX_TIMEOUT_MS) {
+        throw new ProjectForgeProtocolError(`timeoutMs \u5FC5\u987B\u4E3A ${exports2.PROJECTFORGE_MIN_TIMEOUT_MS}-${exports2.PROJECTFORGE_MAX_TIMEOUT_MS} \u7684\u6574\u6570`);
+      }
+      return value;
+    }
+    function parseProjectForgeCapabilityStatus(value) {
+      if (!isRecord3(value)) {
+        throw new ProjectForgeProtocolError("projectforge capability \u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const allowed = /* @__PURE__ */ new Set([
+        "available",
+        "protocolVersion",
+        "serviceSchemaVersion",
+        "binaryFound",
+        "workspaceCount",
+        "code"
+      ]);
+      for (const key of Object.keys(value)) {
+        if (!allowed.has(key)) {
+          throw new ProjectForgeProtocolError(`projectforge capability \u542B\u672A\u77E5\u5B57\u6BB5 ${key}`);
+        }
+      }
+      if (typeof value.available !== "boolean") {
+        throw new ProjectForgeProtocolError("projectforge.available \u5FC5\u987B\u4E3A boolean");
+      }
+      if (typeof value.protocolVersion !== "number" || !Number.isInteger(value.protocolVersion) || value.protocolVersion < 1) {
+        throw new ProjectForgeProtocolError("projectforge.protocolVersion \u5FC5\u987B\u4E3A\u6B63\u6574\u6570");
+      }
+      if (typeof value.binaryFound !== "boolean") {
+        throw new ProjectForgeProtocolError("projectforge.binaryFound \u5FC5\u987B\u4E3A boolean");
+      }
+      if (typeof value.workspaceCount !== "number" || !Number.isInteger(value.workspaceCount) || value.workspaceCount < 0) {
+        throw new ProjectForgeProtocolError("projectforge.workspaceCount \u5FC5\u987B\u4E3A\u975E\u8D1F\u6574\u6570");
+      }
+      let serviceSchemaVersion;
+      if (value.serviceSchemaVersion !== void 0) {
+        if (typeof value.serviceSchemaVersion !== "number" || !Number.isInteger(value.serviceSchemaVersion) || value.serviceSchemaVersion < 1) {
+          throw new ProjectForgeProtocolError("projectforge.serviceSchemaVersion \u5FC5\u987B\u4E3A\u6B63\u6574\u6570");
+        }
+        serviceSchemaVersion = value.serviceSchemaVersion;
+      }
+      let code;
+      if (value.code !== void 0) {
+        if (value.code !== "BINARY_NOT_FOUND" && value.code !== "SCHEMA_MISMATCH" && value.code !== "DISABLED") {
+          throw new ProjectForgeProtocolError(`projectforge.code \u975E\u6CD5: ${String(value.code)}`);
+        }
+        code = value.code;
+      }
+      return {
+        available: value.available,
+        protocolVersion: value.protocolVersion,
+        ...serviceSchemaVersion !== void 0 ? { serviceSchemaVersion } : {},
+        binaryFound: value.binaryFound,
+        workspaceCount: value.workspaceCount,
+        ...code !== void 0 ? { code } : {}
+      };
+    }
+    function parseWorkspaceUpsertInput(value) {
+      if (!isRecord3(value)) {
+        throw new ProjectForgeProtocolError("\u5DE5\u4F5C\u533A\u8BF7\u6C42\u4F53\u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const allowed = /* @__PURE__ */ new Set(["id", "alias", "path", "enabled", "setActive"]);
+      for (const key of Object.keys(value)) {
+        if (!allowed.has(key)) {
+          throw new ProjectForgeProtocolError(`\u5DE5\u4F5C\u533A\u8BF7\u6C42\u542B\u672A\u77E5\u5B57\u6BB5 ${key}`);
+        }
+      }
+      const id = value.id === void 0 ? void 0 : requireNonEmptyString(value.id, "id", 128);
+      const alias = requireNonEmptyString(value.alias, "alias", 64);
+      const wsPath = requireNonEmptyString(value.path, "path", 1024);
+      if (value.enabled !== void 0 && typeof value.enabled !== "boolean") {
+        throw new ProjectForgeProtocolError("enabled \u5FC5\u987B\u4E3A boolean");
+      }
+      if (value.setActive !== void 0 && typeof value.setActive !== "boolean") {
+        throw new ProjectForgeProtocolError("setActive \u5FC5\u987B\u4E3A boolean");
+      }
+      return {
+        ...id !== void 0 ? { id } : {},
+        alias,
+        path: wsPath,
+        ...value.enabled !== void 0 ? { enabled: value.enabled } : {},
+        ...value.setActive !== void 0 ? { setActive: value.setActive } : {}
+      };
+    }
+    function parseProjectForgeInvokeInput(value) {
+      if (!isRecord3(value)) {
+        throw new ProjectForgeProtocolError("ProjectForge \u8C03\u7528\u4F53\u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const allowed = /* @__PURE__ */ new Set(["command", "params", "timeoutMs"]);
+      for (const key of Object.keys(value)) {
+        if (!allowed.has(key)) {
+          throw new ProjectForgeProtocolError(`ProjectForge \u8C03\u7528\u4F53\u542B\u672A\u77E5\u5B57\u6BB5 ${key}`);
+        }
+      }
+      if (!isProjectForgeCommand(value.command)) {
+        throw new ProjectForgeProtocolError(`\u4E0D\u652F\u6301\u7684 ProjectForge \u547D\u4EE4: ${String(value.command)}`);
+      }
+      let params = {};
+      if (value.params !== void 0) {
+        if (!isRecord3(value.params)) {
+          throw new ProjectForgeProtocolError("params \u5FC5\u987B\u4E3A\u666E\u901A\u5BF9\u8C61");
+        }
+        params = { ...value.params };
+      }
+      const timeoutMs = normalizeProjectForgeTimeout(value.timeoutMs);
+      return {
+        command: value.command,
+        params,
+        timeoutMs
+      };
+    }
+    function parseProjectForgeClientRequest(value) {
+      if (!isRecord3(value)) {
+        throw new ProjectForgeProtocolError("pf:request \u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const allowed = /* @__PURE__ */ new Set([
+        "requestId",
+        "protocolVersion",
+        "command",
+        "actorName",
+        "params",
+        "timeoutMs"
+      ]);
+      for (const key of Object.keys(value)) {
+        if (!allowed.has(key)) {
+          throw new ProjectForgeProtocolError(`pf:request \u542B\u672A\u77E5\u5B57\u6BB5 ${key}`);
+        }
+      }
+      const requestId = requireNonEmptyString(value.requestId, "requestId", 128);
+      if (value.protocolVersion !== exports2.PROJECTFORGE_PROTOCOL_VERSION) {
+        throw new ProjectForgeProtocolError(`\u4E0D\u652F\u6301\u7684\u534F\u8BAE\u7248\u672C: ${String(value.protocolVersion)}`);
+      }
+      if (!isProjectForgeCommand(value.command)) {
+        throw new ProjectForgeProtocolError(`\u4E0D\u652F\u6301\u7684\u547D\u4EE4: ${String(value.command)}`);
+      }
+      const actorName = requireNonEmptyString(value.actorName, "actorName", 100);
+      if (!isRecord3(value.params)) {
+        throw new ProjectForgeProtocolError("pf:request.params \u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const timeoutMs = normalizeProjectForgeTimeout(value.timeoutMs);
+      return {
+        requestId,
+        protocolVersion: exports2.PROJECTFORGE_PROTOCOL_VERSION,
+        command: value.command,
+        actorName,
+        params: value.params,
+        timeoutMs
+      };
+    }
+    function parseProjectForgeClientResponse(value) {
+      if (!isRecord3(value)) {
+        throw new ProjectForgeProtocolError("pf:response \u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const allowed = /* @__PURE__ */ new Set(["requestId", "ok", "data", "error", "durationMs"]);
+      for (const key of Object.keys(value)) {
+        if (!allowed.has(key)) {
+          throw new ProjectForgeProtocolError(`pf:response \u542B\u672A\u77E5\u5B57\u6BB5 ${key}`);
+        }
+      }
+      const requestId = requireNonEmptyString(value.requestId, "requestId", 128);
+      if (typeof value.ok !== "boolean") {
+        throw new ProjectForgeProtocolError("pf:response.ok \u5FC5\u987B\u4E3A boolean");
+      }
+      if (typeof value.durationMs !== "number" || !Number.isFinite(value.durationMs) || value.durationMs < 0) {
+        throw new ProjectForgeProtocolError("pf:response.durationMs \u5FC5\u987B\u4E3A\u975E\u8D1F\u6570\u5B57");
+      }
+      let parsedError;
+      if (value.error !== void 0) {
+        if (!isRecord3(value.error)) {
+          throw new ProjectForgeProtocolError("pf:response.error \u5FC5\u987B\u4E3A\u5BF9\u8C61");
+        }
+        const code = requireNonEmptyString(value.error.code, "error.code", 128);
+        const message = requireNonEmptyString(value.error.message, "error.message", 2e3);
+        let statusCode;
+        if (value.error.statusCode !== void 0) {
+          if (typeof value.error.statusCode !== "number" || !Number.isInteger(value.error.statusCode) || value.error.statusCode < 400 || value.error.statusCode > 599) {
+            throw new ProjectForgeProtocolError("error.statusCode \u5FC5\u987B\u4E3A 400-599 \u7684\u6574\u6570");
+          }
+          statusCode = value.error.statusCode;
+        }
+        parsedError = {
+          code,
+          message,
+          ...statusCode !== void 0 ? { statusCode } : {}
+        };
+      }
+      return {
+        requestId,
+        ok: value.ok,
+        ...value.data !== void 0 ? { data: value.data } : {},
+        ...parsedError !== void 0 ? { error: parsedError } : {},
+        durationMs: value.durationMs
+      };
+    }
+    function parseProjectForgeProjectSummary(value) {
+      if (!isRecord3(value)) {
+        throw new ProjectForgeProtocolError("project summary \u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const allowed = /* @__PURE__ */ new Set([
+        "projectId",
+        "name",
+        "workspaceId",
+        "workspaceAlias",
+        "status",
+        "deletedAt",
+        "todoDone",
+        "todoTotal",
+        "hasReport",
+        "latestBatchId",
+        "latestReason",
+        "updatedAt"
+      ]);
+      for (const key of Object.keys(value)) {
+        if (!allowed.has(key)) {
+          throw new ProjectForgeProtocolError(`project summary \u542B\u672A\u77E5\u5B57\u6BB5 ${key}`);
+        }
+      }
+      const projectId = requireNonEmptyString(value.projectId, "projectId", 64);
+      const name = requireNonEmptyString(value.name, "name", 256);
+      const workspaceId = optionalString(value.workspaceId, "workspaceId", 128);
+      const workspaceAlias = optionalString(value.workspaceAlias, "workspaceAlias", 128);
+      if (typeof value.status !== "string" || !exports2.PROJECTFORGE_PROJECT_STATUSES.includes(value.status)) {
+        throw new ProjectForgeProtocolError(`project.status \u975E\u6CD5: ${String(value.status)}`);
+      }
+      const deletedAt = optionalString(value.deletedAt, "deletedAt", 64);
+      if (typeof value.todoDone !== "number" || !Number.isInteger(value.todoDone) || value.todoDone < 0) {
+        throw new ProjectForgeProtocolError("todoDone \u5FC5\u987B\u4E3A\u975E\u8D1F\u6574\u6570");
+      }
+      if (typeof value.todoTotal !== "number" || !Number.isInteger(value.todoTotal) || value.todoTotal < 0) {
+        throw new ProjectForgeProtocolError("todoTotal \u5FC5\u987B\u4E3A\u975E\u8D1F\u6574\u6570");
+      }
+      if (typeof value.hasReport !== "boolean") {
+        throw new ProjectForgeProtocolError("hasReport \u5FC5\u987B\u4E3A boolean");
+      }
+      let latestBatchId = null;
+      if (value.latestBatchId !== void 0 && value.latestBatchId !== null) {
+        if (typeof value.latestBatchId !== "number" || !Number.isInteger(value.latestBatchId) || value.latestBatchId < 0) {
+          throw new ProjectForgeProtocolError("latestBatchId \u5FC5\u987B\u4E3A\u975E\u8D1F\u6574\u6570\u6216 null");
+        }
+        latestBatchId = value.latestBatchId;
+      }
+      const latestReason = optionalString(value.latestReason, "latestReason", 512);
+      const updatedAt = requireNonEmptyString(value.updatedAt, "updatedAt", 64);
+      return {
+        projectId,
+        name,
+        workspaceId,
+        workspaceAlias,
+        status: value.status,
+        deletedAt,
+        todoDone: value.todoDone,
+        todoTotal: value.todoTotal,
+        hasReport: value.hasReport,
+        latestBatchId,
+        latestReason,
+        updatedAt
+      };
+    }
+    function parseProjectForgeProjectsSync(value) {
+      if (!isRecord3(value)) {
+        throw new ProjectForgeProtocolError("pf:projects-sync \u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const allowed = /* @__PURE__ */ new Set([
+        "protocolVersion",
+        "full",
+        "projects",
+        "purgedProjectIds"
+      ]);
+      for (const key of Object.keys(value)) {
+        if (!allowed.has(key)) {
+          throw new ProjectForgeProtocolError(`pf:projects-sync \u542B\u672A\u77E5\u5B57\u6BB5 ${key}`);
+        }
+      }
+      if (value.protocolVersion !== exports2.PROJECTFORGE_PROTOCOL_VERSION) {
+        throw new ProjectForgeProtocolError(`\u4E0D\u652F\u6301\u7684\u540C\u6B65\u534F\u8BAE\u7248\u672C: ${String(value.protocolVersion)}`);
+      }
+      if (typeof value.full !== "boolean") {
+        throw new ProjectForgeProtocolError("pf:projects-sync.full \u5FC5\u987B\u4E3A boolean");
+      }
+      if (!Array.isArray(value.projects) || value.projects.length > exports2.PROJECTFORGE_MAX_SYNC_PROJECTS) {
+        throw new ProjectForgeProtocolError(`pf:projects-sync.projects \u5FC5\u987B\u4E3A\u957F\u5EA6 <= ${exports2.PROJECTFORGE_MAX_SYNC_PROJECTS} \u7684\u6570\u7EC4`);
+      }
+      const projects = value.projects.map(parseProjectForgeProjectSummary);
+      let purgedProjectIds;
+      if (value.purgedProjectIds !== void 0) {
+        if (!Array.isArray(value.purgedProjectIds) || value.purgedProjectIds.length > exports2.PROJECTFORGE_MAX_SYNC_PROJECTS) {
+          throw new ProjectForgeProtocolError("purgedProjectIds \u5FC5\u987B\u4E3A\u5B57\u7B26\u4E32\u6570\u7EC4");
+        }
+        purgedProjectIds = value.purgedProjectIds.map((id, i) => requireNonEmptyString(id, `purgedProjectIds[${i}]`, 64));
+      }
+      return {
+        protocolVersion: exports2.PROJECTFORGE_PROTOCOL_VERSION,
+        full: value.full,
+        projects,
+        ...purgedProjectIds !== void 0 ? { purgedProjectIds } : {}
+      };
+    }
+  }
+});
+
 // ../shared/dist/machine-register.js
 var require_machine_register = __commonJS({
   "../shared/dist/machine-register.js"(exports2) {
@@ -2724,6 +3158,7 @@ var require_machine_register = __commonJS({
     var update_js_1 = require_update();
     var git_ssh_js_1 = require_git_ssh();
     var tailnet_js_1 = require_tailnet();
+    var projectforge_js_1 = require_projectforge();
     var MAX_CLIENT_ID = 128;
     var MAX_HOSTNAME = 256;
     var MAX_OS = 64;
@@ -2916,7 +3351,8 @@ var require_machine_register = __commonJS({
           "gitSsh",
           "acp",
           "remoteDev",
-          "tailnet"
+          "tailnet",
+          "projectforge"
         ];
         for (const key of Object.keys(details)) {
           if (RETIRED_DETAIL_KEYS.has(key))
@@ -2946,6 +3382,9 @@ var require_machine_register = __commonJS({
         }
         if (details.tailnet !== void 0) {
           parsedDetails.tailnet = (0, tailnet_js_1.parseTailnetCapability)(details.tailnet);
+        }
+        if (details.projectforge !== void 0) {
+          parsedDetails.projectforge = (0, projectforge_js_1.parseProjectForgeCapabilityStatus)(details.projectforge);
         }
         result.capabilityDetails = parsedDetails;
       }
@@ -5732,6 +6171,462 @@ var require_proxy = __commonJS({
   }
 });
 
+// ../shared/dist/vcp-bridge.js
+var require_vcp_bridge = __commonJS({
+  "../shared/dist/vcp-bridge.js"(exports2) {
+    "use strict";
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.VcpBridgeProtocolError = exports2.VCP_BRIDGE_ERROR_CODES = exports2.VCP_BRIDGE_LIMITS = exports2.VCP_BRIDGE_DEFAULT_SENDER_NAME = exports2.VCP_BRIDGE_DEFAULT_FRONTEND_SOURCE = exports2.VCP_BRIDGE_DEFAULT_HUMAN_TOOL_URL = exports2.VCP_BRIDGE_DEFAULT_VCP_URL = exports2.VCP_BRIDGE_CONNECTION_ID = void 0;
+    exports2.isLoopbackHostname = isLoopbackHostname;
+    exports2.cleanVcpPersonaText = cleanVcpPersonaText;
+    exports2.validateVcpBridgeUrl = validateVcpBridgeUrl;
+    exports2.parseVcpBridgeConfigInput = parseVcpBridgeConfigInput;
+    exports2.parseVcpAgentBindingCreateInput = parseVcpAgentBindingCreateInput;
+    exports2.parseVcpAgentBindingUpdateInput = parseVcpAgentBindingUpdateInput;
+    exports2.parseVcpMemorySearchInput = parseVcpMemorySearchInput;
+    exports2.parseVcpDiaryWriteInput = parseVcpDiaryWriteInput;
+    exports2.parseVcpOneRingReadInput = parseVcpOneRingReadInput;
+    exports2.parseVcpOneRingSyncInput = parseVcpOneRingSyncInput;
+    exports2.VCP_BRIDGE_CONNECTION_ID = "default";
+    exports2.VCP_BRIDGE_DEFAULT_VCP_URL = "http://127.0.0.1:6005";
+    exports2.VCP_BRIDGE_DEFAULT_HUMAN_TOOL_URL = "http://127.0.0.1:6007";
+    exports2.VCP_BRIDGE_DEFAULT_FRONTEND_SOURCE = "VCPDeck";
+    exports2.VCP_BRIDGE_DEFAULT_SENDER_NAME = "User";
+    exports2.VCP_BRIDGE_LIMITS = {
+      maxNameLength: 64,
+      maxDiaries: 32,
+      maxCoreTags: 16,
+      maxQueryLength: 2e3,
+      maxK: 100,
+      maxOneRingLimit: 50,
+      maxDiaryContentLength: 2e4,
+      maxOneRingTextLength: 4e3,
+      maxTitleLength: 64,
+      maxPersonaTextLength: 64e3
+    };
+    exports2.VCP_BRIDGE_ERROR_CODES = {
+      PROTOCOL_INVALID: "VCP_PROTOCOL_INVALID",
+      NOT_CONFIGURED: "VCP_NOT_CONFIGURED",
+      DISABLED: "VCP_DISABLED",
+      ADMIN_REQUIRED: "VCP_ADMIN_REQUIRED",
+      KEY_UNAVAILABLE: "VCP_KEY_UNAVAILABLE",
+      SSRF_BLOCKED: "VCP_SSRF_BLOCKED",
+      COOLDOWN_ACTIVE: "VCP_COOLDOWN_ACTIVE",
+      AGENT_NOT_FOUND: "VCP_AGENT_NOT_FOUND",
+      AGENT_CONFLICT: "VCP_AGENT_CONFLICT",
+      AUTO_DIARY_DISABLED: "VCP_AUTO_DIARY_DISABLED",
+      UPSTREAM_FAILED: "VCP_UPSTREAM_FAILED"
+    };
+    var VcpBridgeProtocolError = class extends Error {
+      code = exports2.VCP_BRIDGE_ERROR_CODES.PROTOCOL_INVALID;
+      constructor(message) {
+        super(message);
+        this.name = "VcpBridgeProtocolError";
+      }
+    };
+    exports2.VcpBridgeProtocolError = VcpBridgeProtocolError;
+    function asPlainObject(value, label) {
+      if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        throw new VcpBridgeProtocolError(`${label} \u5FC5\u987B\u662F JSON \u5BF9\u8C61`);
+      }
+      return value;
+    }
+    function asOptionalBoolean(value, field) {
+      if (value === void 0)
+        return void 0;
+      if (typeof value !== "boolean") {
+        throw new VcpBridgeProtocolError(`${field} \u5FC5\u987B\u662F\u5E03\u5C14\u503C`);
+      }
+      return value;
+    }
+    function asBoundedInt(value, field, min, max) {
+      if (value === void 0)
+        return void 0;
+      if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
+        throw new VcpBridgeProtocolError(`${field} \u5FC5\u987B\u662F ${min}..${max} \u4E4B\u95F4\u7684\u6574\u6570`);
+      }
+      return value;
+    }
+    function sanitizeSegment(raw, field, maxLen) {
+      const trimmed = raw.trim();
+      if (!trimmed || trimmed.length > maxLen || /[\\/:*?"<>|\r\n]/.test(trimmed) || trimmed.includes("..")) {
+        throw new VcpBridgeProtocolError(`${field} \u975E\u6CD5\uFF08\u7981\u6B62\u7A7A\u503C\u3001\u8DEF\u5F84\u5206\u9694\u7B26\u6216 ..\uFF0C\u6700\u957F ${maxLen} \u5B57\u7B26\uFF09`);
+      }
+      return trimmed;
+    }
+    function normalizeStringArray(raw, field, maxItems, maxItemLen = 128) {
+      let items;
+      if (Array.isArray(raw)) {
+        items = raw.map((item) => {
+          if (typeof item !== "string") {
+            throw new VcpBridgeProtocolError(`${field} \u6210\u5458\u5FC5\u987B\u662F\u5B57\u7B26\u4E32`);
+          }
+          return item.trim();
+        });
+      } else if (typeof raw === "string") {
+        items = raw.split(/[,，\n]/).map((item) => item.trim());
+      } else {
+        throw new VcpBridgeProtocolError(`${field} \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6570\u7EC4\u6216\u9017\u53F7\u5206\u9694\u5B57\u7B26\u4E32`);
+      }
+      const unique = [];
+      const seen = /* @__PURE__ */ new Set();
+      for (const item of items) {
+        if (!item)
+          continue;
+        if (item.length > maxItemLen || /[\r\n]/.test(item)) {
+          throw new VcpBridgeProtocolError(`${field} \u6761\u76EE\u957F\u5EA6\u4E0D\u5F97\u8D85\u8FC7 ${maxItemLen} \u4E14\u4E0D\u80FD\u542B\u6362\u884C`);
+        }
+        if (!seen.has(item)) {
+          seen.add(item);
+          unique.push(item);
+        }
+        if (unique.length > maxItems) {
+          throw new VcpBridgeProtocolError(`${field} \u6700\u591A\u5141\u8BB8 ${maxItems} \u9879`);
+        }
+      }
+      return unique;
+    }
+    function isLoopbackHostname(hostname) {
+      const h = hostname.toLowerCase();
+      return h === "localhost" || h === "::1" || h === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(h);
+    }
+    function isBlockedMetadataHost(hostname) {
+      const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+      return h === "0.0.0.0" || h === "::" || h.startsWith("169.254.") || h.startsWith("fe80:");
+    }
+    function cleanVcpPersonaText(rawText) {
+      let text = String(rawText ?? "").replace(/\r\n/g, "\n");
+      text = text.replace(/<---VCP记忆思维区Start--->[\s\S]*?<---VCP记忆思维区End--->/g, "");
+      text = text.replace(/##\s*核心视觉交互协议[\s\S]*?(?=\n##\s|\n我是你的主人|\n————|$)/g, "");
+      text = text.replace(/————工具箱————[\s\S]*?(?=\n##\s*自主学习|\n##\s*运行原则|$)/g, "");
+      text = text.replace(/\{\{[^}]+\}\}/g, "");
+      text = text.replace(/\[\[[^\]]+\]\]/g, "");
+      text = text.replace(/《《[^》]+》》/g, "");
+      text = text.replace(/默认\s*archery\s*:\s*no_reply[。.]?/gi, "");
+      text = text.replace(/archery\s*:\s*(?:「始」)?no_reply(?:「末」)?,?/gi, "");
+      return text.replace(/\n{3,}/g, "\n\n").trim();
+    }
+    function validateVcpBridgeUrl(rawUrl, options = {}) {
+      const field = options.field ?? "url";
+      if (typeof rawUrl !== "string" || !rawUrl.trim()) {
+        throw new VcpBridgeProtocolError(`${field} \u5FC5\u987B\u662F\u975E\u7A7A URL`);
+      }
+      let parsed;
+      try {
+        parsed = new URL(rawUrl.trim());
+      } catch {
+        throw new VcpBridgeProtocolError(`${field} \u4E0D\u662F\u5408\u6CD5 URL`);
+      }
+      if (parsed.username || parsed.password) {
+        throw new VcpBridgeProtocolError(`${field} \u4E0D\u5141\u8BB8\u5305\u542B\u7528\u6237\u540D\u6216\u5BC6\u7801`);
+      }
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        throw new VcpBridgeProtocolError(`${field} \u4EC5\u652F\u6301 http \u6216 https \u534F\u8BAE`);
+      }
+      if (isBlockedMetadataHost(parsed.hostname)) {
+        throw new VcpBridgeProtocolError(`${field} \u547D\u4E2D\u7981\u6B62\u8BBF\u95EE\u7684\u4FDD\u7559\u5730\u5740`);
+      }
+      if (parsed.protocol === "http:" && !isLoopbackHostname(parsed.hostname) && !options.allowPrivateHttp) {
+        throw new VcpBridgeProtocolError(`${field} \u4F7F\u7528\u975E\u672C\u673A HTTP \u65F6\u987B\u663E\u5F0F\u542F\u7528 allowPrivateHttp \u6216\u6539\u7528 HTTPS`);
+      }
+      const pathname = parsed.pathname.replace(/\/+$/, "");
+      return `${parsed.origin}${pathname === "/" ? "" : pathname}`;
+    }
+    function parseVcpBridgeConfigInput(raw) {
+      const obj = asPlainObject(raw, "VcpBridgeConfig");
+      const out = {};
+      const allowPrivateHttp = asOptionalBoolean(obj.allowPrivateHttp, "allowPrivateHttp");
+      if (allowPrivateHttp !== void 0) {
+        out.allowPrivateHttp = allowPrivateHttp;
+      }
+      if (obj.enabled !== void 0) {
+        out.enabled = asOptionalBoolean(obj.enabled, "enabled");
+      }
+      if (obj.vcpUrl !== void 0) {
+        out.vcpUrl = validateVcpBridgeUrl(obj.vcpUrl, {
+          allowPrivateHttp: allowPrivateHttp ?? true,
+          field: "vcpUrl"
+        });
+      }
+      if (obj.humanToolUrl !== void 0) {
+        out.humanToolUrl = validateVcpBridgeUrl(obj.humanToolUrl, {
+          allowPrivateHttp: allowPrivateHttp ?? true,
+          field: "humanToolUrl"
+        });
+      }
+      for (const tokenField of ["memoryToken", "humanToolToken"]) {
+        const value = obj[tokenField];
+        if (value === void 0)
+          continue;
+        if (value === null) {
+          out[tokenField] = null;
+          continue;
+        }
+        if (typeof value !== "string") {
+          throw new VcpBridgeProtocolError(`${tokenField} \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6216 null`);
+        }
+        const trimmed = value.trim();
+        if (trimmed.length > 4096) {
+          throw new VcpBridgeProtocolError(`${tokenField} \u957F\u5EA6\u8FC7\u957F`);
+        }
+        out[tokenField] = trimmed.length > 0 ? trimmed : null;
+      }
+      if (obj.outboundProxyId !== void 0) {
+        if (obj.outboundProxyId === null || obj.outboundProxyId === "") {
+          out.outboundProxyId = null;
+        } else if (typeof obj.outboundProxyId === "string") {
+          out.outboundProxyId = obj.outboundProxyId.trim();
+        } else {
+          throw new VcpBridgeProtocolError("outboundProxyId \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6216 null");
+        }
+      }
+      if (obj.defaultFrontendSource !== void 0) {
+        if (typeof obj.defaultFrontendSource !== "string") {
+          throw new VcpBridgeProtocolError("defaultFrontendSource \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+        }
+        out.defaultFrontendSource = sanitizeSegment(obj.defaultFrontendSource, "defaultFrontendSource", 64);
+      }
+      if (obj.defaultSenderName !== void 0) {
+        if (typeof obj.defaultSenderName !== "string") {
+          throw new VcpBridgeProtocolError("defaultSenderName \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+        }
+        out.defaultSenderName = sanitizeSegment(obj.defaultSenderName, "defaultSenderName", 64);
+      }
+      return out;
+    }
+    function parseAgentBindingFields(obj, requireName) {
+      const out = {};
+      if (obj.name !== void 0) {
+        if (typeof obj.name !== "string") {
+          throw new VcpBridgeProtocolError("name \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+        }
+        out.name = sanitizeSegment(obj.name, "name", exports2.VCP_BRIDGE_LIMITS.maxNameLength);
+      } else if (requireName) {
+        throw new VcpBridgeProtocolError("\u7F3A\u5C11\u5FC5\u586B\u5B57\u6BB5: name");
+      }
+      if (obj.maid !== void 0) {
+        if (typeof obj.maid !== "string") {
+          throw new VcpBridgeProtocolError("maid \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+        }
+        out.maid = sanitizeSegment(obj.maid, "maid", exports2.VCP_BRIDGE_LIMITS.maxNameLength);
+      }
+      if (obj.diaries !== void 0) {
+        out.diaries = normalizeStringArray(obj.diaries, "diaries", exports2.VCP_BRIDGE_LIMITS.maxDiaries);
+      }
+      if (obj.defaultK !== void 0) {
+        out.defaultK = asBoundedInt(obj.defaultK, "defaultK", 1, exports2.VCP_BRIDGE_LIMITS.maxK);
+      }
+      if (obj.defaultAssociate !== void 0) {
+        out.defaultAssociate = asOptionalBoolean(obj.defaultAssociate, "defaultAssociate");
+      }
+      if (obj.coreTags !== void 0) {
+        out.coreTags = normalizeStringArray(obj.coreTags, "coreTags", exports2.VCP_BRIDGE_LIMITS.maxCoreTags, 64);
+      }
+      if (obj.metaThinkingEnabled !== void 0) {
+        out.metaThinkingEnabled = asOptionalBoolean(obj.metaThinkingEnabled, "metaThinkingEnabled");
+      }
+      if (obj.metaThinkingPool !== void 0) {
+        if (obj.metaThinkingPool === null || obj.metaThinkingPool === "") {
+          out.metaThinkingPool = null;
+        } else if (typeof obj.metaThinkingPool === "string") {
+          out.metaThinkingPool = obj.metaThinkingPool.trim().slice(0, 128);
+        } else {
+          throw new VcpBridgeProtocolError("metaThinkingPool \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6216 null");
+        }
+      }
+      if (obj.metaThinkingGroup !== void 0) {
+        out.metaThinkingGroup = asOptionalBoolean(obj.metaThinkingGroup, "metaThinkingGroup");
+      }
+      if (obj.personaText !== void 0) {
+        if (obj.personaText === null) {
+          out.personaText = null;
+        } else if (typeof obj.personaText === "string") {
+          const normalized = obj.personaText.replace(/\r\n/g, "\n").trim();
+          if (normalized.length > exports2.VCP_BRIDGE_LIMITS.maxPersonaTextLength) {
+            throw new VcpBridgeProtocolError(`personaText \u957F\u5EA6\u4E0D\u80FD\u8D85\u8FC7 ${exports2.VCP_BRIDGE_LIMITS.maxPersonaTextLength}`);
+          }
+          out.personaText = normalized.length > 0 ? normalized : null;
+        } else {
+          throw new VcpBridgeProtocolError("personaText \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6216 null");
+        }
+      }
+      if (obj.autoDiaryEnabled !== void 0) {
+        out.autoDiaryEnabled = asOptionalBoolean(obj.autoDiaryEnabled, "autoDiaryEnabled");
+      }
+      if (obj.oneRingEnabled !== void 0) {
+        out.oneRingEnabled = asOptionalBoolean(obj.oneRingEnabled, "oneRingEnabled");
+      }
+      if (obj.oneRingReadLimit !== void 0) {
+        out.oneRingReadLimit = asBoundedInt(obj.oneRingReadLimit, "oneRingReadLimit", 1, exports2.VCP_BRIDGE_LIMITS.maxOneRingLimit);
+      }
+      if (obj.autoSyncProjectForgeReport !== void 0) {
+        out.autoSyncProjectForgeReport = asOptionalBoolean(obj.autoSyncProjectForgeReport, "autoSyncProjectForgeReport");
+      }
+      if (obj.autoSyncA2aTask !== void 0) {
+        out.autoSyncA2aTask = asOptionalBoolean(obj.autoSyncA2aTask, "autoSyncA2aTask");
+      }
+      if (obj.enabled !== void 0) {
+        out.enabled = asOptionalBoolean(obj.enabled, "enabled");
+      }
+      return out;
+    }
+    function parseVcpAgentBindingCreateInput(raw) {
+      return parseAgentBindingFields(asPlainObject(raw, "VcpAgentBinding"), true);
+    }
+    function parseVcpAgentBindingUpdateInput(raw) {
+      return parseAgentBindingFields(asPlainObject(raw, "VcpAgentBinding"), false);
+    }
+    function parseVcpMemorySearchInput(raw) {
+      const obj = asPlainObject(raw, "VcpMemorySearchInput");
+      if (typeof obj.query !== "string" || !obj.query.trim()) {
+        throw new VcpBridgeProtocolError("query \u5FC5\u987B\u662F\u975E\u7A7A\u5B57\u7B26\u4E32");
+      }
+      const query = obj.query.trim();
+      if (query.length > exports2.VCP_BRIDGE_LIMITS.maxQueryLength) {
+        throw new VcpBridgeProtocolError(`query \u957F\u5EA6\u4E0D\u80FD\u8D85\u8FC7 ${exports2.VCP_BRIDGE_LIMITS.maxQueryLength}`);
+      }
+      const out = { query };
+      if (obj.agentName !== void 0 && obj.agentName !== null && obj.agentName !== "") {
+        if (typeof obj.agentName !== "string") {
+          throw new VcpBridgeProtocolError("agentName \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+        }
+        out.agentName = sanitizeSegment(obj.agentName, "agentName", exports2.VCP_BRIDGE_LIMITS.maxNameLength);
+      }
+      if (obj.diaries !== void 0) {
+        out.diaries = normalizeStringArray(obj.diaries, "diaries", exports2.VCP_BRIDGE_LIMITS.maxDiaries);
+      }
+      if (obj.k !== void 0) {
+        out.k = asBoundedInt(obj.k, "k", 1, exports2.VCP_BRIDGE_LIMITS.maxK);
+      }
+      if (obj.associate !== void 0) {
+        out.associate = asOptionalBoolean(obj.associate, "associate");
+      }
+      if (obj.coreTags !== void 0) {
+        out.coreTags = normalizeStringArray(obj.coreTags, "coreTags", exports2.VCP_BRIDGE_LIMITS.maxCoreTags, 64);
+      }
+      if (obj.metaThinking !== void 0) {
+        if (typeof obj.metaThinking === "boolean") {
+          out.metaThinking = obj.metaThinking;
+        } else {
+          const mt = asPlainObject(obj.metaThinking, "metaThinking");
+          const normalized = {};
+          if (mt.pool !== void 0) {
+            if (typeof mt.pool !== "string" || !mt.pool.trim()) {
+              throw new VcpBridgeProtocolError("metaThinking.pool \u5FC5\u987B\u662F\u975E\u7A7A\u5B57\u7B26\u4E32");
+            }
+            normalized.pool = mt.pool.trim().slice(0, 128);
+          }
+          if (mt.group !== void 0) {
+            normalized.group = asOptionalBoolean(mt.group, "metaThinking.group");
+          }
+          out.metaThinking = normalized;
+        }
+      }
+      return out;
+    }
+    function parseVcpDiaryWriteInput(raw) {
+      const obj = asPlainObject(raw, "VcpDiaryWriteInput");
+      if (typeof obj.agentName !== "string" || !obj.agentName.trim()) {
+        throw new VcpBridgeProtocolError("agentName \u5FC5\u586B");
+      }
+      const agentName = sanitizeSegment(obj.agentName, "agentName", exports2.VCP_BRIDGE_LIMITS.maxNameLength);
+      const mode = obj.mode === void 0 ? "create" : obj.mode;
+      if (mode !== "create" && mode !== "update") {
+        throw new VcpBridgeProtocolError("mode \u4EC5\u652F\u6301 create \u6216 update");
+      }
+      const out = { agentName, mode };
+      if (obj.folder !== void 0 && obj.folder !== null && obj.folder !== "") {
+        if (typeof obj.folder !== "string") {
+          throw new VcpBridgeProtocolError("folder \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+        }
+        out.folder = sanitizeSegment(obj.folder, "folder", 128);
+      }
+      if (obj.title !== void 0 && obj.title !== null && obj.title !== "") {
+        if (typeof obj.title !== "string") {
+          throw new VcpBridgeProtocolError("title \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+        }
+        out.title = sanitizeSegment(obj.title, "title", exports2.VCP_BRIDGE_LIMITS.maxTitleLength);
+      }
+      if (mode === "update") {
+        if (typeof obj.target !== "string" || obj.target.length < 15) {
+          throw new VcpBridgeProtocolError("DailyNote update \u8981\u6C42 target \u81F3\u5C11 15 \u4E2A\u5B57\u7B26");
+        }
+        if (typeof obj.replace !== "string") {
+          throw new VcpBridgeProtocolError("DailyNote update \u8981\u6C42 replace \u4E3A\u5B57\u7B26\u4E32");
+        }
+        out.target = obj.target;
+        out.replace = obj.replace;
+        return out;
+      }
+      if (obj.date !== void 0 && obj.date !== null && obj.date !== "") {
+        if (typeof obj.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(obj.date.trim())) {
+          throw new VcpBridgeProtocolError("date \u5FC5\u987B\u7B26\u5408 YYYY-MM-DD \u683C\u5F0F");
+        }
+        out.date = obj.date.trim();
+      }
+      if (typeof obj.content !== "string" || !obj.content.trim()) {
+        throw new VcpBridgeProtocolError("DailyNote create \u8981\u6C42\u975E\u7A7A content");
+      }
+      if (obj.content.trim().length > exports2.VCP_BRIDGE_LIMITS.maxDiaryContentLength) {
+        throw new VcpBridgeProtocolError(`content \u957F\u5EA6\u4E0D\u80FD\u8D85\u8FC7 ${exports2.VCP_BRIDGE_LIMITS.maxDiaryContentLength}`);
+      }
+      out.content = obj.content.trim();
+      const tags = obj.tags === void 0 ? [] : normalizeStringArray(obj.tags, "tags", 24, 64);
+      if (tags.length === 0 && !/(?:^|\n)Tag\s*:/i.test(out.content)) {
+        throw new VcpBridgeProtocolError("DailyNote create \u987B\u63D0\u4F9B\u81F3\u5C11\u4E00\u4E2A tag\uFF08\u6216\u5728\u6B63\u6587\u672B\u5C3E\u5305\u542B Tag: \u884C\uFF09");
+      }
+      out.tags = tags;
+      return out;
+    }
+    function parseVcpOneRingReadInput(raw) {
+      const obj = asPlainObject(raw, "VcpOneRingReadInput");
+      if (typeof obj.agentName !== "string" || !obj.agentName.trim()) {
+        throw new VcpBridgeProtocolError("agentName \u5FC5\u586B");
+      }
+      const out = {
+        agentName: sanitizeSegment(obj.agentName, "agentName", exports2.VCP_BRIDGE_LIMITS.maxNameLength)
+      };
+      if (obj.limit !== void 0) {
+        out.limit = asBoundedInt(obj.limit, "limit", 1, exports2.VCP_BRIDGE_LIMITS.maxOneRingLimit);
+      }
+      return out;
+    }
+    function parseVcpOneRingSyncInput(raw) {
+      const obj = asPlainObject(raw, "VcpOneRingSyncInput");
+      if (typeof obj.agentName !== "string" || !obj.agentName.trim()) {
+        throw new VcpBridgeProtocolError("agentName \u5FC5\u586B");
+      }
+      const agentName = sanitizeSegment(obj.agentName, "agentName", exports2.VCP_BRIDGE_LIMITS.maxNameLength);
+      const userText = typeof obj.userText === "string" ? obj.userText.trim().slice(0, exports2.VCP_BRIDGE_LIMITS.maxOneRingTextLength) : "";
+      const assistantText = typeof obj.assistantText === "string" ? obj.assistantText.trim().slice(0, exports2.VCP_BRIDGE_LIMITS.maxOneRingTextLength) : "";
+      if (!userText && !assistantText) {
+        throw new VcpBridgeProtocolError("userText \u4E0E assistantText \u81F3\u5C11\u4E00\u9879\u975E\u7A7A");
+      }
+      const out = {
+        agentName,
+        ...userText ? { userText } : {},
+        ...assistantText ? { assistantText } : {}
+      };
+      if (obj.senderName !== void 0 && obj.senderName !== null && obj.senderName !== "") {
+        if (typeof obj.senderName !== "string") {
+          throw new VcpBridgeProtocolError("senderName \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+        }
+        out.senderName = obj.senderName.trim().slice(0, 64);
+      }
+      if (obj.frontendSource !== void 0 && obj.frontendSource !== null && obj.frontendSource !== "") {
+        if (typeof obj.frontendSource !== "string") {
+          throw new VcpBridgeProtocolError("frontendSource \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+        }
+        out.frontendSource = obj.frontendSource.trim().slice(0, 64);
+      }
+      if (obj.maxRecords !== void 0) {
+        out.maxRecords = asBoundedInt(obj.maxRecords, "maxRecords", 10, 1e3);
+      }
+      return out;
+    }
+  }
+});
+
 // ../shared/dist/index.js
 var require_dist = __commonJS({
   "../shared/dist/index.js"(exports2) {
@@ -6041,7 +6936,11 @@ var require_dist = __commonJS({
       TASK_EVENT: "task:event",
       /** Server ⇄ Client：Tailnet 凭据短时交付（ADR-0062），正文仅目标 socket 接收 */
       TAILNET_SECRET_REQUEST: "tailnet:secret-request",
-      TAILNET_SECRET_RESPONSE: "tailnet:secret-response"
+      TAILNET_SECRET_RESPONSE: "tailnet:secret-response",
+      /** Server ⇄ Client：分布式 ProjectForge 专线（ADR-0076） */
+      PF_REQUEST: "pf:request",
+      PF_RESPONSE: "pf:response",
+      PF_PROJECTS_SYNC: "pf:projects-sync"
     };
     var JobType;
     (function(JobType2) {
@@ -6342,6 +7241,8 @@ var require_dist = __commonJS({
     __exportStar(require_mcp(), exports2);
     __exportStar(require_mcp_oauth(), exports2);
     __exportStar(require_proxy(), exports2);
+    __exportStar(require_projectforge(), exports2);
+    __exportStar(require_vcp_bridge(), exports2);
   }
 });
 
@@ -7089,6 +7990,51 @@ function createMcpApi(client) {
   };
 }
 
+// ../sdk/dist/projectforge.js
+function createProjectForgeApi(client) {
+  return {
+    listClients: (signal) => client.request("GET", "/api/projectforge/clients", void 0, signal),
+    listProjects: (options = {}, signal) => {
+      const params = new URLSearchParams();
+      if (options.clientId)
+        params.set("clientId", options.clientId);
+      if (options.status)
+        params.set("status", options.status);
+      if (options.q)
+        params.set("q", options.q);
+      if (options.includeDeleted)
+        params.set("includeDeleted", "true");
+      if (options.onlineOnly)
+        params.set("onlineOnly", "true");
+      if (options.page)
+        params.set("page", String(options.page));
+      if (options.pageSize)
+        params.set("pageSize", String(options.pageSize));
+      const qs = params.toString();
+      return client.request("GET", `/api/projectforge/projects${qs ? `?${qs}` : ""}`, void 0, signal);
+    },
+    listAudits: (options = {}, signal) => {
+      const params = new URLSearchParams();
+      if (options.clientId)
+        params.set("clientId", options.clientId);
+      if (options.page)
+        params.set("page", String(options.page));
+      if (options.pageSize)
+        params.set("pageSize", String(options.pageSize));
+      const qs = params.toString();
+      return client.request("GET", `/api/projectforge/audits${qs ? `?${qs}` : ""}`, void 0, signal);
+    },
+    listWorkspaces: (clientId, signal) => client.request("GET", `/api/clients/${encodeURIComponent(clientId)}/projectforge/workspaces`, void 0, signal),
+    upsertWorkspace: (clientId, input, signal) => client.request("POST", `/api/clients/${encodeURIComponent(clientId)}/projectforge/workspaces`, input, signal),
+    removeWorkspace: (clientId, workspaceRef, signal) => client.request("DELETE", `/api/clients/${encodeURIComponent(clientId)}/projectforge/workspaces/${encodeURIComponent(workspaceRef)}`, void 0, signal),
+    invoke: (clientId, command, params = {}, options = {}) => client.request("POST", `/api/clients/${encodeURIComponent(clientId)}/projectforge/invoke`, {
+      command,
+      params,
+      ...options.timeoutMs !== void 0 ? { timeoutMs: options.timeoutMs } : {}
+    }, options.signal)
+  };
+}
+
 // ../sdk/dist/proxies.js
 function createProxiesApi(client) {
   return {
@@ -7108,6 +8054,43 @@ function createProxiesApi(client) {
     test: (idOrSlug, input, signal) => client.request("POST", `/api/proxies/${encodeURIComponent(idOrSlug)}/test`, input ?? {}, signal),
     /** 显式解析可用代理 URL 与环境变量映射供外部程序复用。 */
     resolve: (idOrSlug, signal) => client.request("POST", `/api/proxies/${encodeURIComponent(idOrSlug)}/resolve`, {}, signal)
+  };
+}
+
+// ../sdk/dist/vcp-bridge.js
+function createVcpBridgeApi(client) {
+  return {
+    getConfig: (signal) => client.request("GET", "/api/vcp-bridge/config", void 0, signal),
+    updateConfig: (input, signal) => client.request("PUT", "/api/vcp-bridge/config", input, signal),
+    probeHealth: (signal) => client.request("POST", "/api/vcp-bridge/probe", void 0, signal),
+    listAgents: (options = {}, signal) => {
+      const params = new URLSearchParams();
+      if (options.page)
+        params.set("page", String(options.page));
+      if (options.pageSize)
+        params.set("pageSize", String(options.pageSize));
+      if (options.enabledOnly)
+        params.set("enabledOnly", "true");
+      if (options.q)
+        params.set("q", options.q);
+      const qs = params.toString();
+      return client.request("GET", `/api/vcp-bridge/agents${qs ? `?${qs}` : ""}`, void 0, signal);
+    },
+    getAgent: (idOrName, signal) => client.request("GET", `/api/vcp-bridge/agents/${encodeURIComponent(idOrName)}`, void 0, signal),
+    createAgent: (input, signal) => client.request("POST", "/api/vcp-bridge/agents", input, signal),
+    updateAgent: (idOrName, input, signal) => client.request("PATCH", `/api/vcp-bridge/agents/${encodeURIComponent(idOrName)}`, input, signal),
+    deleteAgent: (idOrName, signal) => client.request("DELETE", `/api/vcp-bridge/agents/${encodeURIComponent(idOrName)}`, void 0, signal),
+    searchMemory: (input, signal) => client.request("POST", "/api/vcp-bridge/memory/search", input, signal),
+    writeDiary: (input, signal) => client.request("POST", "/api/vcp-bridge/diary", input, signal),
+    readOneRing: (agentName, options = {}, signal) => {
+      const params = new URLSearchParams();
+      if (options.limit !== void 0) {
+        params.set("limit", String(options.limit));
+      }
+      const qs = params.toString();
+      return client.request("GET", `/api/vcp-bridge/onering/${encodeURIComponent(agentName)}${qs ? `?${qs}` : ""}`, void 0, signal);
+    },
+    recordOneRing: (input, signal) => client.request("POST", "/api/vcp-bridge/onering/sync", input, signal)
   };
 }
 
@@ -7154,6 +8137,10 @@ var VcpDeckClient = class {
   mcp;
   /** 受管出站代理池（ADR-0074）。 */
   proxies;
+  /** 分布式 ProjectForge（ADR-0076）。 */
+  projectforge;
+  /** VCPToolBox 记忆与 OneRing 桥接（ADR-0077）。 */
+  vcpBridge;
   /** Remote Dev Session（ADR-0058）。 */
   health = {
     get: (signal) => this.request("GET", "/api/health", void 0, signal)
@@ -7181,6 +8168,8 @@ var VcpDeckClient = class {
     this.tailnet = createTailnetApi(this);
     this.mcp = createMcpApi(this);
     this.proxies = createProxiesApi(this);
+    this.projectforge = createProjectForgeApi(this);
+    this.vcpBridge = createVcpBridgeApi(this);
   }
   /** 发起 JSON REST 请求并归一化失败响应。 */
   async request(method, path2, body, signal) {

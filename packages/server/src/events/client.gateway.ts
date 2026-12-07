@@ -21,6 +21,7 @@ import {
   JobStatus,
   parseGitSshAck,
   parseJobLogLine,
+  parseProjectForgeClientResponse,
   parseTerminalClientResponse,
   parseTerminalExitReport,
   parseTerminalOutputChunk,
@@ -56,6 +57,8 @@ import { GitSshService } from "../git-ssh/git-ssh.service.js";
 import { JobLogService } from "../job/job-log.service.js";
 import { TaskDispatchService } from "../task/task-dispatch.service.js";
 import { TailnetService } from "../tailnet/tailnet.service.js";
+import { ProjectForgeBroker } from "../projectforge/projectforge-broker.js";
+import { ProjectForgeService } from "../projectforge/projectforge.service.js";
 
 const CLIENT_LIVENESS_SWEEP_INTERVAL_MS = 5_000;
 /** 心跳租约对账的节流间隔：每次都要读全量在线 Client 与其 running Job，不必 5 秒一次。 */
@@ -117,6 +120,13 @@ export class ClientGateway implements OnModuleInit, OnModuleDestroy {
     @Optional()
     @Inject(TailnetService)
     private readonly tailnet?: TailnetService,
+    // 分布式 ProjectForge Broker 与投影同步（ADR-0076）；旧测试构造可省略
+    @Optional()
+    @Inject(ProjectForgeBroker)
+    private readonly pfBroker?: ProjectForgeBroker,
+    @Optional()
+    @Inject(ProjectForgeService)
+    private readonly projectForge?: ProjectForgeService,
   ) {}
 
   onModuleInit() {
@@ -145,6 +155,9 @@ export class ClientGateway implements OnModuleInit, OnModuleDestroy {
     });
     this.taskDispatch?.bindEmitter((socketId, command) => {
       this.server.to(socketId).emit(Events.TASK_COMMAND, command);
+    });
+    this.pfBroker?.bindEmitter((socketId, request) => {
+      this.server.to(socketId).emit(Events.PF_REQUEST, request);
     });
     this.updateChannel.bindEmitters({
       sendUpdateRequest: (clientId, request) => {
@@ -185,6 +198,7 @@ export class ClientGateway implements OnModuleInit, OnModuleDestroy {
     } else {
       // 未完成 REGISTER 的 socket 也可能持有 broker pending request。
       this.terminalBroker.disconnect(client.id);
+      this.pfBroker?.disconnect(client.id);
     }
     await this.clientService.markOfflineBySocketId(client.id);
     console.log(`[ws] disconnected: ${clientId ?? client.id}`);
@@ -246,6 +260,7 @@ export class ClientGateway implements OnModuleInit, OnModuleDestroy {
     this.untrackSocket(clientId, socketId);
     // 该 socket 上的 REST lease 全部失败（防串线）。
     this.terminalBroker.disconnect(socketId);
+    this.pfBroker?.disconnect(socketId);
     // FRP 恢复周期只回收匹配 socket 的租约（service 内部判断）。
     void this.frpReconciliation?.disconnect(clientId, socketId);
     await this.gitSsh?.onDisconnected(clientId, socketId);
@@ -948,6 +963,34 @@ export class ClientGateway implements OnModuleInit, OnModuleDestroy {
       );
     } catch {
       // 事件投影失败不杀 Client；Task 会由超时/取消路径收敛。
+    }
+  }
+
+  // ── 分布式 ProjectForge 回报与投影同步（ADR-0076） ──
+  @SubscribeMessage(Events.PF_RESPONSE)
+  handleProjectForgeResponse(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() data: unknown,
+  ): void {
+    if (!client.data.clientId || !this.pfBroker) return;
+    try {
+      this.pfBroker.resolve(client.id, parseProjectForgeClientResponse(data));
+    } catch {
+      // 非法/过期响应忽略
+    }
+  }
+
+  @SubscribeMessage(Events.PF_PROJECTS_SYNC)
+  async handleProjectForgeSync(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() data: unknown,
+  ): Promise<void> {
+    const clientId = client.data.clientId as string | undefined;
+    if (!clientId || !this.projectForge) return;
+    try {
+      await this.projectForge.syncProjects(clientId, data);
+    } catch {
+      // 同步失败不影响连接，下次变更或重连将重新对账
     }
   }
 

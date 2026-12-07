@@ -15,6 +15,8 @@ import { TaskModule } from "./task/task.module.js";
 import { A2aModule } from "./a2a/a2a.module.js";
 import { McpModule } from "./mcp/mcp.module.js";
 import { ProxyModule } from "./proxy/proxy.module.js";
+import { ProjectForgeModule } from "./projectforge/projectforge.module.js";
+import { VcpBridgeModule } from "./vcp-bridge/vcp-bridge.module.js";
 
 @Module({
 	imports: [
@@ -34,6 +36,8 @@ import { ProxyModule } from "./proxy/proxy.module.js";
 		A2aModule,
 		ProxyModule,
 		McpModule,
+		ProjectForgeModule,
+		VcpBridgeModule,
 	],
 })
 export class AppModule {}

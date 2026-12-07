@@ -1,8 +1,10 @@
 import {
 	Blocks,
 	Bot,
+	Brain,
 	Cable,
 	Database,
+	FolderGit2,
 	Globe,
 	KeyRound,
 	LayoutDashboard,
@@ -13,6 +15,7 @@ import {
 	Plug,
 	Rocket,
 	Settings,
+	Sparkles,
 	UserRound,
 	Users,
 	type LucideIcon,
@@ -54,6 +57,8 @@ export const MODULES: NavModule[] = [
 	{ id: "jobs", path: "/jobs", label: "任务", icon: ListTodo },
 	// 「Agent 任务」= A2A Task（agent 之间的委托）；与上一项 Typed Job 是两套模型。
 	{ id: "agent-tasks", path: "/agent-tasks", label: "Agent 任务", icon: Bot },
+	{ id: "projectforge", path: "/projectforge", label: "V工程", icon: FolderGit2 },
+	{ id: "vcp-memory", path: "/vcp-memory", label: "记忆与流水", icon: Brain },
 	{ id: "frp", path: "/frp", label: "映射", icon: Cable },
 	{ id: "features", path: "/features", label: "功能", icon: Blocks },
 	{ id: "mcp", path: "/mcp", label: "MCP 网关", icon: Plug },
@@ -70,6 +75,12 @@ export const MODULES: NavModule[] = [
 			{ path: "/settings/storage", label: "存储", icon: Database },
 			{ path: "/settings/tailnet", label: "Tailnet 凭据", icon: Network },
 			{ path: "/settings/proxies", label: "出站代理", icon: Globe },
+			{
+				path: "/settings/vcp-bridge",
+				label: "VCP 桥接",
+				icon: Sparkles,
+				adminOnly: true,
+			},
 			{
 				path: "/settings/identities",
 				label: "身份管理",

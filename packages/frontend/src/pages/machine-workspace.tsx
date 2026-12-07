@@ -26,6 +26,7 @@ import { JobsPage } from "@/pages/jobs-page";
 import { MachineAnnotationsPanel } from "./machine-annotations-panel";
 import { MachineFeaturesPanel } from "./machine-features-panel";
 import { MachineTailnetPanel } from "./machine-tailnet-panel";
+import { MachineProjectForgePanel } from "./machine-projectforge-panel";
 import { TerminalPanel } from "@/pages/terminal-panel";
 
 export function MachineWorkspace() {
@@ -57,13 +58,14 @@ export function MachineWorkspace() {
 		return (
 			<div className="space-y-4">
 				<Card>
-					<CardContent className="py-12 text-center">
+					<CardContent className="py-8 text-center">
 						<h1 className="font-semibold">机器当前不在线</h1>
 						<p className="mt-2 text-sm text-muted-foreground">
-							Server 不提供离线 Client 的历史详情。
+							下方的 Tailnet 与 V工程投影摘要来自 Server 持久化记录。
 						</p>
 					</CardContent>
 				</Card>
+				<MachineProjectForgePanel clientId={clientId} />
 				<MachineTailnetPanel clientId={clientId} />
 			</div>
 		);
@@ -253,6 +255,9 @@ function Workspace({ client, tab }: { client: ClientInfo; tab: string }) {
 				{tab === "features" && (
 					<MachineFeaturesPanel clientId={client.clientId} />
 				)}
+				{tab === "projectforge" && (
+					<MachineProjectForgePanel clientId={client.clientId} client={client} />
+				)}
 				{![
 					"overview",
 					"execute",
@@ -262,6 +267,7 @@ function Workspace({ client, tab }: { client: ClientInfo; tab: string }) {
 					"jobs",
 					"terminal",
 					"features",
+					"projectforge",
 				].includes(tab) && (
 					<Card>
 						<CardContent className="pt-6 text-sm text-muted-foreground">

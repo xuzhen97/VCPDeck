@@ -54,6 +54,9 @@ importers:
       '@lydell/node-pty':
         specifier: 1.2.0-beta.15
         version: 1.2.0-beta.15
+      '@vcpdeck/projectforge-runtime':
+        specifier: workspace:*
+        version: link:../projectforge-runtime
       '@vcpdeck/shared':
         specifier: workspace:*
         version: link:../shared
@@ -257,6 +260,18 @@ importers:
         version: 7.0.2
       vitest:
         specifier: ^3.2.7
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@26.1.1)(jsdom@26.1.0)(lightningcss@1.32.0)
+
+  packages/projectforge-runtime:
+    devDependencies:
+      '@types/node':
+        specifier: ^26.1.1
+        version: 26.1.1
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: 3.2.7
         version: 3.2.7(@types/debug@4.1.13)(@types/node@26.1.1)(jsdom@26.1.0)(lightningcss@1.32.0)
 
   packages/sdk:
