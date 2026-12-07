@@ -2,6 +2,16 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
+## [0.36.4] - 2026-12-08
+
+### Added
+
+- **对齐 `vcp-agent-studio` 外部宿主 Hook 链路能力与专题接入文档**：
+  - `VcpMemorySearchInput` / `VcpBridgeService.searchMemory` / MCP `vcp_memory_search`（[`vcp-bridge.ts`](packages/shared/src/vcp-bridge.ts)、[`vcp-bridge.service.ts`](packages/server/src/vcp-bridge/vcp-bridge.service.ts)、[`mcp-vcp-bridge-ops.ts`](packages/server/src/mcp/mcp-vcp-bridge-ops.ts)）新增可选多轮上下文数组 `conversation`（最多 12 条、`user`/`assistant`/`system`、单条 ≤ 4,000 字）并透传上游 `/v1/memory/search`；
+  - `GET /api/vcp-bridge/onering/:agentName`、MCP `vcp_onering_read`、`@vcpdeck/sdk` 与 CLI `vcp onering read` 支持 `sinceId` 增量水位过滤、`excludeSource` 去自回声过滤，并在响应中返回全量最高 `latestMessageId`；`recordOneRing` 返回 `inserted` 行 ID 数组；
+  - CLI [`vcp-bridge-command.ts`](packages/cli/src/vcp-bridge-command.ts) 补齐 `memory` 的 `--core-tags` / `--meta-thinking` / `--meta-pool` / `--meta-group`、`agents create|update` 的 `--meta-*` / `--onering-limit` 与 `onering sync` 的 `--max-records`；
+  - 新增设计专题与外部 Agent 接入指南 [`docs/design/vcp-toolbox-bridge.md`](docs/design/vcp-toolbox-bridge.md)，并更新 [`docs/design/README.md`](docs/design/README.md) 与 [`docs/index.md`](docs/index.md)。
+
 ## [0.36.3] - 2026-12-08
 
 ### Added

@@ -194,6 +194,8 @@ export class VcpBridgeController {
 	async readOneRing(
 		@Param("agentName") agentName: string,
 		@Query("limit") limit?: string,
+		@Query("sinceId") sinceId?: string,
+		@Query("excludeSource") excludeSource?: string,
 		@Actor() actor?: ActorContext,
 	) {
 		try {
@@ -202,6 +204,12 @@ export class VcpBridgeController {
 					agentName,
 					...(limit !== undefined
 						? { limit: parseOptionalBoundedInt(limit, 1, 50) }
+						: {}),
+					...(sinceId !== undefined
+						? { sinceId: parseOptionalBoundedInt(sinceId, 0, Number.MAX_SAFE_INTEGER) }
+						: {}),
+					...(excludeSource !== undefined && excludeSource.trim()
+						? { excludeSource: excludeSource.trim() }
 						: {}),
 				},
 				actor,

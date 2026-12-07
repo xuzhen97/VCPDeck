@@ -27,13 +27,21 @@ describe("SDK vcpBridge domain", () => {
 		await sdk.vcpBridge.probeHealth();
 		await sdk.vcpBridge.listAgents({ enabledOnly: true, q: "Kerr", page: 1, pageSize: 50 });
 		await sdk.vcpBridge.createAgent({ name: "Kerr", diaries: ["Kerr"] });
-		await sdk.vcpBridge.searchMemory({ agentName: "Kerr", query: "ProjectForge" });
+		await sdk.vcpBridge.searchMemory({
+			agentName: "Kerr",
+			query: "ProjectForge",
+			conversation: [{ role: "user", content: "hi" }],
+		});
 		await sdk.vcpBridge.writeDiary({
 			agentName: "Kerr",
 			content: "测试记录",
 			tags: ["VCPDeck"],
 		});
-		await sdk.vcpBridge.readOneRing("Kerr", { limit: 15 });
+		await sdk.vcpBridge.readOneRing("Kerr", {
+			limit: 15,
+			sinceId: 10,
+			excludeSource: "ClaudeCode",
+		});
 		await sdk.vcpBridge.recordOneRing({
 			agentName: "Kerr",
 			assistantText: "已完成测试",
@@ -47,7 +55,10 @@ describe("SDK vcpBridge domain", () => {
 		expect(calls[4]).toMatchObject({ method: "POST", url: "http://127.0.0.1:3001/api/vcp-bridge/agents" });
 		expect(calls[5]).toMatchObject({ method: "POST", url: "http://127.0.0.1:3001/api/vcp-bridge/memory/search" });
 		expect(calls[6]).toMatchObject({ method: "POST", url: "http://127.0.0.1:3001/api/vcp-bridge/diary" });
-		expect(calls[7]).toMatchObject({ method: "GET", url: "http://127.0.0.1:3001/api/vcp-bridge/onering/Kerr?limit=15" });
+		expect(calls[7]).toMatchObject({
+			method: "GET",
+			url: "http://127.0.0.1:3001/api/vcp-bridge/onering/Kerr?limit=15&sinceId=10&excludeSource=ClaudeCode",
+		});
 		expect(calls[8]).toMatchObject({ method: "POST", url: "http://127.0.0.1:3001/api/vcp-bridge/onering/sync" });
 	});
 });

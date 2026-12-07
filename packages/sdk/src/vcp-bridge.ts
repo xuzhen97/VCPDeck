@@ -110,12 +110,18 @@ export function createVcpBridgeApi(client: Pick<VcpDeckClient, "request">) {
 			),
 		readOneRing: (
 			agentName: string,
-			options: { limit?: number } = {},
+			options: { limit?: number; sinceId?: number; excludeSource?: string } = {},
 			signal?: AbortSignal,
 		) => {
 			const params = new URLSearchParams();
 			if (options.limit !== undefined) {
 				params.set("limit", String(options.limit));
+			}
+			if (options.sinceId !== undefined) {
+				params.set("sinceId", String(options.sinceId));
+			}
+			if (options.excludeSource !== undefined && options.excludeSource.trim()) {
+				params.set("excludeSource", options.excludeSource.trim());
 			}
 			const qs = params.toString();
 			return client.request<VcpOneRingReadResult>(

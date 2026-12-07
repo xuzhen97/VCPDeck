@@ -106,8 +106,23 @@ describe("vcp-bridge shared contracts", () => {
 			k: 5,
 			associate: true,
 			metaThinking: { pool: "default", group: true },
+			conversation: [
+				{ role: "user", content: "  继续讨论  " },
+				{ role: "assistant", content: "收到，看下状态" },
+			],
 		});
 		expect(search.metaThinking).toEqual({ pool: "default", group: true });
+		expect(search.conversation).toEqual([
+			{ role: "user", content: "继续讨论" },
+			{ role: "assistant", content: "收到，看下状态" },
+		]);
+
+		expect(() =>
+			parseVcpMemorySearchInput({
+				query: "bad role",
+				conversation: [{ role: "tool", content: "nope" }],
+			}),
+		).toThrow(VcpBridgeProtocolError);
 
 		const diaryCreate = parseVcpDiaryWriteInput({
 			agentName: "Kerr",
@@ -134,8 +149,18 @@ describe("vcp-bridge shared contracts", () => {
 			}),
 		).toThrow(VcpBridgeProtocolError);
 
-		const readInput = parseVcpOneRingReadInput({ agentName: "Kerr", limit: 12 });
-		expect(readInput).toEqual({ agentName: "Kerr", limit: 12 });
+		const readInput = parseVcpOneRingReadInput({
+			agentName: "Kerr",
+			limit: 12,
+			sinceId: 40,
+			excludeSource: "ClaudeCode",
+		});
+		expect(readInput).toEqual({
+			agentName: "Kerr",
+			limit: 12,
+			sinceId: 40,
+			excludeSource: "ClaudeCode",
+		});
 
 		const syncInput = parseVcpOneRingSyncInput({
 			agentName: "Kerr",

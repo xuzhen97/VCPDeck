@@ -40,7 +40,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.36.3";
+    exports2.VERSION = "0.36.4";
   }
 });
 
@@ -6205,6 +6205,8 @@ var require_vcp_bridge = __commonJS({
       maxDiaries: 32,
       maxCoreTags: 16,
       maxQueryLength: 2e3,
+      maxConversationMessages: 12,
+      maxConversationMessageLength: 4e3,
       maxK: 100,
       maxOneRingLimit: 50,
       maxDiaryContentLength: 2e4,
@@ -6530,6 +6532,31 @@ var require_vcp_bridge = __commonJS({
           out.metaThinking = normalized;
         }
       }
+      if (obj.conversation !== void 0) {
+        if (!Array.isArray(obj.conversation)) {
+          throw new VcpBridgeProtocolError("conversation \u5FC5\u987B\u662F\u6D88\u606F\u6570\u7EC4");
+        }
+        if (obj.conversation.length > exports2.VCP_BRIDGE_LIMITS.maxConversationMessages) {
+          throw new VcpBridgeProtocolError(`conversation \u6700\u591A\u5141\u8BB8 ${exports2.VCP_BRIDGE_LIMITS.maxConversationMessages} \u6761\u6D88\u606F`);
+        }
+        const normalizedConv = [];
+        for (const item of obj.conversation) {
+          const msg = asPlainObject(item, "conversation \u6D88\u606F");
+          if (msg.role !== "user" && msg.role !== "assistant" && msg.role !== "system") {
+            throw new VcpBridgeProtocolError("conversation[].role \u5FC5\u987B\u662F user\u3001assistant \u6216 system");
+          }
+          if (typeof msg.content !== "string") {
+            throw new VcpBridgeProtocolError("conversation[].content \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+          }
+          const content = msg.content.trim().slice(0, exports2.VCP_BRIDGE_LIMITS.maxConversationMessageLength);
+          if (content) {
+            normalizedConv.push({ role: msg.role, content });
+          }
+        }
+        if (normalizedConv.length > 0) {
+          out.conversation = normalizedConv;
+        }
+      }
       return out;
     }
     function parseVcpDiaryWriteInput(raw) {
@@ -6596,6 +6623,18 @@ var require_vcp_bridge = __commonJS({
       };
       if (obj.limit !== void 0) {
         out.limit = asBoundedInt(obj.limit, "limit", 1, exports2.VCP_BRIDGE_LIMITS.maxOneRingLimit);
+      }
+      if (obj.sinceId !== void 0) {
+        out.sinceId = asBoundedInt(obj.sinceId, "sinceId", 0, Number.MAX_SAFE_INTEGER);
+      }
+      if (obj.excludeSource !== void 0 && obj.excludeSource !== null && obj.excludeSource !== "") {
+        if (typeof obj.excludeSource !== "string") {
+          throw new VcpBridgeProtocolError("excludeSource \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+        }
+        const excludeSource = obj.excludeSource.trim().slice(0, 64);
+        if (excludeSource) {
+          out.excludeSource = excludeSource;
+        }
       }
       return out;
     }
@@ -8200,6 +8239,12 @@ function createVcpBridgeApi(client) {
       const params = new URLSearchParams();
       if (options.limit !== void 0) {
         params.set("limit", String(options.limit));
+      }
+      if (options.sinceId !== void 0) {
+        params.set("sinceId", String(options.sinceId));
+      }
+      if (options.excludeSource !== void 0 && options.excludeSource.trim()) {
+        params.set("excludeSource", options.excludeSource.trim());
       }
       const qs = params.toString();
       return client.request("GET", `/api/vcp-bridge/onering/${encodeURIComponent(agentName)}${qs ? `?${qs}` : ""}`, void 0, signal);
@@ -20937,24 +20982,28 @@ function vcpUsage() {
     "  vcpdeck vcp agents list [--enabled-only] [--q=<kw>] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
     "  vcpdeck vcp agents get <idOrName> [--env=<name>] [--json]",
     "  vcpdeck vcp agents create <name> [--maid=<maid>] [--diaries=<a,b>] [--core-tags=<a,b>] [--k=<n>]",
+    "      [--meta-thinking] [--meta-pool=<pool>] [--meta-group] [--onering-limit=<n>]",
     "      [--persona=<text> | --persona-file=<path>] [--clean-persona] [--associate] [--no-auto-diary] [--no-onering] [--sync-a2a] [--no-sync-pf] [--env=<name>] [--json]",
     "  vcpdeck vcp agents update <idOrName> [--name=<new>] [--maid=<maid>] [--diaries=<a,b>] [--core-tags=<a,b>] [--k=<n>]",
+    "      [--meta-thinking|--no-meta-thinking] [--meta-pool=<pool>|--clear-meta-pool] [--meta-group|--no-meta-group] [--onering-limit=<n>]",
     "      [--persona=<text> | --persona-file=<path> | --clear-persona] [--clean-persona] [--associate|--no-associate] [--auto-diary|--no-auto-diary] [--onering|--no-onering] [--sync-a2a|--no-sync-a2a] [--sync-pf|--no-sync-pf] [--env=<name>] [--json]",
     "  vcpdeck vcp agents delete <idOrName> [--env=<name>] [--json]",
-    "  vcpdeck vcp memory <query> [--agent=<name>] [--diaries=<a,b>] [--k=<n>] [--associate] [--env=<name>] [--json]",
+    "  vcpdeck vcp memory <query> [--agent=<name>] [--diaries=<a,b>] [--core-tags=<a,b>] [--k=<n>] [--associate]",
+    "      [--meta-thinking|--no-meta-thinking] [--meta-pool=<pool>] [--meta-group] [--env=<name>] [--json]",
     "  vcpdeck vcp diary <agentName> (--content=<text> --tags=<a,b> | --update --target=<old> --replace=<new>)",
     "      [--title=<t>] [--folder=<f>] [--date=<YYYY-MM-DD>] [--env=<name>] [--json]",
-    "  vcpdeck vcp onering read <agentName> [--limit=<n>] [--env=<name>] [--json]",
-    "  vcpdeck vcp onering sync <agentName> [--user=<text>] [--assistant=<text>] [--sender=<name>] [--source=<src>] [--env=<name>] [--json]"
+    "  vcpdeck vcp onering read <agentName> [--limit=<n>] [--since-id=<n>] [--exclude-source=<src>] [--env=<name>] [--json]",
+    "  vcpdeck vcp onering sync <agentName> [--user=<text>] [--assistant=<text>] [--sender=<name>] [--source=<src>] [--max-records=<n>] [--env=<name>] [--json]"
   ].join("\n");
 }
-function parseIntOption(options, name) {
+function parseIntOption(options, name, allowZero = false) {
   const raw = stringOption(options, name);
   if (!raw)
     return void 0;
   const n = Number.parseInt(raw, 10);
-  if (!Number.isInteger(n) || n <= 0) {
-    throw new Error(`--${name} \u5FC5\u987B\u662F\u6B63\u6574\u6570`);
+  const min = allowZero ? 0 : 1;
+  if (!Number.isInteger(n) || n < min) {
+    throw new Error(`--${name} \u5FC5\u987B\u662F${allowZero ? "\u975E\u8D1F" : "\u6B63"}\u6574\u6570`);
   }
   return n;
 }
@@ -21200,11 +21249,15 @@ ${agent.personaText}` : "\uFF08\u672A\u8BBE\u7F6E\uFF09"}`
         "diaries",
         "core-tags",
         "k",
+        "meta-pool",
+        "onering-limit",
         "persona",
         "persona-file"
       ],
       boolean: [
         "associate",
+        "meta-thinking",
+        "meta-group",
         "no-auto-diary",
         "no-onering",
         "sync-a2a",
@@ -21236,7 +21289,11 @@ ${agent.personaText}` : "\uFF08\u672A\u8BBE\u7F6E\uFF09"}`
       ...splitCsv(stringOption(options, "diaries")) ? { diaries: splitCsv(stringOption(options, "diaries")) } : {},
       ...splitCsv(stringOption(options, "core-tags")) ? { coreTags: splitCsv(stringOption(options, "core-tags")) } : {},
       ...parseIntOption(options, "k") ? { defaultK: parseIntOption(options, "k") } : {},
+      ...parseIntOption(options, "onering-limit") ? { oneRingReadLimit: parseIntOption(options, "onering-limit") } : {},
       ...options.associate ? { defaultAssociate: true } : {},
+      ...options["meta-thinking"] ? { metaThinkingEnabled: true } : {},
+      ...stringOption(options, "meta-pool") ? { metaThinkingPool: stringOption(options, "meta-pool") } : {},
+      ...options["meta-group"] ? { metaThinkingGroup: true } : {},
       ...options["no-auto-diary"] ? { autoDiaryEnabled: false } : {},
       ...options["no-onering"] ? { oneRingEnabled: false } : {},
       ...options["sync-a2a"] ? { autoSyncA2aTask: true } : {},
@@ -21262,12 +21319,19 @@ ${agent.personaText}` : "\uFF08\u672A\u8BBE\u7F6E\uFF09"}`
         "diaries",
         "core-tags",
         "k",
+        "meta-pool",
+        "onering-limit",
         "persona",
         "persona-file"
       ],
       boolean: [
         "associate",
         "no-associate",
+        "meta-thinking",
+        "no-meta-thinking",
+        "meta-group",
+        "no-meta-group",
+        "clear-meta-pool",
         "auto-diary",
         "no-auto-diary",
         "onering",
@@ -21306,8 +21370,14 @@ ${agent.personaText}` : "\uFF08\u672A\u8BBE\u7F6E\uFF09"}`
       ...splitCsv(stringOption(options, "diaries")) ? { diaries: splitCsv(stringOption(options, "diaries")) } : {},
       ...splitCsv(stringOption(options, "core-tags")) ? { coreTags: splitCsv(stringOption(options, "core-tags")) } : {},
       ...parseIntOption(options, "k") ? { defaultK: parseIntOption(options, "k") } : {},
+      ...parseIntOption(options, "onering-limit") ? { oneRingReadLimit: parseIntOption(options, "onering-limit") } : {},
       ...options.associate ? { defaultAssociate: true } : {},
       ...options["no-associate"] ? { defaultAssociate: false } : {},
+      ...options["meta-thinking"] ? { metaThinkingEnabled: true } : {},
+      ...options["no-meta-thinking"] ? { metaThinkingEnabled: false } : {},
+      ...options["clear-meta-pool"] ? { metaThinkingPool: null } : stringOption(options, "meta-pool") ? { metaThinkingPool: stringOption(options, "meta-pool") } : {},
+      ...options["meta-group"] ? { metaThinkingGroup: true } : {},
+      ...options["no-meta-group"] ? { metaThinkingGroup: false } : {},
       ...options["auto-diary"] ? { autoDiaryEnabled: true } : {},
       ...options["no-auto-diary"] ? { autoDiaryEnabled: false } : {},
       ...options.onering ? { oneRingEnabled: true } : {},
@@ -21351,18 +21421,33 @@ ${vcpUsage()}`);
 async function runMemory(argv, context) {
   const log = context.log ?? console.log;
   const { positionals, options } = parseCommandArgs(argv, {
-    value: ["env", "environment", "agent", "diaries", "k"],
-    boolean: ["associate", "json"]
+    value: ["env", "environment", "agent", "diaries", "core-tags", "k", "meta-pool"],
+    boolean: ["associate", "meta-thinking", "no-meta-thinking", "meta-group", "json"]
   });
   const query = positionals.join(" ").trim();
   if (!query)
     throw new Error("\u7528\u6CD5: vcpdeck vcp memory <query> [options]");
+  const metaPool = stringOption(options, "meta-pool");
+  const metaGroup = options["meta-group"] === true;
+  let metaThinking;
+  if (options["no-meta-thinking"]) {
+    metaThinking = false;
+  } else if (metaPool || metaGroup) {
+    metaThinking = {
+      ...metaPool ? { pool: metaPool } : {},
+      ...metaGroup ? { group: true } : {}
+    };
+  } else if (options["meta-thinking"]) {
+    metaThinking = true;
+  }
   const input = {
     query,
     ...stringOption(options, "agent") ? { agentName: stringOption(options, "agent") } : {},
     ...splitCsv(stringOption(options, "diaries")) ? { diaries: splitCsv(stringOption(options, "diaries")) } : {},
+    ...splitCsv(stringOption(options, "core-tags")) ? { coreTags: splitCsv(stringOption(options, "core-tags")) } : {},
     ...parseIntOption(options, "k") ? { k: parseIntOption(options, "k") } : {},
-    ...options.associate ? { associate: true } : {}
+    ...options.associate ? { associate: true } : {},
+    ...metaThinking !== void 0 ? { metaThinking } : {}
   };
   const client = await connectClient2(options, context);
   const result = await client.vcpBridge.searchMemory(input);
@@ -21413,7 +21498,7 @@ async function runOneRing(argv, context) {
   const log = context.log ?? console.log;
   if (action === "read") {
     const { positionals, options } = parseCommandArgs(rest, {
-      value: ["env", "environment", "limit"],
+      value: ["env", "environment", "limit", "since-id", "exclude-source"],
       boolean: ["json"]
     });
     const agentName = positionals[0];
@@ -21421,7 +21506,9 @@ async function runOneRing(argv, context) {
       throw new Error("\u7528\u6CD5: vcpdeck vcp onering read <agentName>");
     const client = await connectClient2(options, context);
     const res = await client.vcpBridge.readOneRing(agentName, {
-      limit: parseIntOption(options, "limit")
+      limit: parseIntOption(options, "limit"),
+      sinceId: parseIntOption(options, "since-id", true),
+      excludeSource: stringOption(options, "exclude-source")
     });
     if (options.json) {
       log(JSON.stringify(res, null, 2));
@@ -21439,18 +21526,20 @@ async function runOneRing(argv, context) {
   }
   if (action === "sync") {
     const { positionals, options } = parseCommandArgs(rest, {
-      value: ["env", "environment", "user", "assistant", "sender", "source"],
+      value: ["env", "environment", "user", "assistant", "sender", "source", "max-records"],
       boolean: ["json"]
     });
     const agentName = positionals[0];
     if (!agentName)
       throw new Error("\u7528\u6CD5: vcpdeck vcp onering sync <agentName> ...");
+    const maxRecords = parseIntOption(options, "max-records");
     const input = {
       agentName,
       ...stringOption(options, "user") ? { userText: stringOption(options, "user") } : {},
       ...stringOption(options, "assistant") ? { assistantText: stringOption(options, "assistant") } : {},
       ...stringOption(options, "sender") ? { senderName: stringOption(options, "sender") } : {},
-      ...stringOption(options, "source") ? { frontendSource: stringOption(options, "source") } : {}
+      ...stringOption(options, "source") ? { frontendSource: stringOption(options, "source") } : {},
+      ...maxRecords !== void 0 ? { maxRecords } : {}
     };
     const client = await connectClient2(options, context);
     const res = await client.vcpBridge.recordOneRing(input);

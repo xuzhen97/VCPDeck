@@ -16,6 +16,8 @@ export const VCP_BRIDGE_LIMITS = {
 	maxDiaries: 32,
 	maxCoreTags: 16,
 	maxQueryLength: 2000,
+	maxConversationMessages: 12,
+	maxConversationMessageLength: 4000,
 	maxK: 100,
 	maxOneRingLimit: 50,
 	maxDiaryContentLength: 20_000,
@@ -138,6 +140,11 @@ export interface VcpMemoryMetaThinkingOptions {
 	group?: boolean;
 }
 
+export interface VcpMemoryConversationMessage {
+	role: "user" | "assistant" | "system";
+	content: string;
+}
+
 export interface VcpMemorySearchInput {
 	query: string;
 	agentName?: string;
@@ -146,6 +153,7 @@ export interface VcpMemorySearchInput {
 	associate?: boolean;
 	coreTags?: string[];
 	metaThinking?: boolean | VcpMemoryMetaThinkingOptions;
+	conversation?: VcpMemoryConversationMessage[];
 }
 
 export interface VcpMemorySearchResult {
@@ -181,6 +189,8 @@ export interface VcpDiaryWriteResult {
 export interface VcpOneRingReadInput {
 	agentName: string;
 	limit?: number;
+	sinceId?: number;
+	excludeSource?: string;
 }
 
 export interface VcpOneRingMessage {
@@ -202,6 +212,7 @@ export interface VcpOneRingReadResult {
 	agentName: string;
 	memo: VcpOneRingMemo | null;
 	messageCount: number;
+	latestMessageId?: number;
 	messages: VcpOneRingMessage[];
 }
 
@@ -218,6 +229,7 @@ export interface VcpOneRingSyncResult {
 	agentName: string;
 	frontendSource: string;
 	insertedCount: number;
+	inserted?: Array<{ role: string; id: number | string }>;
 	raw: unknown;
 }
 
@@ -674,6 +686,41 @@ export function parseVcpMemorySearchInput(raw: unknown): VcpMemorySearchInput {
 			out.metaThinking = normalized;
 		}
 	}
+	if (obj.conversation !== undefined) {
+		if (!Array.isArray(obj.conversation)) {
+			throw new VcpBridgeProtocolError("conversation 必须是消息数组");
+		}
+		if (obj.conversation.length > VCP_BRIDGE_LIMITS.maxConversationMessages) {
+			throw new VcpBridgeProtocolError(
+				`conversation 最多允许 ${VCP_BRIDGE_LIMITS.maxConversationMessages} 条消息`,
+			);
+		}
+		const normalizedConv: VcpMemoryConversationMessage[] = [];
+		for (const item of obj.conversation) {
+			const msg = asPlainObject(item, "conversation 消息");
+			if (
+				msg.role !== "user" &&
+				msg.role !== "assistant" &&
+				msg.role !== "system"
+			) {
+				throw new VcpBridgeProtocolError(
+					"conversation[].role 必须是 user、assistant 或 system",
+				);
+			}
+			if (typeof msg.content !== "string") {
+				throw new VcpBridgeProtocolError("conversation[].content 必须是字符串");
+			}
+			const content = msg.content
+				.trim()
+				.slice(0, VCP_BRIDGE_LIMITS.maxConversationMessageLength);
+			if (content) {
+				normalizedConv.push({ role: msg.role, content });
+			}
+		}
+		if (normalizedConv.length > 0) {
+			out.conversation = normalizedConv;
+		}
+	}
 	return out;
 }
 
@@ -767,6 +814,27 @@ export function parseVcpOneRingReadInput(raw: unknown): VcpOneRingReadInput {
 			1,
 			VCP_BRIDGE_LIMITS.maxOneRingLimit,
 		);
+	}
+	if (obj.sinceId !== undefined) {
+		out.sinceId = asBoundedInt(
+			obj.sinceId,
+			"sinceId",
+			0,
+			Number.MAX_SAFE_INTEGER,
+		);
+	}
+	if (
+		obj.excludeSource !== undefined &&
+		obj.excludeSource !== null &&
+		obj.excludeSource !== ""
+	) {
+		if (typeof obj.excludeSource !== "string") {
+			throw new VcpBridgeProtocolError("excludeSource 必须是字符串");
+		}
+		const excludeSource = obj.excludeSource.trim().slice(0, 64);
+		if (excludeSource) {
+			out.excludeSource = excludeSource;
+		}
 	}
 	return out;
 }

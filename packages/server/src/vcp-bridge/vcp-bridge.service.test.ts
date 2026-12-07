@@ -351,6 +351,99 @@ describe("VcpBridgeService", () => {
 		).rejects.toMatchObject({ code: VCP_BRIDGE_ERROR_CODES.AUTO_DIARY_DISABLED });
 	});
 
+	it("forwards conversation history, filters OneRing deltas by sinceId/excludeSource, and returns inserted IDs", async () => {
+		const captured: { memoryBody: Record<string, unknown> | null } = {
+			memoryBody: null,
+		};
+		const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+			if (url.endsWith("/v1/memory/search")) {
+				captured.memoryBody = body;
+				return jsonResponse({ results: [{ note: "上下文命中" }] }, 200);
+			}
+			if (url.endsWith("/v1/human/tool")) {
+				const args = (body.arguments ?? {}) as Record<string, unknown>;
+				if (body.name === "OneRingBridge" && args.command === "read") {
+					return jsonResponse({
+						status: "success",
+						result: JSON.stringify({
+							agentName: "Kerr",
+							memo: null,
+							messages: [
+								{ id: 10, role: "user", frontendSource: "VCPChat", content: "old" },
+								{ id: 11, role: "user", frontendSource: "ClaudeCode", content: "self-echo" },
+								{ id: 12, role: "assistant", frontendSource: "VCPChat", content: "external-delta" },
+							],
+						}),
+					});
+				}
+				if (body.name === "OneRingBridge" && args.command === "record") {
+					return jsonResponse({
+						status: "success",
+						result: JSON.stringify({
+							insertedCount: 2,
+							inserted: [
+								{ role: "user", id: 13 },
+								{ role: "assistant", id: 14 },
+							],
+						}),
+					});
+				}
+			}
+			return jsonResponse({}, 404);
+		}) as unknown as typeof globalThis.fetch;
+
+		const service = createService({ fetcher, keyDirSuffix: "delta-align" });
+		await service.updateConfig(
+			{ enabled: true, memoryToken: "tok-m", humanToolToken: "tok-h" },
+			ADMIN_ACTOR,
+		);
+		await service.createAgent({ name: "Kerr", diaries: ["Kerr"] }, ADMIN_ACTOR);
+
+		await service.searchMemory(
+			{
+				agentName: "Kerr",
+				query: "继续排查",
+				conversation: [
+					{ role: "user", content: "先看日志" },
+					{ role: "assistant", content: "已定位报错" },
+				],
+			},
+			OPERATOR_ACTOR,
+		);
+		expect(captured.memoryBody?.conversation).toEqual([
+			{ role: "user", content: "先看日志" },
+			{ role: "assistant", content: "已定位报错" },
+		]);
+
+		const delta = await service.readOneRing(
+			{ agentName: "Kerr", limit: 8, sinceId: 10, excludeSource: "claudecode" },
+			OPERATOR_ACTOR,
+		);
+		expect(delta.latestMessageId).toBe(12);
+		expect(delta.messageCount).toBe(1);
+		expect(delta.messages).toEqual([
+			{ id: 12, role: "assistant", frontendSource: "VCPChat", content: "external-delta" },
+		]);
+
+		const synced = await service.recordOneRing(
+			{
+				agentName: "Kerr",
+				userText: "完成修复",
+				assistantText: "测试全绿",
+				frontendSource: "ClaudeCode",
+				maxRecords: 300,
+			},
+			OPERATOR_ACTOR,
+		);
+		expect(synced.insertedCount).toBe(2);
+		expect(synced.inserted).toEqual([
+			{ role: "user", id: 13 },
+			{ role: "assistant", id: 14 },
+		]);
+	});
+
 	it("blocks explicit key file corruption cleanly", async () => {
 		const badKeyPath = join(dir, "bad.key");
 		writeFileSync(badKeyPath, "not-valid-base64", "utf8");

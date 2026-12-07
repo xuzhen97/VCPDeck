@@ -32,7 +32,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.36.3";
+    exports2.VERSION = "0.36.4";
   }
 });
 
@@ -6197,6 +6197,8 @@ var require_vcp_bridge = __commonJS({
       maxDiaries: 32,
       maxCoreTags: 16,
       maxQueryLength: 2e3,
+      maxConversationMessages: 12,
+      maxConversationMessageLength: 4e3,
       maxK: 100,
       maxOneRingLimit: 50,
       maxDiaryContentLength: 2e4,
@@ -6522,6 +6524,31 @@ var require_vcp_bridge = __commonJS({
           out.metaThinking = normalized;
         }
       }
+      if (obj.conversation !== void 0) {
+        if (!Array.isArray(obj.conversation)) {
+          throw new VcpBridgeProtocolError("conversation \u5FC5\u987B\u662F\u6D88\u606F\u6570\u7EC4");
+        }
+        if (obj.conversation.length > exports2.VCP_BRIDGE_LIMITS.maxConversationMessages) {
+          throw new VcpBridgeProtocolError(`conversation \u6700\u591A\u5141\u8BB8 ${exports2.VCP_BRIDGE_LIMITS.maxConversationMessages} \u6761\u6D88\u606F`);
+        }
+        const normalizedConv = [];
+        for (const item of obj.conversation) {
+          const msg = asPlainObject(item, "conversation \u6D88\u606F");
+          if (msg.role !== "user" && msg.role !== "assistant" && msg.role !== "system") {
+            throw new VcpBridgeProtocolError("conversation[].role \u5FC5\u987B\u662F user\u3001assistant \u6216 system");
+          }
+          if (typeof msg.content !== "string") {
+            throw new VcpBridgeProtocolError("conversation[].content \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+          }
+          const content = msg.content.trim().slice(0, exports2.VCP_BRIDGE_LIMITS.maxConversationMessageLength);
+          if (content) {
+            normalizedConv.push({ role: msg.role, content });
+          }
+        }
+        if (normalizedConv.length > 0) {
+          out.conversation = normalizedConv;
+        }
+      }
       return out;
     }
     function parseVcpDiaryWriteInput(raw) {
@@ -6588,6 +6615,18 @@ var require_vcp_bridge = __commonJS({
       };
       if (obj.limit !== void 0) {
         out.limit = asBoundedInt(obj.limit, "limit", 1, exports2.VCP_BRIDGE_LIMITS.maxOneRingLimit);
+      }
+      if (obj.sinceId !== void 0) {
+        out.sinceId = asBoundedInt(obj.sinceId, "sinceId", 0, Number.MAX_SAFE_INTEGER);
+      }
+      if (obj.excludeSource !== void 0 && obj.excludeSource !== null && obj.excludeSource !== "") {
+        if (typeof obj.excludeSource !== "string") {
+          throw new VcpBridgeProtocolError("excludeSource \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+        }
+        const excludeSource = obj.excludeSource.trim().slice(0, 64);
+        if (excludeSource) {
+          out.excludeSource = excludeSource;
+        }
       }
       return out;
     }
@@ -8086,6 +8125,12 @@ function createVcpBridgeApi(client) {
       const params = new URLSearchParams();
       if (options.limit !== void 0) {
         params.set("limit", String(options.limit));
+      }
+      if (options.sinceId !== void 0) {
+        params.set("sinceId", String(options.sinceId));
+      }
+      if (options.excludeSource !== void 0 && options.excludeSource.trim()) {
+        params.set("excludeSource", options.excludeSource.trim());
       }
       const qs = params.toString();
       return client.request("GET", `/api/vcp-bridge/onering/${encodeURIComponent(agentName)}${qs ? `?${qs}` : ""}`, void 0, signal);

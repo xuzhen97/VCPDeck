@@ -210,4 +210,86 @@ describe("vcpdeck vcp CLI command", () => {
 		expect(patchedBody).toEqual({ personaText: "我是 Kerr 。" });
 		expect(logs[0]).toContain("我是 Kerr 。");
 	});
+
+	it("passes metaThinking, coreTags, OneRing watermark filters and maxRecords in CLI commands", async () => {
+		let capturedMemoryBody: unknown = null;
+		let capturedReadUrl = "";
+		let capturedSyncBody: unknown = null;
+		let capturedAgentPatch: unknown = null;
+		const { port } = await listen(async (req, res) => {
+			let bodyStr = "";
+			for await (const chunk of req) bodyStr += chunk;
+			const parsed = bodyStr ? JSON.parse(bodyStr) : undefined;
+			res.setHeader("content-type", "application/json");
+			if (req.method === "POST" && req.url === "/api/vcp-bridge/memory/search") {
+				capturedMemoryBody = parsed;
+				res.end(JSON.stringify({ agentName: "Kerr", diaries: ["Kerr"], k: 5, associate: false, metaThinkingFallback: false, data: {} }));
+				return;
+			}
+			if (req.method === "GET" && req.url?.startsWith("/api/vcp-bridge/onering/Kerr")) {
+				capturedReadUrl = req.url;
+				res.end(JSON.stringify({ agentName: "Kerr", memo: null, messageCount: 0, latestMessageId: 42, messages: [] }));
+				return;
+			}
+			if (req.method === "POST" && req.url === "/api/vcp-bridge/onering/sync") {
+				capturedSyncBody = parsed;
+				res.end(JSON.stringify({ agentName: "Kerr", frontendSource: "ClaudeCode", insertedCount: 2, inserted: [{ role: "user", id: 43 }, { role: "assistant", id: 44 }], raw: {} }));
+				return;
+			}
+			if (req.method === "PATCH" && req.url === "/api/vcp-bridge/agents/Kerr") {
+				capturedAgentPatch = parsed;
+				res.end(JSON.stringify({ id: "vcp_ag_1", name: "Kerr", maid: "Kerr", diaries: [], defaultK: 5, defaultAssociate: false, coreTags: [], metaThinkingEnabled: true, metaThinkingPool: "core", metaThinkingGroup: true, personaText: null, autoDiaryEnabled: true, oneRingEnabled: true, oneRingReadLimit: 12, autoSyncProjectForgeReport: true, autoSyncA2aTask: false, enabled: true, createdAt: "", updatedAt: "" }));
+				return;
+			}
+			res.statusCode = 404;
+			res.end("{}");
+		});
+
+		const { paths, processEnv } = await fixture(port);
+		const logs: string[] = [];
+
+		await runVcpBridgeCommand(
+			"memory",
+			["测试检索", "--agent=Kerr", "--core-tags=VCPDeck,ADR", "--meta-pool=core", "--meta-group", "--json"],
+			{ paths, processEnv, log: (m) => logs.push(m) },
+		);
+		expect(capturedMemoryBody).toEqual({
+			query: "测试检索",
+			agentName: "Kerr",
+			coreTags: ["VCPDeck", "ADR"],
+			metaThinking: { pool: "core", group: true },
+		});
+
+		await runVcpBridgeCommand(
+			"onering",
+			["read", "Kerr", "--limit=8", "--since-id=40", "--exclude-source=ClaudeCode", "--json"],
+			{ paths, processEnv, log: (m) => logs.push(m) },
+		);
+		expect(capturedReadUrl).toBe("/api/vcp-bridge/onering/Kerr?limit=8&sinceId=40&excludeSource=ClaudeCode");
+
+		await runVcpBridgeCommand(
+			"onering",
+			["sync", "Kerr", "--user=u", "--assistant=a", "--source=ClaudeCode", "--max-records=300", "--json"],
+			{ paths, processEnv, log: (m) => logs.push(m) },
+		);
+		expect(capturedSyncBody).toEqual({
+			agentName: "Kerr",
+			userText: "u",
+			assistantText: "a",
+			frontendSource: "ClaudeCode",
+			maxRecords: 300,
+		});
+
+		await runVcpBridgeCommand(
+			"agents",
+			["update", "Kerr", "--meta-thinking", "--meta-pool=core", "--meta-group", "--onering-limit=12", "--json"],
+			{ paths, processEnv, log: (m) => logs.push(m) },
+		);
+		expect(capturedAgentPatch).toEqual({
+			metaThinkingEnabled: true,
+			metaThinkingPool: "core",
+			metaThinkingGroup: true,
+			oneRingReadLimit: 12,
+		});
+	});
 });

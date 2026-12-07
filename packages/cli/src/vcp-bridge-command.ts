@@ -36,27 +36,32 @@ function vcpUsage(): string {
 		"  vcpdeck vcp agents list [--enabled-only] [--q=<kw>] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
 		"  vcpdeck vcp agents get <idOrName> [--env=<name>] [--json]",
 		"  vcpdeck vcp agents create <name> [--maid=<maid>] [--diaries=<a,b>] [--core-tags=<a,b>] [--k=<n>]",
+		"      [--meta-thinking] [--meta-pool=<pool>] [--meta-group] [--onering-limit=<n>]",
 		"      [--persona=<text> | --persona-file=<path>] [--clean-persona] [--associate] [--no-auto-diary] [--no-onering] [--sync-a2a] [--no-sync-pf] [--env=<name>] [--json]",
 		"  vcpdeck vcp agents update <idOrName> [--name=<new>] [--maid=<maid>] [--diaries=<a,b>] [--core-tags=<a,b>] [--k=<n>]",
+		"      [--meta-thinking|--no-meta-thinking] [--meta-pool=<pool>|--clear-meta-pool] [--meta-group|--no-meta-group] [--onering-limit=<n>]",
 		"      [--persona=<text> | --persona-file=<path> | --clear-persona] [--clean-persona] [--associate|--no-associate] [--auto-diary|--no-auto-diary] [--onering|--no-onering] [--sync-a2a|--no-sync-a2a] [--sync-pf|--no-sync-pf] [--env=<name>] [--json]",
 		"  vcpdeck vcp agents delete <idOrName> [--env=<name>] [--json]",
-		"  vcpdeck vcp memory <query> [--agent=<name>] [--diaries=<a,b>] [--k=<n>] [--associate] [--env=<name>] [--json]",
+		"  vcpdeck vcp memory <query> [--agent=<name>] [--diaries=<a,b>] [--core-tags=<a,b>] [--k=<n>] [--associate]",
+		"      [--meta-thinking|--no-meta-thinking] [--meta-pool=<pool>] [--meta-group] [--env=<name>] [--json]",
 		"  vcpdeck vcp diary <agentName> (--content=<text> --tags=<a,b> | --update --target=<old> --replace=<new>)",
 		"      [--title=<t>] [--folder=<f>] [--date=<YYYY-MM-DD>] [--env=<name>] [--json]",
-		"  vcpdeck vcp onering read <agentName> [--limit=<n>] [--env=<name>] [--json]",
-		"  vcpdeck vcp onering sync <agentName> [--user=<text>] [--assistant=<text>] [--sender=<name>] [--source=<src>] [--env=<name>] [--json]",
+		"  vcpdeck vcp onering read <agentName> [--limit=<n>] [--since-id=<n>] [--exclude-source=<src>] [--env=<name>] [--json]",
+		"  vcpdeck vcp onering sync <agentName> [--user=<text>] [--assistant=<text>] [--sender=<name>] [--source=<src>] [--max-records=<n>] [--env=<name>] [--json]",
 	].join("\n");
 }
 
 function parseIntOption(
 	options: Record<string, string | true>,
 	name: string,
+	allowZero = false,
 ): number | undefined {
 	const raw = stringOption(options, name);
 	if (!raw) return undefined;
 	const n = Number.parseInt(raw, 10);
-	if (!Number.isInteger(n) || n <= 0) {
-		throw new Error(`--${name} 必须是正整数`);
+	const min = allowZero ? 0 : 1;
+	if (!Number.isInteger(n) || n < min) {
+		throw new Error(`--${name} 必须是${allowZero ? "非负" : "正"}整数`);
 	}
 	return n;
 }
@@ -344,11 +349,15 @@ async function runAgents(
 				"diaries",
 				"core-tags",
 				"k",
+				"meta-pool",
+				"onering-limit",
 				"persona",
 				"persona-file",
 			],
 			boolean: [
 				"associate",
+				"meta-thinking",
+				"meta-group",
 				"no-auto-diary",
 				"no-onering",
 				"sync-a2a",
@@ -387,7 +396,15 @@ async function runAgents(
 			...(parseIntOption(options, "k")
 				? { defaultK: parseIntOption(options, "k") }
 				: {}),
+			...(parseIntOption(options, "onering-limit")
+				? { oneRingReadLimit: parseIntOption(options, "onering-limit") }
+				: {}),
 			...(options.associate ? { defaultAssociate: true } : {}),
+			...(options["meta-thinking"] ? { metaThinkingEnabled: true } : {}),
+			...(stringOption(options, "meta-pool")
+				? { metaThinkingPool: stringOption(options, "meta-pool") }
+				: {}),
+			...(options["meta-group"] ? { metaThinkingGroup: true } : {}),
 			...(options["no-auto-diary"] ? { autoDiaryEnabled: false } : {}),
 			...(options["no-onering"] ? { oneRingEnabled: false } : {}),
 			...(options["sync-a2a"] ? { autoSyncA2aTask: true } : {}),
@@ -414,12 +431,19 @@ async function runAgents(
 				"diaries",
 				"core-tags",
 				"k",
+				"meta-pool",
+				"onering-limit",
 				"persona",
 				"persona-file",
 			],
 			boolean: [
 				"associate",
 				"no-associate",
+				"meta-thinking",
+				"no-meta-thinking",
+				"meta-group",
+				"no-meta-group",
+				"clear-meta-pool",
 				"auto-diary",
 				"no-auto-diary",
 				"onering",
@@ -465,8 +489,20 @@ async function runAgents(
 				? { coreTags: splitCsv(stringOption(options, "core-tags")) }
 				: {}),
 			...(parseIntOption(options, "k") ? { defaultK: parseIntOption(options, "k") } : {}),
+			...(parseIntOption(options, "onering-limit")
+				? { oneRingReadLimit: parseIntOption(options, "onering-limit") }
+				: {}),
 			...(options.associate ? { defaultAssociate: true } : {}),
 			...(options["no-associate"] ? { defaultAssociate: false } : {}),
+			...(options["meta-thinking"] ? { metaThinkingEnabled: true } : {}),
+			...(options["no-meta-thinking"] ? { metaThinkingEnabled: false } : {}),
+			...(options["clear-meta-pool"]
+				? { metaThinkingPool: null }
+				: stringOption(options, "meta-pool")
+					? { metaThinkingPool: stringOption(options, "meta-pool") }
+					: {}),
+			...(options["meta-group"] ? { metaThinkingGroup: true } : {}),
+			...(options["no-meta-group"] ? { metaThinkingGroup: false } : {}),
 			...(options["auto-diary"] ? { autoDiaryEnabled: true } : {}),
 			...(options["no-auto-diary"] ? { autoDiaryEnabled: false } : {}),
 			...(options.onering ? { oneRingEnabled: true } : {}),
@@ -513,11 +549,24 @@ async function runMemory(
 ): Promise<void> {
 	const log = context.log ?? console.log;
 	const { positionals, options } = parseCommandArgs(argv, {
-		value: ["env", "environment", "agent", "diaries", "k"],
-		boolean: ["associate", "json"],
+		value: ["env", "environment", "agent", "diaries", "core-tags", "k", "meta-pool"],
+		boolean: ["associate", "meta-thinking", "no-meta-thinking", "meta-group", "json"],
 	});
 	const query = positionals.join(" ").trim();
 	if (!query) throw new Error("用法: vcpdeck vcp memory <query> [options]");
+	const metaPool = stringOption(options, "meta-pool");
+	const metaGroup = options["meta-group"] === true;
+	let metaThinking: VcpMemorySearchInput["metaThinking"];
+	if (options["no-meta-thinking"]) {
+		metaThinking = false;
+	} else if (metaPool || metaGroup) {
+		metaThinking = {
+			...(metaPool ? { pool: metaPool } : {}),
+			...(metaGroup ? { group: true } : {}),
+		};
+	} else if (options["meta-thinking"]) {
+		metaThinking = true;
+	}
 	const input: VcpMemorySearchInput = {
 		query,
 		...(stringOption(options, "agent")
@@ -526,10 +575,14 @@ async function runMemory(
 		...(splitCsv(stringOption(options, "diaries"))
 			? { diaries: splitCsv(stringOption(options, "diaries")) }
 			: {}),
+		...(splitCsv(stringOption(options, "core-tags"))
+			? { coreTags: splitCsv(stringOption(options, "core-tags")) }
+			: {}),
 		...(parseIntOption(options, "k")
 			? { k: parseIntOption(options, "k") }
 			: {}),
 		...(options.associate ? { associate: true } : {}),
+		...(metaThinking !== undefined ? { metaThinking } : {}),
 	};
 	const client = await connectClient(options, context);
 	const result = await client.vcpBridge.searchMemory(input);
@@ -601,7 +654,7 @@ async function runOneRing(
 
 	if (action === "read") {
 		const { positionals, options } = parseCommandArgs(rest, {
-			value: ["env", "environment", "limit"],
+			value: ["env", "environment", "limit", "since-id", "exclude-source"],
 			boolean: ["json"],
 		});
 		const agentName = positionals[0];
@@ -609,6 +662,8 @@ async function runOneRing(
 		const client = await connectClient(options, context);
 		const res = await client.vcpBridge.readOneRing(agentName, {
 			limit: parseIntOption(options, "limit"),
+			sinceId: parseIntOption(options, "since-id", true),
+			excludeSource: stringOption(options, "exclude-source"),
 		});
 		if (options.json) {
 			log(JSON.stringify(res, null, 2));
@@ -629,11 +684,12 @@ async function runOneRing(
 
 	if (action === "sync") {
 		const { positionals, options } = parseCommandArgs(rest, {
-			value: ["env", "environment", "user", "assistant", "sender", "source"],
+			value: ["env", "environment", "user", "assistant", "sender", "source", "max-records"],
 			boolean: ["json"],
 		});
 		const agentName = positionals[0];
 		if (!agentName) throw new Error("用法: vcpdeck vcp onering sync <agentName> ...");
+		const maxRecords = parseIntOption(options, "max-records");
 		const input: VcpOneRingSyncInput = {
 			agentName,
 			...(stringOption(options, "user")
@@ -648,6 +704,7 @@ async function runOneRing(
 			...(stringOption(options, "source")
 				? { frontendSource: stringOption(options, "source") }
 				: {}),
+			...(maxRecords !== undefined ? { maxRecords } : {}),
 		};
 		const client = await connectClient(options, context);
 		const res = await client.vcpBridge.recordOneRing(input);

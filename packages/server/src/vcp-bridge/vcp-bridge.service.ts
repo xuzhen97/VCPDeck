@@ -1005,6 +1005,9 @@ export class VcpBridgeService {
 			if (bindingInfo.metaThinkingGroup) mt.group = true;
 			body.metaThinking = Object.keys(mt).length > 0 ? mt : true;
 		}
+		if (input.conversation && input.conversation.length > 0) {
+			body.conversation = input.conversation;
+		}
 
 		const endpoint = `${row.vcpUrl.replace(/\/+$/, "")}/v1/memory/search`;
 		const postSearch = (payload: Record<string, unknown>) =>
@@ -1182,9 +1185,31 @@ export class VcpBridgeService {
 			10_000,
 		);
 		const parsed = unwrapToolPayload(raw) as Record<string, unknown> | null;
-		const messages = Array.isArray(parsed?.messages)
+		const rawMessages = Array.isArray(parsed?.messages)
 			? (parsed.messages as VcpOneRingReadResult["messages"])
 			: [];
+		const latestMessageId = rawMessages.reduce((maxId, msg) => {
+			const id = Number(msg?.id);
+			return Number.isSafeInteger(id) && id > maxId ? id : maxId;
+		}, 0);
+		const excludeLower = input.excludeSource?.trim().toLowerCase();
+		const messages = rawMessages.filter((msg) => {
+			if (input.sinceId !== undefined) {
+				const id = Number(msg?.id);
+				if (!Number.isSafeInteger(id) || id <= input.sinceId) {
+					return false;
+				}
+			}
+			if (excludeLower) {
+				const src = String(msg?.frontendSource ?? "")
+					.trim()
+					.toLowerCase();
+				if (src === excludeLower) {
+					return false;
+				}
+			}
+			return true;
+		});
 		const rawMemo = parsed?.memo as Record<string, unknown> | null | undefined;
 		return {
 			agentName: typeof parsed?.agentName === "string" ? parsed.agentName : target,
@@ -1203,10 +1228,8 @@ export class VcpBridgeService {
 									: null,
 						}
 					: null,
-			messageCount:
-				typeof parsed?.messageCount === "number"
-					? parsed.messageCount
-					: messages.length,
+			messageCount: messages.length,
+			latestMessageId,
 			messages,
 		};
 	}
@@ -1253,11 +1276,24 @@ export class VcpBridgeService {
 			15_000,
 		);
 		const parsed = unwrapToolPayload(raw) as Record<string, unknown> | null;
+		const inserted = Array.isArray(parsed?.inserted)
+			? (parsed.inserted as Array<{ role?: unknown; id?: unknown }>)
+					.filter(
+						(item) =>
+							typeof item?.role === "string" &&
+							(typeof item?.id === "number" || typeof item?.id === "string"),
+					)
+					.map((item) => ({
+						role: item.role as string,
+						id: item.id as number | string,
+					}))
+			: undefined;
 		return {
 			agentName: target,
 			frontendSource,
 			insertedCount:
 				typeof parsed?.insertedCount === "number" ? parsed.insertedCount : 0,
+			...(inserted ? { inserted } : {}),
 			raw: parsed ?? raw,
 		};
 	}

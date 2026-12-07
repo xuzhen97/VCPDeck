@@ -63,6 +63,21 @@ export function buildVcpBridgeBuiltinSpecs(
 					metaThinking: {
 						description: "可选：MetaThinking 配置对象或布尔开关",
 					},
+					conversation: {
+						type: "array",
+						description: "可选：近期对话历史消息（user/assistant/system），用于上下文混合召回",
+						items: {
+							type: "object",
+							required: ["role", "content"],
+							properties: {
+								role: {
+									type: "string",
+									enum: ["user", "assistant", "system"],
+								},
+								content: { type: "string" },
+							},
+						},
+					},
 				},
 			},
 			handler: async (args, actor) => {
@@ -114,6 +129,14 @@ export function buildVcpBridgeBuiltinSpecs(
 				properties: {
 					agentName: { type: "string", description: "目标 VCP Agent 名称" },
 					limit: { type: "integer", description: "返回条数（1..50）" },
+					sinceId: {
+						type: "integer",
+						description: "可选：仅返回 id 大于该水位的跨端增量消息",
+					},
+					excludeSource: {
+						type: "string",
+						description: "可选：过滤指定 frontendSource（避免本端消息回声）",
+					},
 				},
 			},
 			handler: async (args, actor) => {
