@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "vcpdeck-studio": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/dist/server.cjs"
+      ],
+      "env": {
+        "VCPDECK_STUDIO_ROOT": "${PLUGIN_ROOT}"
+      }
+    }
+  }
+}

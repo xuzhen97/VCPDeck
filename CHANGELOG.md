@@ -2,6 +2,16 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
+## [Unreleased]
+
+### Added
+
+- **新增 Antigravity 原生插件 `@vcpdeck/agy-plugin`（`vcpdeck-studio`，[`packages/agy-plugin`](packages/agy-plugin/package.json)）**：
+  - 复用 `vcpdeck` CLI 默认环境与 Bearer/Env 凭据配置（[`env-client.ts`](packages/agy-plugin/src/core/env-client.ts)），无需重复配置 VCPToolBox 上游密钥；
+  - 新增 Stdio MCP Server 与 MCP App 侧栏面板 `VCP Agents (Deck)`（[`server.ts`](packages/agy-plugin/src/mcp/server.ts)、[`app.ts`](packages/agy-plugin/ui/src/app.ts)），提供 `vcp_open_agents_panel`、`vcp_agents`、`vcp_memory_search`、`vcp_diary_write`、`vcp_onering_read`、`vcp_onering_sync`、`vcp_topics` 与 UI 只读/切换/话题整理/脱敏调用实况面板；
+  - 新增 `SessionStart`、`PreInvocation`、`Stop` 三个非阻塞生命周期 Hook（`packages/agy-plugin/src/hooks/`），实现 SWR 角色人设注入、多窗口严格会话归属隔离、5 轮滑窗 `skipKeys` 记忆去重与 `metaFormula` 注入、OneRing 水位增量读取与防回声脱水回写，以及左栏 `[Agent名]` 前缀同步；
+  - 支持 `pnpm --filter @vcpdeck/agy-plugin build`（`esbuild` 独立打包至 `dist/bundle/`）、`install:local` 本地安装与 [`inject-version.cjs`](scripts/build/inject-version.cjs) 版本同步；更新 [`vcp-toolbox-bridge.md`](docs/design/vcp-toolbox-bridge.md) 接入参考说明。
+
 ## [0.36.4] - 2026-12-08
 
 ### Added

@@ -1,0 +1,20 @@
+{
+  "name": "vcpdeck-studio",
+  "displayName": "VCPDeck Agent Studio",
+  "version": "0.36.4",
+  "description": "基于 VCPDeck 控制面的 Antigravity 多角色与记忆协作插件：复用 VCPDeck 环境与鉴权，提供 VCP Agents 侧栏切换、RiverMemo 被动/主动召回、MetaThinking 推理链、OneRing 水位增量互通、DailyNote 写入、多色话题台账与本地调用实况。",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "xuzhen97",
+    "url": "https://github.com/xuzhen97/VCPDeck"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xuzhen97/VCPDeck"
+  },
+  "suggestedPrompts": [
+    "打开右侧 VCP Agents (Deck) 面板，查看 VCPDeck 连通状态并切换当前激活角色",
+    "检索当前角色绑定的 RiverMemo 日记，回顾最近的工程决策与推理链",
+    "查看当前角色最近的 OneRing 跨端流水，并同步左侧话题前缀"
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "name": "@vcpdeck/agy-plugin",
+  "version": "0.36.4",
+  "private": true,
+  "type": "module",
+  "main": "./dist/mcp/server.js",
+  "scripts": {
+    "build": "tsc && node scripts/bundle.mjs",
+    "test": "vitest run",
+    "install:local": "node scripts/install-local.mjs"
+  },
+  "dependencies": {
+    "@vcpdeck/sdk": "workspace:*",
+    "@vcpdeck/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.0.0",
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.24.2",
+    "vitest": "^3.2.7"
+  }
+}

@@ -18,7 +18,7 @@ if (!version || !/^\d+\.\d+\.\d+$/.test(version)) {
 }
 
 try {
-	const packageNames = ["shared", "sdk", "cli", "vcp-plugin"];
+	const packageNames = ["shared", "sdk", "cli", "vcp-plugin", "agy-plugin"];
 	for (const name of packageNames) {
 		const target = path.resolve(__dirname, `../../packages/${name}/package.json`);
 		const manifest = JSON.parse(fs.readFileSync(target, "utf8"));
@@ -49,6 +49,19 @@ try {
 		if (plugin.name === "VCPDeckBridge") plugin.version = version;
 	}
 	fs.writeFileSync(pluginIndexPath, `${JSON.stringify(pluginIndex, null, 2)}\n`);
+
+	const agyPluginManifestPath = path.resolve(
+		__dirname,
+		"../../packages/agy-plugin/plugin/plugin.json",
+	);
+	if (fs.existsSync(agyPluginManifestPath)) {
+		const agyManifest = JSON.parse(fs.readFileSync(agyPluginManifestPath, "utf8"));
+		agyManifest.version = version;
+		fs.writeFileSync(
+			agyPluginManifestPath,
+			`${JSON.stringify(agyManifest, null, 2)}\n`,
+		);
+	}
 
 	const target = path.resolve(__dirname, "../../packages/shared/src/version.ts");
 	const content = `/**

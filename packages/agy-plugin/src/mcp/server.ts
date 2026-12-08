@@ -1,0 +1,1287 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve, dirname } from "node:path";
+import * as readline from "node:readline";
+import type { VcpDeckClient } from "@vcpdeck/sdk";
+import type {
+	VcpAgentBindingInfo,
+	VcpBridgeHealthStatus,
+	VcpOneRingReadResult,
+} from "@vcpdeck/shared";
+import { buildAgentContextBlock } from "../core/context-builder.js";
+import {
+	type AntigravityConversationRecord,
+	agentTopicTag,
+	callConversationService,
+	getConversationServiceAuth,
+	isConversationOwnedByAgent,
+} from "../core/conversation-service.js";
+import {
+	type DeckEnvSummary,
+	resolveDeckClient,
+	withTimeout,
+} from "../core/env-client.js";
+import {
+	appendToolCallRecord,
+	DEFAULT_TOPIC_CATEGORIES,
+	deleteTopic,
+	formatAgentTitle,
+	getToolCallRecordById,
+	listToolCallRecords,
+	listTopicsByAgent,
+	loadCachedAgents,
+	loadSettings,
+	saveCachedAgents,
+	saveSettings,
+	type StudioSettings,
+	type StudioTopic,
+	updateTopic,
+	upsertCachedAgent,
+	upsertTopic,
+} from "../core/studio-store.js";
+import { clampText, matchBinding } from "../core/transcript-parser.js";
+
+const SERVER_INFO = { name: "vcpdeck-studio", version: "0.36.4" };
+const PROTOCOL_VERSION = "2024-11-05";
+const APP_URI = "ui://vcpdeck-studio/app.html";
+
+/** MCP Tool 元数据与调用结果。 */
+export interface McpToolResult {
+	isError?: boolean;
+	content: Array<{ type: "text"; text: string }>;
+	structuredContent?: Record<string, unknown>;
+}
+
+/** `vcpdeck-studio` MCP 服务依赖注入接口（便于单测 mock）。 */
+export interface StudioServerDeps {
+	dataDir?: string;
+	appHtmlPath?: string;
+	processEnv?: NodeJS.ProcessEnv;
+	resolveClient?: () => Promise<{ client: VcpDeckClient; summary: DeckEnvSummary }>;
+}
+
+interface McpToolDef {
+	name: string;
+	title?: string;
+	description: string;
+	inputSchema: Record<string, unknown>;
+	_meta?: Record<string, unknown>;
+}
+
+const APP_ONLY_META = { ui: { visibility: ["app"] } };
+
+const TOOLS: McpToolDef[] = [
+	{
+		name: "vcp_open_agents_panel",
+		title: "VCP Agents (Deck)",
+		description:
+			"打开或刷新基于 VCPDeck 的 VCP Agents 交互式侧边面板，切换当前角色、查看人设策略、OneRing 流水、话题台账与调用实况。",
+		inputSchema: { type: "object", properties: {}, additionalProperties: false },
+		_meta: {
+			ui: { resourceUri: APP_URI },
+			"com.google.antigravity/ui": {
+				entrypoints: [
+					{ type: "aux_pane", title: "VCP Agents (Deck)" },
+					{ type: "global", title: "VCP Agents (Deck)" },
+				],
+			},
+		},
+	},
+	{
+		name: "vcp_agents",
+		description:
+			"只读查询 VCPDeck 托管的已启用 VCP Agent 绑定清单、日记本、元思考策略与人设提示词（personaText）。",
+		inputSchema: {
+			type: "object",
+			properties: {
+				agentName: {
+					type: "string",
+					description: "可选：指定 VCP Agent 名称、maid 或 ID；不传列出全部已启用绑定",
+				},
+			},
+			additionalProperties: false,
+		},
+	},
+	{
+		name: "vcp_memory_search",
+		description:
+			"经 VCPDeck 控制面检索 RiverMemo 长期日记记忆（自动补齐 agentName 绑定的日记本、coreTags 与 MetaThinking 策略）。",
+		inputSchema: {
+			type: "object",
+			required: ["query"],
+			properties: {
+				query: { type: "string", description: "语义检索文本" },
+				agentName: { type: "string", description: "建议显式传入所属 VCP Agent 名称" },
+				diaries: { type: "array", items: { type: "string" } },
+				k: { type: "integer", minimum: 1, maximum: 100 },
+				associate: { type: "boolean" },
+				coreTags: { type: "array", items: { type: "string" }, maxItems: 16 },
+				metaThinking: {
+					description: "可选：布尔值或 { pool?: string, group?: boolean }",
+				},
+				conversation: {
+					type: "array",
+					items: {
+						type: "object",
+						required: ["role", "content"],
+						properties: {
+							role: { type: "string", enum: ["user", "assistant", "system"] },
+							content: { type: "string" },
+						},
+					},
+				},
+			},
+			additionalProperties: false,
+		},
+	},
+	{
+		name: "vcp_diary_write",
+		description:
+			"经 VCPDeck 控制面创建或更新 DailyNote 长期日记（遵循 autoDiaryEnabled 门禁）。",
+		inputSchema: {
+			type: "object",
+			required: ["agentName"],
+			properties: {
+				agentName: { type: "string", description: "目标 VCP Agent 名称" },
+				mode: { type: "string", enum: ["create", "update"] },
+				folder: { type: "string" },
+				date: { type: "string" },
+				title: { type: "string" },
+				content: { type: "string" },
+				tags: { type: "array", items: { type: "string" } },
+				target: { type: "string" },
+				replace: { type: "string" },
+			},
+			additionalProperties: false,
+		},
+	},
+	{
+		name: "vcp_onering_read",
+		description:
+			"读取目标 VCP Agent 的 OneRing 跨端流水与摘要（支持 sinceId 增量水位与 excludeSource 过滤）。",
+		inputSchema: {
+			type: "object",
+			properties: {
+				agentName: { type: "string", description: "目标 VCP Agent 名称（不传用当前激活角色）" },
+				limit: { type: "integer", minimum: 1, maximum: 50 },
+				sinceId: { type: "integer", minimum: 0 },
+				excludeSource: { type: "string" },
+			},
+			additionalProperties: false,
+		},
+	},
+	{
+		name: "vcp_onering_sync",
+		description:
+			"向目标 VCP Agent 的 OneRing 同步一条精炼回合摘要（默认 frontendSource=\"Antigravity\"，返回 inserted 行 ID）。",
+		inputSchema: {
+			type: "object",
+			properties: {
+				agentName: { type: "string", description: "目标 VCP Agent 名称（不传用当前激活角色）" },
+				userText: { type: "string" },
+				assistantText: { type: "string" },
+				senderName: { type: "string" },
+				frontendSource: { type: "string" },
+				maxRecords: { type: "integer", minimum: 10, maximum: 1000 },
+			},
+			additionalProperties: false,
+		},
+	},
+	{
+		name: "vcp_topics",
+		description:
+			"管理本地多角色话题台账（5 色分类、备注、防误删保护）并同步 Antigravity 左栏 `[AgentName]` 标题。",
+		inputSchema: {
+			type: "object",
+			required: ["action"],
+			properties: {
+				action: {
+					type: "string",
+					enum: [
+						"list",
+						"create",
+						"register",
+						"sync",
+						"rename",
+						"update",
+						"pin",
+						"archive",
+						"delete",
+					],
+				},
+				agentName: { type: "string" },
+				conversationId: { type: "string" },
+				title: { type: "string" },
+				categoryId: {
+					type: "string",
+					enum: ["", "project", "knowledge", "pending", "pinned", "archived"],
+				},
+				note: { type: "string" },
+				deleteProtected: { type: "boolean" },
+				leftSynced: { type: "boolean" },
+				items: { type: "array", items: { type: "object" } },
+				value: { type: "boolean" },
+			},
+			additionalProperties: false,
+		},
+	},
+	// ── App-Only UI Tools (hidden from model) ──
+	{
+		name: "vcpdeck_studio_get_state",
+		description: "App-only: 读取 VCPDeck 连接摘要、健康探活、角色列表与本地状态。",
+		inputSchema: {
+			type: "object",
+			properties: { skipHealth: { type: "boolean" } },
+			additionalProperties: false,
+		},
+		_meta: APP_ONLY_META,
+	},
+	{
+		name: "vcpdeck_studio_activate_agent",
+		description: "App-only: 切换当前默认激活角色并构建注入上下文。",
+		inputSchema: {
+			type: "object",
+			properties: {
+				agentName: { type: "string" },
+				accentColor: { type: "string" },
+				defaultUserName: { type: "string" },
+			},
+			additionalProperties: false,
+		},
+		_meta: APP_ONLY_META,
+	},
+	{
+		name: "vcpdeck_studio_get_onering",
+		description: "App-only: 预览当前角色 OneRing 跨端流水。",
+		inputSchema: {
+			type: "object",
+			properties: { agentName: { type: "string" }, limit: { type: "integer" } },
+			additionalProperties: false,
+		},
+		_meta: APP_ONLY_META,
+	},
+	{
+		name: "vcpdeck_studio_list_tool_calls",
+		description: "App-only: 查询本地记录的 VCP 工具调用实况。",
+		inputSchema: {
+			type: "object",
+			properties: {
+				limit: { type: "integer" },
+				agentName: { type: "string" },
+				status: { type: "string", enum: ["all", "success", "failure"] },
+				includeOneRing: { type: "boolean" },
+				search: { type: "string" },
+			},
+			additionalProperties: false,
+		},
+		_meta: APP_ONLY_META,
+	},
+	{
+		name: "vcpdeck_studio_get_tool_call_detail",
+		description: "App-only: 获取单条本地调用实况完整预览。",
+		inputSchema: {
+			type: "object",
+			required: ["id"],
+			properties: { id: { type: "string" } },
+			additionalProperties: false,
+		},
+		_meta: APP_ONLY_META,
+	},
+	{
+		name: "vcpdeck_studio_list_topics",
+		description: "App-only: 按角色与筛选条件读取话题台账。",
+		inputSchema: {
+			type: "object",
+			properties: {
+				agentName: { type: "string" },
+				includeArchived: { type: "boolean" },
+			},
+			additionalProperties: false,
+		},
+		_meta: APP_ONLY_META,
+	},
+	{
+		name: "vcpdeck_studio_create_topic",
+		description: "App-only: 通过 Antigravity ConversationService 新建指定角色会话。",
+		inputSchema: {
+			type: "object",
+			required: ["agentName"],
+			properties: {
+				agentName: { type: "string" },
+				title: { type: "string" },
+				categoryId: { type: "string" },
+				note: { type: "string" },
+				initialPrompt: { type: "string" },
+			},
+			additionalProperties: false,
+		},
+		_meta: APP_ONLY_META,
+	},
+	{
+		name: "vcpdeck_studio_update_topic",
+		description: "App-only: 更新话题标题/分类/备注/置顶/归档并同步左栏。",
+		inputSchema: {
+			type: "object",
+			required: ["conversationId"],
+			properties: {
+				conversationId: { type: "string" },
+				title: { type: "string" },
+				categoryId: { type: "string" },
+				note: { type: "string" },
+				pinned: { type: "boolean" },
+				archived: { type: "boolean" },
+				deleteProtected: { type: "boolean" },
+			},
+			additionalProperties: false,
+		},
+		_meta: APP_ONLY_META,
+	},
+	{
+		name: "vcpdeck_studio_delete_topic",
+		description: "App-only: 删除本地话题条目。",
+		inputSchema: {
+			type: "object",
+			required: ["conversationId"],
+			properties: {
+				conversationId: { type: "string" },
+				force: { type: "boolean" },
+			},
+			additionalProperties: false,
+		},
+		_meta: APP_ONLY_META,
+	},
+];
+
+function resolveDefaultAppHtmlPath(): string {
+	const root = (process.env.VCPDECK_STUDIO_ROOT || "").trim();
+	if (root) {
+		const candidate = join(root, "dist", "app.html");
+		if (existsSync(candidate)) return candidate;
+	}
+	const entryDir =
+		typeof __dirname === "string"
+			? __dirname
+			: process.argv[1]
+				? dirname(resolve(process.argv[1]))
+				: process.cwd();
+	const sibling = resolve(entryDir, "app.html");
+	if (existsSync(sibling)) return sibling;
+	return resolve(entryDir, "..", "..", "dist", "app.html");
+}
+
+function formatConvItem(conv: AntigravityConversationRecord) {
+	const title = String(
+		conv.annotations?.title || conv.state?.summary || "(未命名话题)",
+	).trim();
+	return {
+		id: String(conv.id || ""),
+		title,
+		pinned: Boolean(conv.annotations?.pinned),
+		archived: Boolean(conv.annotations?.archived),
+		updateTime: conv.state?.updateTime || conv.metadata?.createTime || "",
+	};
+}
+
+/** 创建可测试的 VCPDeck Studio MCP 消息处理器。 */
+export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
+	const processEnv = deps.processEnv ?? process.env;
+	const dataDir = deps.dataDir;
+	const appHtmlPath = deps.appHtmlPath ?? resolveDefaultAppHtmlPath();
+
+	const getClient = async () => {
+		if (deps.resolveClient) return deps.resolveClient();
+		return resolveDeckClient({ processEnv });
+	};
+
+	const syncAgentTopicsWithIde = async (
+		agentName: string,
+		includeArchived = false,
+	) => {
+		const auth = getConversationServiceAuth(processEnv);
+		if (auth.available && agentName) {
+			try {
+				const list = await callConversationService<{
+					conversations?: AntigravityConversationRecord[];
+				}>(
+					"ListConversations",
+					{ pageSize: 100, includeArchived: true },
+					{ timeoutMs: 3000, processEnv },
+				);
+				for (const conv of list?.conversations ?? []) {
+					if (isConversationOwnedByAgent(conv, agentName) && conv.id) {
+						const item = formatConvItem(conv);
+						upsertTopic(
+							{
+								id: item.id,
+								agentName,
+								title: item.title,
+								pinned: item.pinned,
+								archived: item.archived,
+								updatedAt: item.updateTime || new Date().toISOString(),
+								leftSynced: item.title.startsWith(`[${agentName}]`),
+							},
+							dataDir,
+						);
+					}
+				}
+			} catch {
+				/* 降级使用本地话题台账 */
+			}
+		}
+		const local = listTopicsByAgent(agentName, { includeArchived }, dataDir);
+		return {
+			topicsAvailable: true,
+			liveSyncAvailable: auth.available,
+			topicCategories: local.categories,
+			topicCounts: local.countsByAgent,
+			topics: local.topics,
+		};
+	};
+
+	const buildFullState = async (includeHealth: boolean) => {
+		const settings: StudioSettings = loadSettings(dataDir);
+		let envSummary: DeckEnvSummary | null = null;
+		let envError: string | null = null;
+		let agents: VcpAgentBindingInfo[] = [];
+		let health: VcpBridgeHealthStatus | null = null;
+
+		try {
+			const { client, summary } = await getClient();
+			envSummary = summary;
+			const page = await withTimeout(4500, (signal) =>
+				client.vcpBridge.listAgents(
+					{ enabledOnly: true, page: 1, pageSize: 100 },
+					signal,
+				),
+			);
+			agents = page.data;
+			saveCachedAgents(agents, summary.server, dataDir);
+
+			if (includeHealth) {
+				try {
+					health = await withTimeout(4500, (signal) =>
+						client.vcpBridge.probeHealth(signal),
+					);
+				} catch {
+					health = null;
+				}
+			}
+		} catch (err) {
+			envError = err instanceof Error ? err.message : String(err);
+			agents = loadCachedAgents(undefined, dataDir);
+		}
+
+		const topicState = await syncAgentTopicsWithIde(settings.activeAgent, false);
+		return {
+			activeAgent: settings.activeAgent,
+			defaultUserName: settings.defaultUserName,
+			accentByAgent: settings.accentByAgent,
+			envSummary,
+			envError,
+			health,
+			agents,
+			...topicState,
+		};
+	};
+
+	const recordAuditCall = (params: {
+		toolName: string;
+		agentName: string;
+		command: string;
+		summary: string;
+		args: Record<string, unknown>;
+		startedAt: number;
+		status: "success" | "failure";
+		resultPreview: string;
+		errorMessage?: string;
+	}) => {
+		appendToolCallRecord(
+			{
+				id: `vds-${Date.now()}-${randomUUID().slice(0, 8)}`,
+				timestamp: new Date().toISOString(),
+				toolName: params.toolName,
+				agentName: params.agentName,
+				command: params.command,
+				summary: params.summary,
+				status: params.status,
+				durationMs: Math.max(0, Date.now() - params.startedAt),
+				argsPreview: params.args,
+				resultPreview: clampText(params.resultPreview, 360),
+				...(params.errorMessage ? { errorMessage: params.errorMessage } : {}),
+			},
+			dataDir,
+		);
+	};
+
+	const handleToolCall = async (
+		name: string,
+		args: Record<string, unknown>,
+	): Promise<McpToolResult> => {
+		const startedAt = Date.now();
+		if (name === "vcp_open_agents_panel") {
+			const state = await buildFullState(true);
+			const active = state.activeAgent
+				? `当前激活 VCP Agent：**${state.activeAgent}**`
+				: "当前处于中性 Antigravity 模式（未绑定默认 VCP Agent）";
+			return {
+				content: [
+					{
+						type: "text",
+						text: `${active}；VCPDeck 环境：${state.envSummary?.server ?? state.envError ?? "未配置"}，已同步 ${state.agents.length} 个角色绑定。`,
+					},
+				],
+				structuredContent: state,
+			};
+		}
+
+		if (name === "vcp_agents") {
+			const { client, summary } = await getClient();
+			const agentName =
+				typeof args.agentName === "string" ? args.agentName.trim() : "";
+			if (agentName) {
+				const agent = await client.vcpBridge.getAgent(agentName);
+				upsertCachedAgent(agent, summary.server, dataDir);
+				return {
+					content: [{ type: "text", text: JSON.stringify(agent, null, 2) }],
+					structuredContent: agent as unknown as Record<string, unknown>,
+				};
+			}
+			const list = await client.vcpBridge.listAgents({
+				enabledOnly: true,
+				page: 1,
+				pageSize: 100,
+			});
+			saveCachedAgents(list.data, summary.server, dataDir);
+			return {
+				content: [{ type: "text", text: JSON.stringify(list, null, 2) }],
+				structuredContent: list as unknown as Record<string, unknown>,
+			};
+		}
+
+		if (name === "vcp_memory_search") {
+			const settings = loadSettings(dataDir);
+			const agentName =
+				typeof args.agentName === "string" && args.agentName.trim()
+					? args.agentName.trim()
+					: settings.activeAgent || undefined;
+			const query = typeof args.query === "string" ? args.query.trim() : "";
+			try {
+				const { client } = await getClient();
+				const res = await client.vcpBridge.searchMemory({
+					...(args as Record<string, unknown>),
+					query,
+					...(agentName ? { agentName } : {}),
+				});
+				recordAuditCall({
+					toolName: name,
+					agentName: agentName ?? "-",
+					command: "search",
+					summary: clampText(query, 80),
+					args,
+					startedAt,
+					status: "success",
+					resultPreview: JSON.stringify(res.data ?? {}),
+				});
+				return {
+					content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
+					structuredContent: res as unknown as Record<string, unknown>,
+				};
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				recordAuditCall({
+					toolName: name,
+					agentName: agentName ?? "-",
+					command: "search",
+					summary: clampText(query, 80),
+					args,
+					startedAt,
+					status: "failure",
+					resultPreview: "",
+					errorMessage: msg,
+				});
+				return { isError: true, content: [{ type: "text", text: msg }] };
+			}
+		}
+
+		if (name === "vcp_diary_write") {
+			const settings = loadSettings(dataDir);
+			const agentName =
+				typeof args.agentName === "string" && args.agentName.trim()
+					? args.agentName.trim()
+					: settings.activeAgent;
+			const mode = args.mode === "update" ? "update" : "create";
+			try {
+				const { client } = await getClient();
+				const res = await client.vcpBridge.writeDiary({
+					...(args as Record<string, unknown>),
+					agentName,
+					mode,
+				});
+				recordAuditCall({
+					toolName: name,
+					agentName,
+					command: mode,
+					summary: clampText(
+						String(args.title || args.target || args.content || ""),
+						80,
+					),
+					args,
+					startedAt,
+					status: res.ok ? "success" : "failure",
+					resultPreview: JSON.stringify(res.raw ?? res),
+				});
+				return {
+					isError: !res.ok,
+					content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
+					structuredContent: res as unknown as Record<string, unknown>,
+				};
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				recordAuditCall({
+					toolName: name,
+					agentName: agentName || "-",
+					command: mode,
+					summary: clampText(String(args.title || ""), 80),
+					args,
+					startedAt,
+					status: "failure",
+					resultPreview: "",
+					errorMessage: msg,
+				});
+				return { isError: true, content: [{ type: "text", text: msg }] };
+			}
+		}
+
+		if (name === "vcp_onering_read") {
+			const settings = loadSettings(dataDir);
+			const agentName =
+				typeof args.agentName === "string" && args.agentName.trim()
+					? args.agentName.trim()
+					: settings.activeAgent;
+			if (!agentName) {
+				return {
+					isError: true,
+					content: [{ type: "text", text: "请指定 agentName 或先在面板激活角色" }],
+				};
+			}
+			const { client } = await getClient();
+			const res = await client.vcpBridge.readOneRing(agentName, {
+				...(typeof args.limit === "number" ? { limit: args.limit } : {}),
+				...(typeof args.sinceId === "number" ? { sinceId: args.sinceId } : {}),
+				...(typeof args.excludeSource === "string"
+					? { excludeSource: args.excludeSource }
+					: {}),
+			});
+			return {
+				content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
+				structuredContent: res as unknown as Record<string, unknown>,
+			};
+		}
+
+		if (name === "vcp_onering_sync") {
+			const settings = loadSettings(dataDir);
+			const agentName =
+				typeof args.agentName === "string" && args.agentName.trim()
+					? args.agentName.trim()
+					: settings.activeAgent;
+			if (!agentName) {
+				return {
+					isError: true,
+					content: [{ type: "text", text: "请指定 agentName 或先在面板激活角色" }],
+				};
+			}
+			const { client } = await getClient();
+			const res = await client.vcpBridge.recordOneRing({
+				agentName,
+				...(typeof args.userText === "string" ? { userText: args.userText } : {}),
+				...(typeof args.assistantText === "string"
+					? { assistantText: args.assistantText }
+					: {}),
+				...(typeof args.senderName === "string"
+					? { senderName: args.senderName }
+					: {}),
+				frontendSource:
+					typeof args.frontendSource === "string" && args.frontendSource.trim()
+						? args.frontendSource.trim()
+						: "Antigravity",
+				...(typeof args.maxRecords === "number"
+					? { maxRecords: args.maxRecords }
+					: {}),
+			});
+			recordAuditCall({
+				toolName: name,
+				agentName,
+				command: "record",
+				summary: `inserted=${res.insertedCount}`,
+				args,
+				startedAt,
+				status: "success",
+				resultPreview: JSON.stringify(res),
+			});
+			return {
+				content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
+				structuredContent: res as unknown as Record<string, unknown>,
+			};
+		}
+
+		if (name === "vcp_topics") {
+			return await handleTopicsTool(args);
+		}
+
+		// ── App-Only Tools ──
+		if (name === "vcpdeck_studio_get_state") {
+			const state = await buildFullState(!args.skipHealth);
+			return {
+				content: [{ type: "text", text: "ok" }],
+				structuredContent: state,
+			};
+		}
+
+		if (name === "vcpdeck_studio_activate_agent") {
+			const settings = loadSettings(dataDir);
+			const requested =
+				typeof args.agentName === "string" ? args.agentName.trim() : "";
+			if (typeof args.defaultUserName === "string" && args.defaultUserName.trim()) {
+				settings.defaultUserName = args.defaultUserName.trim();
+			}
+			if (typeof args.accentColor === "string" && requested) {
+				settings.accentByAgent[requested] = args.accentColor.trim();
+			}
+			if (!requested) {
+				settings.activeAgent = "";
+				saveSettings(settings, dataDir);
+				const state = await buildFullState(false);
+				return {
+					content: [{ type: "text", text: "已切换回中性 Antigravity 模式" }],
+					structuredContent: { ...state, contextBlock: "" },
+				};
+			}
+
+			let agent: VcpAgentBindingInfo | null = null;
+			let oneRingData: VcpOneRingReadResult | null = null;
+			try {
+				const { client, summary } = await getClient();
+				agent = await withTimeout(4000, (signal) =>
+					client.vcpBridge.getAgent(requested, signal),
+				);
+				if (agent) {
+					upsertCachedAgent(agent, summary.server, dataDir);
+					if (agent.oneRingEnabled) {
+						oneRingData = await withTimeout(3500, (signal) =>
+							client.vcpBridge.readOneRing(
+								agent!.name,
+								{ limit: agent!.oneRingReadLimit },
+								signal,
+							),
+						).catch(() => null);
+					}
+				}
+			} catch {
+				agent = matchBinding(loadCachedAgents(undefined, dataDir), requested);
+			}
+			if (!agent) {
+				return {
+					isError: true,
+					content: [{ type: "text", text: `未在 VCPDeck 找到角色绑定：${requested}` }],
+				};
+			}
+
+			settings.activeAgent = agent.name;
+			saveSettings(settings, dataDir);
+			const state = await buildFullState(false);
+			const contextBlock = buildAgentContextBlock({
+				agent,
+				oneRingData,
+				userName: settings.defaultUserName,
+				mode: "switch",
+				includeEmptyOneRingNote: true,
+			});
+			return {
+				content: [{ type: "text", text: contextBlock }],
+				structuredContent: { ...state, contextBlock },
+			};
+		}
+
+		if (name === "vcpdeck_studio_get_onering") {
+			const settings = loadSettings(dataDir);
+			const target =
+				(typeof args.agentName === "string" ? args.agentName.trim() : "") ||
+				settings.activeAgent;
+			if (!target) {
+				return {
+					content: [{ type: "text", text: "no active agent" }],
+					structuredContent: {
+						available: false,
+						agentName: "",
+						messages: [],
+						memo: "",
+						error: "请先选择一位 Agent",
+					},
+				};
+			}
+			const limit =
+				typeof args.limit === "number"
+					? Math.max(1, Math.min(20, args.limit))
+					: 8;
+			try {
+				const { client } = await getClient();
+				const res = await withTimeout(5000, (signal) =>
+					client.vcpBridge.readOneRing(target, { limit }, signal),
+				);
+				return {
+					content: [{ type: "text", text: `OneRing: ${res.messageCount}` }],
+					structuredContent: {
+						available: true,
+						agentName: res.agentName,
+						count: res.messages.length,
+						latestMessageId: res.latestMessageId ?? 0,
+						memo: res.memo?.summary?.trim() || "",
+						messages: [...res.messages].reverse().map((m) => ({
+							id: String(m.id ?? ""),
+							role: m.role,
+							sender: m.senderName || m.role,
+							source: m.frontendSource || "VCP",
+							timestamp: m.timestamp || "",
+							content: clampText(m.content || "", 200),
+						})),
+						fetchedAt: new Date().toISOString(),
+					},
+				};
+			} catch (err) {
+				return {
+					content: [{ type: "text", text: "OneRing unavailable" }],
+					structuredContent: {
+						available: false,
+						agentName: target,
+						messages: [],
+						memo: "",
+						error: err instanceof Error ? err.message : String(err),
+					},
+				};
+			}
+		}
+
+		if (name === "vcpdeck_studio_list_tool_calls") {
+			const records = listToolCallRecords(
+				{
+					limit: typeof args.limit === "number" ? args.limit : 30,
+					agentName:
+						typeof args.agentName === "string" ? args.agentName.trim() : undefined,
+					status:
+						args.status === "success" || args.status === "failure"
+							? args.status
+							: "all",
+					includeOneRing: Boolean(args.includeOneRing),
+					search:
+						typeof args.search === "string" ? args.search.trim() : undefined,
+				},
+				dataDir,
+			);
+			return {
+				content: [{ type: "text", text: `Loaded ${records.length} records.` }],
+				structuredContent: {
+					available: true,
+					total: records.length,
+					records,
+					fetchedAt: new Date().toISOString(),
+				},
+			};
+		}
+
+		if (name === "vcpdeck_studio_get_tool_call_detail") {
+			const id = typeof args.id === "string" ? args.id.trim() : "";
+			const rec = id ? getToolCallRecordById(id, dataDir) : null;
+			if (!rec) {
+				return {
+					isError: true,
+					content: [{ type: "text", text: `未找到调用记录：${id}` }],
+				};
+			}
+			return {
+				content: [{ type: "text", text: JSON.stringify(rec, null, 2) }],
+				structuredContent: { record: rec },
+			};
+		}
+
+		if (name === "vcpdeck_studio_list_topics") {
+			const settings = loadSettings(dataDir);
+			const target =
+				(typeof args.agentName === "string" ? args.agentName.trim() : "") ||
+				settings.activeAgent;
+			const result = await syncAgentTopicsWithIde(
+				target,
+				Boolean(args.includeArchived),
+			);
+			return {
+				content: [{ type: "text", text: "ok" }],
+				structuredContent: result,
+			};
+		}
+
+		if (name === "vcpdeck_studio_create_topic") {
+			return await handleTopicsTool({ ...args, action: "create" });
+		}
+
+		if (name === "vcpdeck_studio_update_topic") {
+			return await handleTopicsTool({ ...args, action: "update" });
+		}
+
+		if (name === "vcpdeck_studio_delete_topic") {
+			return await handleTopicsTool({ ...args, action: "delete" });
+		}
+
+		return {
+			isError: true,
+			content: [{ type: "text", text: `Unknown tool: ${name}` }],
+		};
+	};
+
+	const handleTopicsTool = async (
+		args: Record<string, unknown>,
+	): Promise<McpToolResult> => {
+		const settings = loadSettings(dataDir);
+		const action = typeof args.action === "string" ? args.action : "list";
+		const agentName =
+			typeof args.agentName === "string" && args.agentName.trim()
+				? args.agentName.trim()
+				: settings.activeAgent;
+
+		if (action === "list") {
+			const state = await syncAgentTopicsWithIde(agentName, Boolean(args.value));
+			return {
+				content: [{ type: "text", text: JSON.stringify(state, null, 2) }],
+				structuredContent: state,
+			};
+		}
+
+		if (action === "create") {
+			if (!agentName) {
+				return {
+					isError: true,
+					content: [{ type: "text", text: "Missing agentName for create topic." }],
+				};
+			}
+			const createdRpc = await callConversationService<{ conversationId?: string }>(
+				"StartChat",
+				{},
+				{ timeoutMs: 3000, processEnv },
+			);
+			const convId = createdRpc?.conversationId;
+			if (!convId) {
+				return {
+					isError: true,
+					content: [
+						{
+							type: "text",
+							text: "当前环境未暴露 ConversationService（仅在 IDE 内侧栏可用）。",
+						},
+					],
+				};
+			}
+			const formattedTitle = formatAgentTitle(
+				agentName,
+				typeof args.title === "string" ? args.title : "新话题",
+			);
+			await callConversationService(
+				"UpdateConversation",
+				{
+					conversationId: convId,
+					annotations: { title: formattedTitle, tags: [agentTopicTag(agentName)] },
+				},
+				{ timeoutMs: 2500, processEnv },
+			);
+			const topic = upsertTopic(
+				{
+					id: convId,
+					agentName,
+					title: formattedTitle,
+					categoryId:
+						typeof args.categoryId === "string" ? args.categoryId || null : null,
+					note: typeof args.note === "string" ? args.note : "",
+					leftSynced: true,
+				},
+				dataDir,
+			);
+			return {
+				content: [{ type: "text", text: `Created topic ${topic.title} (${convId})` }],
+				structuredContent: {
+					conversationId: convId,
+					topic,
+					...(await syncAgentTopicsWithIde(agentName, true)),
+				},
+			};
+		}
+
+		if (action === "register") {
+			const convId =
+				typeof args.conversationId === "string" ? args.conversationId.trim() : "";
+			if (!convId || !agentName) {
+				return {
+					isError: true,
+					content: [{ type: "text", text: "register 需要 conversationId 与 agentName" }],
+				};
+			}
+			const topic = upsertTopic(
+				{
+					id: convId,
+					agentName,
+					title:
+						typeof args.title === "string" && args.title.trim()
+							? args.title
+							: "新话题",
+					categoryId:
+						typeof args.categoryId === "string" ? args.categoryId || null : null,
+					note: typeof args.note === "string" ? args.note : "",
+					leftSynced: Boolean(args.leftSynced),
+				},
+				dataDir,
+			);
+			return {
+				content: [{ type: "text", text: `Registered ${topic.title}` }],
+				structuredContent: { topic },
+			};
+		}
+
+		if (action === "sync") {
+			const items = Array.isArray(args.items) ? args.items : [];
+			for (const rawItem of items) {
+				const it = rawItem as Record<string, unknown>;
+				const id = typeof it.conversationId === "string" ? it.conversationId.trim() : "";
+				const owner =
+					typeof it.agentName === "string" && it.agentName.trim()
+						? it.agentName.trim()
+						: agentName;
+				if (!id || !owner) continue;
+				upsertTopic(
+					{
+						id,
+						agentName: owner,
+						...(typeof it.title === "string" ? { title: it.title } : {}),
+						...(typeof it.pinned === "boolean" ? { pinned: it.pinned } : {}),
+						...(typeof it.archived === "boolean" ? { archived: it.archived } : {}),
+						leftSynced:
+							typeof it.leftSynced === "boolean" ? it.leftSynced : true,
+					},
+					dataDir,
+				);
+			}
+			return {
+				content: [{ type: "text", text: `Synced ${items.length} topics.` }],
+				structuredContent: await syncAgentTopicsWithIde(agentName, true),
+			};
+		}
+
+		const convId =
+			typeof args.conversationId === "string" ? args.conversationId.trim() : "";
+		if (!convId) {
+			return {
+				isError: true,
+				content: [{ type: "text", text: "Missing conversationId." }],
+			};
+		}
+
+		if (action === "delete") {
+			const res = deleteTopic(convId, { force: Boolean(args.value) }, dataDir);
+			return {
+				content: [{ type: "text", text: res.deleted ? "Deleted" : "Not found" }],
+				structuredContent: {
+					...res,
+					...(await syncAgentTopicsWithIde(agentName, true)),
+				},
+			};
+		}
+
+		const patch: Partial<StudioTopic> = {};
+		if (typeof args.title === "string") patch.title = args.title;
+		if (typeof args.categoryId === "string")
+			patch.categoryId = args.categoryId || null;
+		if (typeof args.note === "string") patch.note = args.note;
+		if (typeof args.deleteProtected === "boolean")
+			patch.deleteProtected = args.deleteProtected;
+		if (action === "pin") patch.pinned = Boolean(args.value);
+		else if (typeof args.value === "boolean" && action === "archive") {
+			patch.archived = args.value;
+		}
+		if (typeof args.pinned === "boolean") patch.pinned = args.pinned;
+		if (typeof args.archived === "boolean") patch.archived = args.archived;
+
+		const updated = updateTopic(convId, patch, dataDir);
+		let leftSynced = updated.leftSynced;
+		const convRpc = await callConversationService(
+			"UpdateConversation",
+			{
+				conversationId: convId,
+				annotations: {
+					title: updated.title,
+					pinned: updated.pinned,
+					archived: updated.archived,
+					tags: [agentTopicTag(updated.agentName)],
+				},
+			},
+			{ timeoutMs: 2500, processEnv },
+		);
+		if (convRpc) {
+			leftSynced = true;
+			updateTopic(convId, { leftSynced: true }, dataDir);
+		}
+		return {
+			content: [{ type: "text", text: `Updated ${updated.title}` }],
+			structuredContent: {
+				topic: { ...updated, leftSynced },
+				...(await syncAgentTopicsWithIde(updated.agentName, true)),
+			},
+		};
+	};
+
+	const handleJsonRpc = async (msg: {
+		id?: string | number | null;
+		method?: string;
+		params?: Record<string, unknown>;
+	}): Promise<Record<string, unknown> | null> => {
+		const { id, method, params } = msg;
+		if (id === undefined || id === null) return null;
+
+		try {
+			if (method === "initialize") {
+				return {
+					jsonrpc: "2.0",
+					id,
+					result: {
+						protocolVersion: PROTOCOL_VERSION,
+						capabilities: { tools: {}, resources: {} },
+						serverInfo: SERVER_INFO,
+					},
+				};
+			}
+			if (method === "ping") {
+				return { jsonrpc: "2.0", id, result: {} };
+			}
+			if (method === "resources/list") {
+				return {
+					jsonrpc: "2.0",
+					id,
+					result: {
+						resources: [
+							{
+								uri: APP_URI,
+								name: "VCPDeck Agent Studio",
+								description:
+									"基于 VCPDeck 的交互式 VCP Agent 切换、OneRing 与话题面板。",
+								mimeType: "text/html;profile=mcp-app",
+								_meta: { ui: { prefersBorder: false } },
+							},
+						],
+					},
+				};
+			}
+			if (method === "resources/read") {
+				const uri = typeof params?.uri === "string" ? params.uri : "";
+				if (uri !== APP_URI) {
+					return {
+						jsonrpc: "2.0",
+						id,
+						error: { code: -32602, message: `Unknown resource: ${uri}` },
+					};
+				}
+				const html = existsSync(appHtmlPath)
+					? readFileSync(appHtmlPath, "utf8")
+					: "<!doctype html><html><body><p>VCPDeck Agent Studio UI 尚未构建。</p></body></html>";
+				return {
+					jsonrpc: "2.0",
+					id,
+					result: {
+						contents: [
+							{
+								uri: APP_URI,
+								mimeType: "text/html;profile=mcp-app",
+								text: html,
+								_meta: { ui: { prefersBorder: false } },
+							},
+						],
+					},
+				};
+			}
+			if (method === "tools/list") {
+				return { jsonrpc: "2.0", id, result: { tools: TOOLS } };
+			}
+			if (method === "tools/call") {
+				const toolName = typeof params?.name === "string" ? params.name : "";
+				const toolArgs =
+					params?.arguments && typeof params.arguments === "object"
+						? (params.arguments as Record<string, unknown>)
+						: {};
+				try {
+					const result = await handleToolCall(toolName, toolArgs);
+					return { jsonrpc: "2.0", id, result };
+				} catch (toolErr) {
+					return {
+						jsonrpc: "2.0",
+						id,
+						result: {
+							isError: true,
+							content: [
+								{
+									type: "text",
+									text:
+										toolErr instanceof Error
+											? toolErr.message
+											: String(toolErr),
+								},
+							],
+						},
+					};
+				}
+			}
+			return {
+				jsonrpc: "2.0",
+				id,
+				error: { code: -32601, message: `Method not found: ${method}` },
+			};
+		} catch (err) {
+			return {
+				jsonrpc: "2.0",
+				id,
+				error: {
+					code: -32603,
+					message: err instanceof Error ? err.message : "Internal server error",
+				},
+			};
+		}
+	};
+
+	return {
+		TOOLS,
+		handleToolCall,
+		handleJsonRpc,
+		DEFAULT_TOPIC_CATEGORIES,
+	};
+}
+
+if (!process.env.VITEST) {
+	const handler = createStudioMcpHandler();
+	const rl = readline.createInterface({
+		input: process.stdin,
+		crlfDelay: Number.POSITIVE_INFINITY,
+	});
+	rl.on("line", (line) => {
+		const trimmed = line.trim();
+		if (!trimmed) return;
+		let msg: {
+			id?: string | number | null;
+			method?: string;
+			params?: Record<string, unknown>;
+		};
+		try {
+			msg = JSON.parse(trimmed) as {
+				id?: string | number | null;
+				method?: string;
+				params?: Record<string, unknown>;
+			};
+		} catch {
+			return;
+		}
+		void handler.handleJsonRpc(msg).then((reply) => {
+			if (reply) process.stdout.write(`${JSON.stringify(reply)}\n`);
+		});
+	});
+}

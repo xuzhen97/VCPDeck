@@ -254,7 +254,7 @@ vcpdeck vcp diary Kerr --content="今天完成了..." --tags="VCPDeck,里程碑"
 
 ### 4.3 与 `vcp-agent-studio` 插件的实现对齐与差异说明
 
-为了避免外部集成时把两者当成“完全相同 API”，下表列出 VCPDeck（`0.36.3`）与 `vcp-agent-studio` 的真实边界对照：
+为了避免外部集成时把两者当成“完全相同 API”，下表列出 VCPDeck（`0.36.4+`）与 `vcp-agent-studio` 的真实边界对照：
 
 | 机制维度 | `vcp-agent-studio` 插件做法 | VCPDeck 当前实现与集成建议 |
 | --- | --- | --- |
@@ -263,6 +263,8 @@ vcpdeck vcp diary Kerr --content="今天完成了..." --tags="VCPDeck,里程碑"
 | **OneRing 增量与防回声** | Hook 持久化 `lastSeenOneRingId`，每次 `PreInvocation` 过滤 `id > lastSeenOneRingId && frontendSource !== antigravity`，`Stop` 写入后按 `inserted[].id` 推进水位。 | VCPDeck `GET /api/vcp-bridge/onering/:agentName`（及 `vcp_onering_read` / CLI）直接支持 `sinceId` 与 `excludeSource` 服务端过滤，并返回 `latestMessageId`；`POST /api/vcp-bridge/onering/sync` 直接回传 `inserted` 行 ID，Hook 仅需保存水位数字即可。 |
 | **自动日记门禁** | Hook/MCP 本地读取 `registry.json` 的 `autoDiaryEnabled`。 | 由 VCPDeck Server 强制门禁：关闭时 `POST /api/vcp-bridge/diary` 与 MCP `vcp_diary_write` 一律返回 `403 VCP_AUTO_DIARY_DISABLED`。 |
 | **ProjectForge 联动** | MCP 提供 `vcp_projectforge` 转发给 HumanTool。 | VCPDeck 内建全套 `pf_*` MCP 与分布式调度，且在 `SubmitReport` 成功并命中 `autoSyncProjectForgeReport` 时由 Server 自动非阻塞同步 OneRing。 |
+
+> **Antigravity 官方参考插件（`@vcpdeck/agy-plugin` / `vcpdeck-studio`）**：仓库内置了完整对接上述 4 阶段 Hook 流程的 Antigravity 插件实现（见 [`packages/agy-plugin`](../../packages/agy-plugin/package.json)），默认复用 CLI 鉴权环境（`~/.vcpdeck/cli/config.json` / `.vcpdeck.json` / `VCPDECK_*`），提供 Stdio MCP 工具、MCP App 侧栏面板（`VCP Agents (Deck)`）、5 色话题台账、本地脱敏 `tool-calls.jsonl` 与 `SessionStart`/`PreInvocation`/`Stop` 三个非阻塞 Hook；可执行 `pnpm --filter @vcpdeck/agy-plugin build && pnpm --filter @vcpdeck/agy-plugin install:local` 一键构建并安装到 `~/.gemini/config/plugins/vcpdeck-studio`（启用时停用旧版 `vcp-agent-studio` 以防 Hook 双重触发）。
 
 ---
 

@@ -1,0 +1,25 @@
+{
+  "vcpdeck-agent-studio": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./dist/session-start-hook.cjs",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./dist/pre-invocation-hook.cjs",
+        "timeout": 8
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./dist/stop-hook.cjs",
+        "timeout": 8
+      }
+    ]
+  }
+}
