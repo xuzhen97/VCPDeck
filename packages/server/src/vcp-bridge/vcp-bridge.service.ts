@@ -246,7 +246,7 @@ export class VcpBridgeService {
 		if (actor?.source === "mcp-oauth") {
 			throw vcpBridgeError(
 				VCP_BRIDGE_ERROR_CODES.ADMIN_REQUIRED,
-				"受限 MCP OAuth 令牌禁止访问 VCPBridge 私有能力",
+				"受限 MCP OAuth 令牌禁止访问 VCPBridge 管理配置",
 				403,
 			);
 		}
@@ -482,9 +482,8 @@ export class VcpBridgeService {
 			enabledOnly?: boolean;
 			q?: string;
 		} = {},
-		actor?: ActorContext,
+		_actor?: ActorContext,
 	): Promise<PaginatedResult<VcpAgentBindingInfo>> {
-		this.assertNotOAuthRestricted(actor);
 		const page = Math.max(1, options.page ?? 1);
 		const pageSize = Math.min(100, Math.max(1, options.pageSize ?? 20));
 		const keyword = options.q?.trim();
@@ -520,9 +519,8 @@ export class VcpBridgeService {
 	/** 按 id 或 name 获取单条 Agent 绑定配置。 */
 	async getAgent(
 		idOrName: string,
-		actor?: ActorContext,
+		_actor?: ActorContext,
 	): Promise<VcpAgentBindingInfo> {
-		this.assertNotOAuthRestricted(actor);
 		const row = await this.findBindingRow(idOrName);
 		if (!row) {
 			throw vcpBridgeError(
@@ -940,9 +938,8 @@ export class VcpBridgeService {
 	/** 语义检索 RiverMemo 日记记忆（含 30s 熔断冷却与 403 metaThinking 自动降级）。 */
 	async searchMemory(
 		rawInput: unknown,
-		actor?: ActorContext,
+		_actor?: ActorContext,
 	): Promise<VcpMemorySearchResult> {
-		this.assertNotOAuthRestricted(actor);
 		const input = parseVcpMemorySearchInput(rawInput);
 		const nowMs = this.now().getTime();
 		if (nowMs < this.memoryCooldownUntil) {
@@ -1083,9 +1080,8 @@ export class VcpBridgeService {
 	/** 通过 HumanTool `DailyNote` 创建或局部更新角色日记。 */
 	async writeDiary(
 		rawInput: unknown,
-		actor?: ActorContext,
+		_actor?: ActorContext,
 	): Promise<VcpDiaryWriteResult> {
-		this.assertNotOAuthRestricted(actor);
 		const input = parseVcpDiaryWriteInput(rawInput);
 		const row = await this.requireConnection();
 		const binding = await this.findEnabledBindingByCandidates([input.agentName]);
@@ -1162,9 +1158,8 @@ export class VcpBridgeService {
 	/** 读取目标 Agent 的 OneRing 近期跨端流水与摘要。 */
 	async readOneRing(
 		rawInput: unknown,
-		actor?: ActorContext,
+		_actor?: ActorContext,
 	): Promise<VcpOneRingReadResult> {
-		this.assertNotOAuthRestricted(actor);
 		const input = parseVcpOneRingReadInput(rawInput);
 		const row = await this.requireConnection();
 		const binding = await this.findEnabledBindingByCandidates([input.agentName]);
@@ -1239,7 +1234,6 @@ export class VcpBridgeService {
 		rawInput: unknown,
 		actor?: ActorContext,
 	): Promise<VcpOneRingSyncResult> {
-		this.assertNotOAuthRestricted(actor);
 		const input = parseVcpOneRingSyncInput(rawInput);
 		const row = await this.requireConnection();
 		const binding = await this.findEnabledBindingByCandidates([input.agentName]);

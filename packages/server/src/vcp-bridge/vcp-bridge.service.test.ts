@@ -32,6 +32,17 @@ const OPERATOR_ACTOR: ActorContext = {
 	requestId: "req-op",
 };
 
+const MCP_OAUTH_ACTOR: ActorContext = {
+	identityId: "id-admin",
+	displayName: "Kerr",
+	isAdmin: true,
+	credentialId: null,
+	sessionId: null,
+	source: "mcp-oauth",
+	oauthProfileSlug: "vcpdeck",
+	requestId: "req-oauth",
+};
+
 function toUrl(filePath: string): string {
 	return `file:${filePath.replace(/\\/g, "/")}`;
 }
@@ -442,6 +453,110 @@ describe("VcpBridgeService", () => {
 			{ role: "user", id: 13 },
 			{ role: "assistant", id: 14 },
 		]);
+	});
+
+	it("allows mcp-oauth actor to invoke VCPBridge business capabilities while still blocking config/admin mutations", async () => {
+		const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+			if (url.endsWith("/v1/memory/search")) {
+				return jsonResponse({ results: [{ note: "oauth 检索命中" }] }, 200);
+			}
+			if (url.endsWith("/v1/human/tool")) {
+				const args = (body.arguments ?? {}) as Record<string, unknown>;
+				if (body.name === "DailyNote" && args.command === "create") {
+					return jsonResponse({ status: "success", result: "created" });
+				}
+				if (body.name === "OneRingBridge" && args.command === "read") {
+					return jsonResponse({
+						status: "success",
+						result: JSON.stringify({
+							agentName: "Kerr",
+							memo: { summary: "oauth-summary" },
+							messages: [
+								{ id: 21, role: "assistant", frontendSource: "VCPChat", content: "hi" },
+							],
+						}),
+					});
+				}
+				if (body.name === "OneRingBridge" && args.command === "record") {
+					return jsonResponse({
+						status: "success",
+						result: JSON.stringify({
+							insertedCount: 2,
+							inserted: [
+								{ role: "user", id: 22 },
+								{ role: "assistant", id: 23 },
+							],
+						}),
+					});
+				}
+			}
+			return jsonResponse({}, 404);
+		}) as unknown as typeof globalThis.fetch;
+
+		const service = createService({ fetcher, keyDirSuffix: "oauth-parity" });
+		await service.updateConfig(
+			{ enabled: true, memoryToken: "tok-m", humanToolToken: "tok-h" },
+			ADMIN_ACTOR,
+		);
+		await service.createAgent({ name: "Kerr", diaries: ["Kerr"] }, ADMIN_ACTOR);
+
+		const agents = await service.listAgents({ enabledOnly: true }, MCP_OAUTH_ACTOR);
+		expect(agents.total).toBe(1);
+		const kerr = await service.getAgent("Kerr", MCP_OAUTH_ACTOR);
+		expect(kerr.name).toBe("Kerr");
+
+		const searchRes = await service.searchMemory(
+			{ agentName: "Kerr", query: "OAuth2 能力对齐" },
+			MCP_OAUTH_ACTOR,
+		);
+		expect(searchRes.agentName).toBe("Kerr");
+
+		const diaryRes = await service.writeDiary(
+			{
+				agentName: "Kerr",
+				mode: "create",
+				content: "通过 OAuth2 写入日记",
+				tags: ["OAuth2", "VCPBridge"],
+			},
+			MCP_OAUTH_ACTOR,
+		);
+		expect(diaryRes.mode).toBe("create");
+
+		const ringRead = await service.readOneRing(
+			{ agentName: "Kerr", limit: 5 },
+			MCP_OAUTH_ACTOR,
+		);
+		expect(ringRead.latestMessageId).toBe(21);
+
+		const ringSync = await service.recordOneRing(
+			{
+				agentName: "Kerr",
+				userText: "检查 OAuth2",
+				assistantText: "已放行",
+				frontendSource: "GeminiWeb",
+			},
+			MCP_OAUTH_ACTOR,
+		);
+		expect(ringSync.insertedCount).toBe(2);
+
+		await expect(service.getConfig(MCP_OAUTH_ACTOR)).rejects.toMatchObject({
+			code: VCP_BRIDGE_ERROR_CODES.ADMIN_REQUIRED,
+		});
+		await expect(
+			service.updateConfig({ enabled: false }, MCP_OAUTH_ACTOR),
+		).rejects.toMatchObject({
+			code: VCP_BRIDGE_ERROR_CODES.ADMIN_REQUIRED,
+		});
+		await expect(service.probeHealth(MCP_OAUTH_ACTOR)).rejects.toMatchObject({
+			code: VCP_BRIDGE_ERROR_CODES.ADMIN_REQUIRED,
+		});
+		await expect(
+			service.createAgent({ name: "Evil" }, MCP_OAUTH_ACTOR),
+		).rejects.toMatchObject({
+			code: VCP_BRIDGE_ERROR_CODES.ADMIN_REQUIRED,
+		});
 	});
 
 	it("blocks explicit key file corruption cleanly", async () => {

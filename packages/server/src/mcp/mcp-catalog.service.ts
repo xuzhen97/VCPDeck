@@ -639,6 +639,9 @@ export class McpCatalogService implements OnModuleDestroy {
 						credentialId: actor.credentialId ?? null,
 						sessionId: actor.sessionId ?? null,
 						source: actor.source ?? "cli",
+						...(actor.oauthProfileSlug
+							? { oauthProfileSlug: actor.oauthProfileSlug }
+							: {}),
 						requestId: actor.requestId ?? randomUUID(),
 					},
 					signal,

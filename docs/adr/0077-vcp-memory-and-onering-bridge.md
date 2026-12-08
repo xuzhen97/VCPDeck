@@ -22,7 +22,7 @@ VCPDeck 需要为跨机协同的 Agent 与操作员提供长期记忆（RiverMem
 
 2. **独立根密钥加密托管与严格边界防护。**
    - `VcpBridgeConnection` 存储连接地址与开关，`memoryToken` 和 `humanToolToken` 使用独立受管根密钥（`resolveManagedRootKeyPath({ subdir: "vcp-bridge", envVar: "VCP_BRIDGE_KEY_FILE" })` + AES-256-GCM）密文落盘；已有密文而根密钥缺失时 fail closed，绝不向 REST/SDK/MCP/前端明文回显 Token（仅返回布尔状态）。
-   - 仅 `admin` 身份可修改连接配置、管理 Token、执行探活与增删改 Agent 绑定角色；普通认证操作员与非管理员 MCP 会话可读取公开绑定视图并调用记忆检索、日记写入与 OneRing 读写（`mcp-oauth` 受限令牌除外）。
+   - 仅 `admin` 身份（非 `mcp-oauth`）可修改连接配置、管理 Token、执行探活与增删改 Agent 绑定角色；经认证的操作员及已获该 Profile 授权的 MCP 会话（静态 Key 与 `mcp-oauth` 对齐）均可经对应通道调用公开绑定视图查询、记忆检索、日记写入与 OneRing 读写（`mcp-oauth` 令牌仍受 `AuthGuard` 硬限在授权 `profileSlug` 的 `/api/mcp/:profile` 内，禁止直调 `/api/vcp-bridge/*` REST 与配置管理接口）。
    - **SSRF / 出口边界**：默认仅允许 `https:` 与本机回环 `http:`（`localhost` / `127.0.0.0/8` / `::1`）；内网 `http:` VCPToolBox 需管理员显式启用 `allowPrivateHttp`，链路层禁止自动跟随 HTTP 重定向并屏蔽云元数据网段（`169.254.0.0/16`、`fe80::/10`、`0.0.0.0`），并可选复用受管出站代理（ADR-0074）。
 
 3. **与 MCP Gateway、分布式 ProjectForge 和 A2A Task 联动。**
