@@ -1,8 +1,10 @@
 import type { VcpDeckClient } from "@vcpdeck/sdk";
-import type {
-	VcpAgentBindingInfo,
-	VcpMemorySearchResult,
-	VcpOneRingReadResult,
+import {
+	collectRecentRecallKeys,
+	formatRecallOutput as formatSharedRecallOutput,
+	type VcpAgentBindingInfo,
+	type VcpMemorySearchResult,
+	type VcpOneRingReadResult,
 } from "@vcpdeck/shared";
 import { readHookStdin } from "../core/context-builder.js";
 import { resolveDeckClient, withTimeout } from "../core/env-client.js";
@@ -33,21 +35,6 @@ const DEFAULT_MESSAGE_CHARS = 2000;
 const DEFAULT_COOLDOWN_MS = 30_000;
 const RECENT_INJECT_WINDOW_TURNS = 5;
 
-interface RecallHit {
-	rank?: number;
-	diary?: string;
-	file?: string;
-	text?: string;
-	score?: number;
-	seedCount?: number;
-}
-
-interface RecallPayload {
-	direct?: RecallHit[];
-	associated?: RecallHit[];
-	metaFormula?: string | null;
-}
-
 /** 格式化 RiverMemo 召回结果与元思考 `metaFormula`，执行 5 轮滑窗去重与字符预算裁剪。 */
 export function formatRecallOutput(
 	agentName: string,
@@ -55,78 +42,8 @@ export function formatRecallOutput(
 	maxChars: number,
 	skipKeys: Set<string>,
 ): { text: string; injectedKeys: string[] } {
-	const data =
-		rawResult && typeof rawResult === "object"
-			? (rawResult as RecallPayload)
-			: {};
-	const lines: string[] = [];
-	const injectedKeys: string[] = [];
-
-	const pushLine = (line: string): boolean => {
-		const used = lines.join("\n").length + (lines.length ? 1 : 0);
-		const budget = maxChars - used;
-		if (budget <= 20) return false;
-		if (line.length <= budget) {
-			lines.push(line);
-			return true;
-		}
-		lines.push(`${line.slice(0, budget - 1)}…`);
-		return false;
-	};
-
-	const direct = (Array.isArray(data.direct) ? data.direct : []).filter(
-		(hit) => {
-			const key = `${hit.diary || ""}|${hit.file || ""}`;
-			return Boolean(hit.text) && !skipKeys.has(key);
-		},
-	);
-	const associated = (
-		Array.isArray(data.associated) ? data.associated : []
-	).filter((hit) => {
-		const key = `${hit.diary || ""}|${hit.file || ""}`;
-		return Boolean(hit.text) && !skipKeys.has(key);
-	});
-	const metaFormula =
-		typeof data.metaFormula === "string" ? data.metaFormula.trim() : "";
-
-	if (direct.length === 0 && associated.length === 0 && !metaFormula) {
-		return { text: "", injectedKeys: [] };
-	}
-
-	pushLine(
-		`[vcp-memory-recall · ${agentName}] 以下为自动被动召回的相关长期日记片段（仅供参考，与当前话题无关可忽略；引用过往结论请以实文为准）：`,
-	);
-
-	for (const hit of direct) {
-		const body = clampText(hit.text || "", 1200);
-		if (!body) continue;
-		const key = `${hit.diary || ""}|${hit.file || ""}`;
-		injectedKeys.push(key);
-		const score = Number(hit.score || 0).toFixed(3);
-		if (!pushLine(`#${hit.rank ?? 1}|${hit.diary ?? ""}|${hit.file ?? ""} (score ${score})\n${body}`)) {
-			break;
-		}
-	}
-
-	for (const hit of associated) {
-		const body = clampText(hit.text || "", 900);
-		if (!body) continue;
-		const key = `${hit.diary || ""}|${hit.file || ""}`;
-		injectedKeys.push(key);
-		if (
-			!pushLine(
-				`#A${hit.rank ?? 1}|${hit.diary ?? ""}|${hit.file ?? ""} (association x${hit.seedCount || 1})\n${body}`,
-			)
-		) {
-			break;
-		}
-	}
-
-	if (metaFormula) {
-		pushLine(`[meta]\n${metaFormula}`);
-	}
-
-	return { text: lines.join("\n"), injectedKeys };
+	const res = formatSharedRecallOutput(agentName, rawResult, maxChars, skipKeys);
+	return { text: res.text, injectedKeys: res.injectedKeys };
 }
 
 /** `PreInvocation` 可注入依赖（供单元测试调用）。 */
@@ -246,14 +163,10 @@ export async function runPreInvocation(
 	const memCooldownScope = `memory:${server}`;
 	const ringCooldownScope = `onering-read:${server}`;
 
-	const skipKeys = new Set<string>();
-	for (const turn of sessionState.recentInjected.slice(
-		-RECENT_INJECT_WINDOW_TURNS,
-	)) {
-		if (Array.isArray(turn?.keys)) {
-			for (const k of turn.keys) skipKeys.add(k);
-		}
-	}
+	const skipKeys = collectRecentRecallKeys(
+		sessionState.recentInjected,
+		RECENT_INJECT_WINDOW_TURNS,
+	);
 
 	const memoryTask = async (): Promise<{
 		text: string;

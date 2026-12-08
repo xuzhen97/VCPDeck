@@ -1,0 +1,23 @@
+{
+  "name": "@vcpdeck/browser-bridge",
+  "version": "0.37.1",
+  "private": true,
+  "type": "module",
+  "description": "面向 Gemini Web 原生 MCP 的极薄 VCPDeck 浏览器 Hook 扩展（ADR-0079）",
+  "scripts": {
+    "build": "tsc --noEmit && node scripts/build.mjs",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@vcpdeck/sdk": "workspace:*",
+    "@vcpdeck/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "archiver": "^8.0.0",
+    "esbuild": "^0.24.2",
+    "jsdom": "^26.0.0",
+    "typescript": "^7.0.2",
+    "vitest": "^3.2.7"
+  }
+}

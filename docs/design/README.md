@@ -19,6 +19,7 @@
 | Job 日志 | [`job-observability.md`](./job-observability.md) | 当前 Job 事件链、`job:log` 相位、读取面、保留与脱敏边界 |
 | 功能目录 | [`feature-registry.md`](./feature-registry.md) | 当前功能条目、scope、意图/证据分离、验证归属、REST/CLI/UI 与已知偏移 |
 | VCPToolBox 桥接与 V 工程 | [`vcp-toolbox-bridge.md`](./vcp-toolbox-bridge.md) | VCP 人设、RiverMemo/DailyNote 记忆、元思考（`metaFormula`）、OneRing 流水桥接、分布式 ProjectForge（V 工程）与外部 Agent（Hook / MCP / CLI / A2A）接入指南 |
+| 浏览器 Hook 扩展 | [`browser-hook-extension.md`](./browser-hook-extension.md) | 面向 Gemini Web 原生 MCP 的极薄 Chrome MV3 扩展（`packages/browser-bridge`，[ADR-0079](../adr/0079-browser-hook-extension-for-gemini-web.md)）：补齐 `SessionStart` / `PreInvocation` / `TurnEnd` 三段 Hook 与气泡折叠 |
 
 ## 候选提案（不可作为当前运行事实）
 

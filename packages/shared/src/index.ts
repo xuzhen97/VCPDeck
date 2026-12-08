@@ -1328,4 +1328,7 @@ export * from "./vcp-bridge.js";
 // ── 工作机本机 Client 感知契约（ADR-0078） ──
 export * from "./local-client.js";
 
+// ── VCP Hook 跨宿主纯逻辑内核（ADR-0077 / ADR-0079） ──
+export * from "./vcp-hook-core.js";
+
 

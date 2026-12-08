@@ -92,7 +92,7 @@ vcpdeck vcp agents update Kerr --persona-file=./Kerr.txt --clean-persona
 
 ## 3. 外部 Agent 接入的 4 条通道
 
-所有外部接入均建议使用在 `/settings/tokens` 签发的普通 **Bearer Token**。注意 `VcpBridgeService` 对全部操作执行 `assertNotOAuthRestricted`，受限 OAuth Token 会被拒绝。
+外部接入既支持在 `/settings/tokens` 签发的普通 **Bearer Token**（全通道可用），也支持经 [ADR-0075](../adr/0075-mcp-oauth2-dcr-and-google-login.md) 签发的 **MCP OAuth 2.1 令牌**（`vcp_oa_...`，与静态 Key 在授权 Profile 的 `/api/mcp/:profile` 内享有同等的 `vcp_*` 业务工具调用权限；但仍由 `AuthGuard` 与 `VcpBridgeService` 隔离在授权 Profile 内，禁止访问 `/api/vcp-bridge/*` REST 端点与连接/绑定管理配置）。
 
 ### 通道 A：MCP 网关（通用 Agent 首选）
 
@@ -267,6 +267,8 @@ vcpdeck vcp diary Kerr --content="今天完成了..." --tags="VCPDeck,里程碑"
 > **Antigravity 官方参考插件（`@vcpdeck/agy-plugin` / `vcpdeck-studio`）**：仓库内置了完整对接上述 4 阶段 Hook 流程的 Antigravity 插件实现（见 [`packages/agy-plugin`](../../packages/agy-plugin/package.json)），默认复用 CLI 鉴权环境（`~/.vcpdeck/cli/config.json` / `.vcpdeck.json` / `VCPDECK_*`），提供 Stdio MCP 工具、MCP App 侧栏面板（`VCP Agents (Deck)`）、5 色话题台账、本地脱敏 `tool-calls.jsonl` 与 `SessionStart`/`PreInvocation`/`Stop` 三个非阻塞 Hook；可执行 `pnpm --filter @vcpdeck/agy-plugin build && pnpm --filter @vcpdeck/agy-plugin install:local` 一键构建并安装到 `~/.gemini/config/plugins/vcpdeck-studio`（启用时停用旧版 `vcp-agent-studio` 以防 Hook 双重触发）。
 >
 > **本机 Client 感知（[ADR-0078](../adr/0078-local-client-awareness.md)）**：`@vcpdeck/agy-plugin` 在 `SessionStart` 时并发探测当前所在机器对应的 VCPDeck Client（优先环境 `selfClientId`，其次零密钥 `public-client.json` / `machineFingerprint` / 唯一 hostname，歧义 fail closed）并注入 `[VCP_LOCAL_CLIENT: ...]`；侧栏面板顶部提供 `💻 本机` 状态徽标与按环境绑定/解绑入口。同时，Server 端 `builtin://vcpdeck` 网关新增只读 `self_client` 工具并支持在其它工具的 `client` 参数传入 `self`/`@local`（读取来自 `vcpdeck mcp stdio` 透传的 `X-VCPDeck-Client-Id` 请求头）。
+>
+> **Gemini Web 极薄浏览器 Hook 扩展（`@vcpdeck/browser-bridge`，[ADR-0079](../adr/0079-browser-hook-extension-for-gemini-web.md)）**：在 `https://gemini.google.com/app` 中通过原生自定义应用（OAuth 2.1）直连 `/api/mcp/:profile` 负责 Stage 3/5 工具调用的同时，安装仓库内置 Chrome MV3 扩展 [`packages/browser-bridge`](../../packages/browser-bridge/package.json) 补齐 Stage 1（`SessionStart`）/ Stage 2（`PreInvocation`）/ Stage 4（`TurnEnd`）三段确定性 Hook 与用户气泡定界折叠（与 `@vcpdeck/agy-plugin` 共用 `packages/shared/src/vcp-hook-core.ts`）；执行 `pnpm --filter @vcpdeck/browser-bridge build` 后在 Chrome `chrome://extensions` 加载 `packages/browser-bridge/dist/unpacked/` 即可使用（详设见 [`browser-hook-extension.md`](./browser-hook-extension.md)）。
 ---
 
 ## 5. 分布式 ProjectForge（V 工程）接入与运行机制

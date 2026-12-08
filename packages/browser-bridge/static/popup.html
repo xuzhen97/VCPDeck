@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>VCPDeck Browser Bridge</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <main class="shell">
+    <header class="hdr">
+      <div class="brand">
+        <span class="badge">V</span>
+        <div>
+          <h1>VCPDeck Bridge</h1>
+          <p class="sub">Gemini Web 三段 Hook · 极薄扩展</p>
+        </div>
+      </div>
+      <label class="switch" title="总开关">
+        <input id="enabled" type="checkbox" checked />
+        <span class="slider"></span>
+      </label>
+    </header>
+
+    <section id="banner" class="banner hidden"></section>
+
+    <form id="configForm" class="card">
+      <div class="field">
+        <label for="serverOrigin">VCPDeck Server Origin</label>
+        <input id="serverOrigin" type="url" placeholder="https://vcpdeck.example.com" autocomplete="off" spellcheck="false" />
+        <span class="hint">仅允许 https:// 或本机回环 http://127.0.0.1 / localhost，保存时按需申请该单域权限。</span>
+      </div>
+
+      <div class="field">
+        <label for="bearerToken">静态 Bearer Token（vcp_...）</label>
+        <div class="row">
+          <input id="bearerToken" type="password" placeholder="粘贴 vcp_... 令牌（仅 SW 本地存储）" autocomplete="off" spellcheck="false" />
+          <button id="toggleToken" type="button" class="btn ghost sm">显隐</button>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button id="testBtn" type="button" class="btn secondary">申请权限并连通测试</button>
+        <button id="saveBtn" type="submit" class="btn primary">保存配置</button>
+      </div>
+    </form>
+
+    <section class="card">
+      <h2>默认 Hook 策略</h2>
+
+      <div class="field">
+        <label for="defaultAgentName">默认预选角色</label>
+        <select id="defaultAgentName">
+          <option value="">（不预选 · 保持中性）</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="personaMode">首轮人设模式（Stage 1）</label>
+        <select id="personaMode">
+          <option value="inject-once">inject-once · 首轮自动注入 personaText</option>
+          <option value="gem-managed">gem-managed · 由 Gemini Gem 管理人设，仅注流水与记忆</option>
+        </select>
+      </div>
+
+      <div class="checks">
+        <label class="chk"><input id="autoBindNewChat" type="checkbox" /> 新建对话（/app）自动绑定默认角色</label>
+        <label class="chk"><input id="foldContextInBubbles" type="checkbox" checked /> 用户气泡自动折叠定界上下文块</label>
+        <label class="chk"><input id="autoSyncOneRing" type="checkbox" checked /> 回合结束后自动同步 OneRing（Stage 4）</label>
+      </div>
+
+      <details class="adv">
+        <summary>高级参数（来源标识 / 超时与预算）</summary>
+        <div class="grid2">
+          <div class="field">
+            <label for="frontendSource">来源标识</label>
+            <input id="frontendSource" type="text" value="GeminiWeb" maxlength="48" />
+          </div>
+          <div class="field">
+            <label for="senderName">发送者署名（可选）</label>
+            <input id="senderName" type="text" placeholder="留空走服务端" maxlength="64" />
+          </div>
+          <div class="field">
+            <label for="preSendTimeoutMs">PreSend 超时 (ms)</label>
+            <input id="preSendTimeoutMs" type="number" min="1500" max="8000" step="100" value="3500" />
+          </div>
+          <div class="field">
+            <label for="sessionStartTimeoutMs">首轮超时 (ms)</label>
+            <input id="sessionStartTimeoutMs" type="number" min="2000" max="10000" step="100" value="4500" />
+          </div>
+          <div class="field">
+            <label for="maxRecallChars">召回预算 (字符)</label>
+            <input id="maxRecallChars" type="number" min="1000" max="8000" step="100" value="3500" />
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <footer class="ftr">
+      <span id="statusText">等待配置</span>
+      <span id="permText" class="perm"></span>
+    </footer>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

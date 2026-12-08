@@ -1,8 +1,17 @@
 import { createHash } from "node:crypto";
 import { closeSync, openSync, readSync, statSync } from "node:fs";
-import type { VcpAgentBindingInfo, VcpMemoryConversationMessage } from "@vcpdeck/shared";
+import {
+	clampText,
+	extractAgentTag,
+	isTrivialShortInput,
+	summarizeForOneRing,
+	type VcpAgentBindingInfo,
+	type VcpMemoryConversationMessage,
+} from "@vcpdeck/shared";
 import type { AntigravityConversationRecord } from "./conversation-service.js";
 import { getTopicById, isOpeningTemplateText } from "./studio-store.js";
+
+export { clampText, extractAgentTag, isTrivialShortInput, summarizeForOneRing };
 
 /** Hook 入参载荷（Antigravity Stdio JSON）。 */
 export interface AgyHookInput {
@@ -34,20 +43,6 @@ export function sha256Short(text: string): string {
 		.slice(0, 24);
 }
 
-/** 规范化空白并按最大字符数截断文本。 */
-export function clampText(text: string, limit: number): string {
-	const clean = text.replace(/\s+/g, " ").trim();
-	if (!clean) return "";
-	if (clean.length <= limit) return clean;
-	return `${clean.slice(0, Math.max(0, limit - 1))}…`;
-}
-
-/** 提取 `[VCP_AGENT_ACTIVE: <AgentName>]` 标记中的角色名。 */
-export function extractAgentTag(text: string): string {
-	const m = text.match(/\[VCP_AGENT_ACTIVE:\s*([^\]]+)\]/);
-	return m ? m[1].trim() : "";
-}
-
 /** 从 Antigravity 的包裹文本中提取真实用户请求正文。 */
 export function extractUserRequestText(rawContent: string): string {
 	let text = rawContent || "";
@@ -70,31 +65,6 @@ export function extractUserRequestText(rawContent: string): string {
 		}
 	}
 	return text.replace(/\r\n?/g, "\n").trim();
-}
-
-/** 判断输入是否属于敷衍短语或无意义检索词。 */
-export function isTrivialShortInput(text: string): boolean {
-	const clean = text.replace(/[\s~～!！?？。.,，、…]+/g, "").trim();
-	if (!clean || clean.length < 4) return true;
-	return /^(ok|okay|yes|no|好的|收到|明白|谢谢|嗯嗯|行吧|可以|没问题|晚安)$/i.test(
-		clean,
-	);
-}
-
-/** 将本轮文本强脱水压缩，折叠代码块/图片/表格分隔符后限长。 */
-export function summarizeForOneRing(text: string, maxChars = 600): string {
-	let s = (text || "").replace(/\r\n?/g, "\n").trim();
-	if (!s) return "";
-	s = s.replace(/```[\s\S]*?```/g, "[代码块已略]");
-	s = s.replace(/!\[[^\]]*\]\([^)]*\)/g, "[图片]");
-	s = s.replace(/^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*$/gm, "");
-	s = s
-		.replace(/\n{2,}/g, " | ")
-		.replace(/[ \t]+/g, " ")
-		.replace(/\n/g, " ")
-		.trim();
-	if (s.length <= maxChars) return s;
-	return `${s.slice(0, Math.max(0, maxChars - 1))}…`;
 }
 
 function readFileSliceLines(
