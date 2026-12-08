@@ -325,6 +325,7 @@ import {
 	parseAcpCapabilityStatus,
 	parseRemoteDevCapabilityStatus,
 	parseMachineInstallation,
+	parseMachineFingerprint,
 	parseMachineRegister,
 	parsePrivilegedCapabilityStatus,
 } from "./machine-register.js";
@@ -344,6 +345,7 @@ export {
 	parseAcpCapabilityStatus,
 	parseRemoteDevCapabilityStatus,
 	parseMachineInstallation,
+	parseMachineFingerprint,
 	parseMachineRegister,
 	parsePrivilegedCapabilityStatus,
 	type AcpCapabilityStatus,
@@ -526,6 +528,8 @@ export interface ClientInfo {
 	launcherVersion?: string;
 	/** 可选：安装模式摘要（旧 Client 缺省表示未报告，不推断为任何模式） */
 	installation?: MachineInstallationStatus;
+	/** 可选：OS 确定性机器指纹（64 位 SHA-256 hex，ADR-0078；旧 Client/旧 Server 缺省） */
+	machineFingerprint?: string;
 	/** 可选：操作者声明的公网地址与备注（ADR-0055；旧 Server 缺省即未补充） */
 	annotations?: ClientAnnotations;
 	/** 可选：最近一次 Tailnet 观测摘要（ADR-0062；旧 Client/旧 Server 缺省即未报告） */
@@ -1320,5 +1324,8 @@ export * from "./projectforge.js";
 
 // ── VCPToolBox 记忆与 OneRing 桥接契约（ADR-0077） ──
 export * from "./vcp-bridge.js";
+
+// ── 工作机本机 Client 感知契约（ADR-0078） ──
+export * from "./local-client.js";
 
 

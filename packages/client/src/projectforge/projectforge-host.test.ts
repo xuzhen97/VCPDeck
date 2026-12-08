@@ -39,6 +39,25 @@ describe("Client ProjectForgeHost", () => {
 		});
 	});
 
+	it("degrades cleanly without crashing when runtime module is unavailable", async () => {
+		const degraded = new ProjectForgeHost({
+			dbPath: join(tempRoot, "degraded.db"),
+			workspacesFile: join(tempRoot, "ws-degraded.json"),
+			runtime: null,
+		});
+		expect(degraded.probe()).toEqual({
+			available: false,
+			protocolVersion: 1,
+			binaryFound: false,
+			workspaceCount: 0,
+			code: "BINARY_NOT_FOUND",
+		});
+		expect(await degraded.collectFullSync()).toBeNull();
+		await expect(
+			degraded.invoke("ListProjects", {}, "admin"),
+		).rejects.toMatchObject({ code: "PF_BINARY_NOT_FOUND" });
+		await degraded.dispose();
+	});
 	it("persists workspaces managed via commands and forces actorName as maid", async () => {
 		expect(host.probe().available).toBe(true);
 

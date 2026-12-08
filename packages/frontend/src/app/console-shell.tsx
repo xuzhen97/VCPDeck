@@ -1,9 +1,10 @@
 import type { IdentityInfo } from "@vcpdeck/shared";
-import { ChevronLeft, ChevronsLeft, ChevronsRight, LogOut, Moon, Sun } from "lucide-react";
+import { ChevronLeft, ChevronsLeft, ChevronsRight, Laptop, LogOut, Moon, Sun } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { NavLink, useLocation, useNavigate } from "react-router-dom";
+import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { NotificationBell } from "@/components/notification-bell";
+import { saveSelfClientPin, useSelfClientPin } from "@/lib/self-client";
 import {
 	isFullBleed,
 	MODULES,
@@ -61,6 +62,14 @@ export function ConsoleShell({
 	const [collapsed, setCollapsed] = useState(readSidebarCollapsed);
 	const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 	const [theme, setTheme] = useState<Theme>(readTheme);
+	const { selfPin } = useSelfClientPin(identity.id);
+
+	useEffect(() => {
+		const rawSelf = new URLSearchParams(location.search).get("self")?.trim();
+		if (rawSelf && rawSelf.length <= 128) {
+			saveSelfClientPin({ clientId: rawSelf }, identity.id);
+		}
+	}, [location.search, identity.id]);
 
 	function toggleTheme() {
 		const next = theme === "dark" ? "light" : "dark";
@@ -219,6 +228,17 @@ export function ConsoleShell({
 							</Button>
 						</div>
 						<div className="ml-auto flex items-center gap-2">
+							{selfPin && (
+								<Link
+									to={`/machines/${encodeURIComponent(selfPin.clientId)}/overview`}
+									className="inline-flex h-8 max-w-44 items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-2.5 text-xs font-medium text-primary transition-colors hover:bg-primary/15"
+									title={`当前浏览器固定本机: ${selfPin.clientId}`}
+									aria-label={`当前本机 ${selfPin.name ?? selfPin.clientId}`}
+								>
+									<Laptop className="size-3.5 shrink-0" />
+									<span className="truncate">本机 · {selfPin.name ?? selfPin.clientId}</span>
+								</Link>
+							)}
 							<NotificationBell />
 							<Button
 								type="button"

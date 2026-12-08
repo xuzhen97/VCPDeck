@@ -22,6 +22,7 @@ import {
 	parseLauncherVersion,
 } from "@vcpdeck/shared";
 import { isFrpAvailable } from "./frpc-daemon.js";
+import { computeMachineFingerprint } from "./local-identity.js";
 import type { RuntimeSecurityInfo } from "./privileged-capability.js";
 
 const CLIENT_ID_DIR = path.join(os.homedir(), ".vcpdeck");
@@ -68,6 +69,7 @@ export function getRegisterInfo(
 	gitSshStatus?: GitSshCapability,
 	tailnetStatus?: TailnetSnapshot,
 	projectforgeStatus?: ProjectForgeCapabilityStatus,
+	machineFingerprint: string | null | undefined = computeMachineFingerprint(),
 ): MachineRegister {
 	const verifyOnly = isMigrationVerifyOnly(env);
 	const cpus = os.cpus();
@@ -132,6 +134,9 @@ export function getRegisterInfo(
 	// ADR-0065：发布平台只在真实探测出结果时上报；旧 Server 会忽略未知字段。
 	if (runtimeSecurity?.releasePlatform !== undefined) {
 		register.releasePlatform = runtimeSecurity.releasePlatform;
+	}
+	if (machineFingerprint) {
+		register.machineFingerprint = machineFingerprint;
 	}
 	// ADR-0067：从 Launcher 注入的受支持特性白名单中过滤已知项上报（向后/向前兼容）。
 	const rawLauncherFeatures = env.VCPDECK_LAUNCHER_FEATURES;

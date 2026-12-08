@@ -71,6 +71,11 @@ export async function run(
 			await runClientsCommand(subcommand, rest, { log });
 			return 0;
 		}
+		if (command === "self") {
+			const { runSelfCommand } = await import("./self-command.js");
+			await runSelfCommand(subcommand, rest, { log });
+			return 0;
+		}
 		if (command === "tailnet") {
 			// 懒加载：明文密钥只从 stdin 读取，命令模块按需解析
 			await runTailnetCommand(subcommand, rest, { log, error });
@@ -152,6 +157,7 @@ export function helpText(): string {
 		"Clients:",
 		"  vcpdeck clients list [--env=<name>] [--json]",
 		"  vcpdeck clients launchers [--offline] [--attention] [--env=<name>] [--json]",
+		"  vcpdeck self [bind <client>|unbind] [--env=<name>] [--json]  # 识别/绑定当前工作机（各命令 <client> 均可用 self/@local）",
 		"",
 		"Tailnet（ADR-0062）:",
 		"  vcpdeck tailnet keys import --name=<name> --key-stdin [--reuse=unknown|single|reusable] [--expires-at=<ISO>] [--env=<name>] [--json]",

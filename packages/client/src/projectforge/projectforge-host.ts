@@ -23,8 +23,12 @@ function defaultDbPath(): string {
 	);
 }
 
-function loadRuntime(): RuntimeModule {
-	return require("@vcpdeck/projectforge-runtime") as RuntimeModule;
+function loadRuntime(): RuntimeModule | null {
+	try {
+		return require("@vcpdeck/projectforge-runtime") as RuntimeModule;
+	} catch {
+		return null;
+	}
 }
 
 function toIsoString(raw: unknown): string {
@@ -72,7 +76,7 @@ export interface ProjectForgeHostOptions {
 	dbPath?: string;
 	binaryPath?: string;
 	workspacesFile?: string;
-	runtime?: RuntimeModule;
+	runtime?: RuntimeModule | null;
 }
 
 export interface ProjectForgeInvokeOutcome {
@@ -90,7 +94,7 @@ export class ProjectForgeHost {
 	readonly workspaces: ProjectForgeWorkspaceStore;
 	private readonly dbPath: string;
 	private readonly binaryPath?: string;
-	private readonly runtime: RuntimeModule;
+	private readonly runtime: RuntimeModule | null;
 	private initialized = false;
 	private disposed = false;
 
@@ -98,12 +102,22 @@ export class ProjectForgeHost {
 		this.dbPath = resolve(options.dbPath || defaultDbPath());
 		this.binaryPath = options.binaryPath;
 		this.workspaces = new ProjectForgeWorkspaceStore(options.workspacesFile);
-		this.runtime = options.runtime ?? loadRuntime();
+		this.runtime =
+			options.runtime === undefined ? loadRuntime() : options.runtime;
 	}
 
 	probe(): ProjectForgeCapabilityStatus {
-		const { binaryFound } = this.runtime.probeBinary(this.binaryPath);
 		const workspaceCount = this.workspaces.list().filter((w) => w.enabled).length;
+		if (!this.runtime) {
+			return {
+				available: false,
+				protocolVersion: PROJECTFORGE_PROTOCOL_VERSION,
+				binaryFound: false,
+				workspaceCount,
+				code: "BINARY_NOT_FOUND",
+			};
+		}
+		const { binaryFound } = this.runtime.probeBinary(this.binaryPath);
 		if (!binaryFound) {
 			return {
 				available: false,
@@ -126,11 +140,17 @@ export class ProjectForgeHost {
 		return existsSync(this.dbPath);
 	}
 
-	private ensureInitialized(): void {
+	private ensureInitialized(): RuntimeModule {
 		if (this.disposed) {
 			throw Object.assign(new Error("ProjectForge 宿主已关闭"), {
 				code: PROJECTFORGE_ERROR_CODES.CLIENT_OFFLINE,
 			});
+		}
+		if (!this.runtime) {
+			throw Object.assign(
+				new Error("当前机器未提供 @vcpdeck/projectforge-runtime 运行时"),
+				{ code: PROJECTFORGE_ERROR_CODES.BINARY_NOT_FOUND },
+			);
 		}
 		const { binaryFound } = this.runtime.probeBinary(this.binaryPath);
 		if (!binaryFound) {
@@ -152,14 +172,15 @@ export class ProjectForgeHost {
 			});
 			this.initialized = true;
 		}
+		return this.runtime;
 	}
 
 	async collectFullSync(): Promise<ProjectForgeProjectsSyncPayload | null> {
 		if (!this.probe().available || !this.hasExistingDatabase()) {
 			return null;
 		}
-		this.ensureInitialized();
-		const rows = await this.runtime.gui.listProjects({ includeDeleted: true });
+		const runtime = this.ensureInitialized();
+		const rows = await runtime.gui.listProjects({ includeDeleted: true });
 		return {
 			protocolVersion: PROJECTFORGE_PROTOCOL_VERSION,
 			full: true,
@@ -230,7 +251,7 @@ export class ProjectForgeHost {
 			};
 		}
 
-		this.ensureInitialized();
+		const runtime = this.ensureInitialized();
 
 		// 强制注入由 Server 鉴权后的操作者署名，不允许调用方覆盖伪造 maid
 		const forwardArgs: Record<string, unknown> = {
@@ -238,10 +259,9 @@ export class ProjectForgeHost {
 			command,
 			maid: actorName,
 		};
-		const result = await this.runtime.processToolCall(forwardArgs, {
+		const result = await runtime.processToolCall(forwardArgs, {
 			allowBash: true,
 		});
-
 		let syncPayload: ProjectForgeProjectsSyncPayload | undefined;
 		if (PROJECTFORGE_MUTATING_COMMANDS.has(command)) {
 			syncPayload = await this.buildIncrementalSync(command, params, result);
@@ -286,7 +306,8 @@ export class ProjectForgeHost {
 				}
 			}
 
-			const all = await this.runtime.gui.listProjects({ includeDeleted: true });
+			const all =
+				(await this.runtime?.gui.listProjects({ includeDeleted: true })) ?? [];
 			const matched =
 				affectedIds.size > 0
 					? all.filter((row) => affectedIds.has(String(row.id)))
@@ -296,7 +317,7 @@ export class ProjectForgeHost {
 				let latest: { id?: number | null; reason?: string | null } | undefined;
 				if (matched.length <= 5) {
 					try {
-						const tl = await this.runtime.gui.getTimeline(String(row.id), {
+						const tl = await this.runtime!.gui.getTimeline(String(row.id), {
 							limit: 1,
 						});
 						const first = Array.isArray(tl.timeline)
@@ -327,7 +348,7 @@ export class ProjectForgeHost {
 
 	async dispose(): Promise<void> {
 		this.disposed = true;
-		if (this.initialized) {
+		if (this.initialized && this.runtime) {
 			this.initialized = false;
 			await this.runtime.cleanup();
 		}

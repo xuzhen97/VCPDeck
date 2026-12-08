@@ -171,7 +171,7 @@ Server 没有引入 Redis、BullMQ 等独立队列。Job 记录保存在 SQLite 
 
 Client 启动后完成能力探测并连接 Server。其内部职责可分为：
 
-- **连接与注册**：维护 Socket.IO 连接、PSK 握手、注册、心跳和断线重连；
+- **连接与注册**：维护 Socket.IO 连接、PSK 握手、注册（含确定性 OS `machineFingerprint` 上报与零密钥 `public-client.json` 指针同步，不放宽 `client.env`/PSK ACL，见 [ADR-0078](./adr/0078-local-client-awareness.md)）、心跳和断线重连；
 - **Dispatcher**：根据判别联合中的 Job 类型，将请求路由到命令、文件、传输或 FRP 处理器；
 - **Executor**：以子进程执行命令，流式上报输出，并支持超时和取消；
 - **File/Transfer Handler**：执行远程文件操作并与 Storage 完成导入/导出；当前 rootDir 绑定、symlink 和不存在目标父链校验仍有缺口，详见 [`design/remote-files.md`](./design/remote-files.md)；
@@ -431,3 +431,4 @@ shared  ←  sdk  ←  frontend
 - [身份与认证设计](./design/identity-and-authentication.md) — Identity、Cookie、Bearer、Actor、admin 和撤销边界
 - [FRP 设计](./design/frp.md) — FrpsInstance、Mapping、Typed Job、frpc、凭据和恢复边界
 - [Release 与自更新设计](./design/release-and-update.md) — Release 编排、Launcher、更新和回退边界
+- [ADR-0078：本地操作端 Client 感知与零密钥身份指针](./adr/0078-local-client-awareness.md) — 多运行时本地机器识别、歧义 fail closed 与浏览器「设为本机」边界

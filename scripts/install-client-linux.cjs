@@ -50,6 +50,7 @@ const APP_DIR = "/opt/vcpdeck/client";
 const VAR_DIR = "/var/lib/vcpdeck-client";
 const HOME_DIR = "/var/lib/vcpdeck-client/home";
 const ENV_FILE = "/etc/vcpdeck/client.env";
+const PUBLIC_POINTER_FILE = "/etc/vcpdeck/public-client.json";
 const SUDOERS_FILE = "/etc/sudoers.d/vcpdeck-client";
 const UNIT_FILE = "/etc/systemd/system/vcpdeck-client.service";
 const CLIENT_ID_FILE = "/var/lib/vcpdeck-client/client-id";
@@ -92,6 +93,20 @@ function installerError(code, message) {
 }
 
 // ── 纯内容构造 ──
+
+/** 生成公开只读身份指针内容（ADR-0078；绝对不含 PSK 或任何秘密）。 */
+function buildPublicPointerContent({ clientId, serverOrigin }) {
+	return `${JSON.stringify(
+		{
+			version: 1,
+			clientId,
+			serverOrigin,
+			updatedAt: new Date().toISOString(),
+		},
+		null,
+		2,
+	)}\n`;
+}
 
 /** 生成 systemd 单元（[Service] 段与 ADR-0023 精确一致）。 */
 function buildUnitContent() {
@@ -458,6 +473,12 @@ async function runFreshInstall({ adapter, args, psk, clientId, log = () => {} })
 						clientId,
 					}),
 					{ mode: 0o640, owner: "root", group: ACCOUNT_NAME },
+				);
+				writeAtomic(
+					adapter,
+					PUBLIC_POINTER_FILE,
+					buildPublicPointerContent({ clientId, serverOrigin: args.serverOrigin }),
+					{ mode: 0o644, owner: "root" },
 				);
 				saveState("configuration");
 				break;
@@ -1120,6 +1141,12 @@ async function prepareMigrationInstall({ adapter, args, psk, clientId }) {
 		buildEnvContent({ serverOrigin: args.serverOrigin, psk, clientId }),
 		{ mode: 0o640, owner: "root", group: ACCOUNT_NAME },
 	);
+	writeAtomic(
+		adapter,
+		PUBLIC_POINTER_FILE,
+		buildPublicPointerContent({ clientId, serverOrigin: args.serverOrigin }),
+		{ mode: 0o644, owner: "root" },
+	);
 	installSudoers(adapter);
 	writeAtomic(adapter, UNIT_FILE, buildUnitContent(), {
 		mode: 0o644,
@@ -1632,6 +1659,7 @@ module.exports = {
 	VAR_DIR,
 	HOME_DIR,
 	ENV_FILE,
+	PUBLIC_POINTER_FILE,
 	SUDOERS_FILE,
 	UNIT_FILE,
 	CLIENT_ID_FILE,

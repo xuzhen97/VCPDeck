@@ -11,6 +11,7 @@ import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
 import { VcpDeckClient } from "@vcpdeck/sdk";
 import {
+	LOCAL_CLIENT_HEADER,
 	MCP_AUDIT_STATUSES,
 	MCP_DEFAULT_PROFILE_SLUG,
 	parseMcpProfileCreateInput,
@@ -30,6 +31,7 @@ import { parseCommandArgs, stringOption } from "./arguments.js";
 import { createAuthenticatedClient } from "./authenticated-client.js";
 import type { ConfigPaths } from "./config.js";
 import { resolveEnvironment } from "./environment.js";
+import { resolveSelfClient } from "./self-client.js";
 import { formatTable } from "./table.js";
 
 const MAX_INPUT_BYTES = 128 * 1024;
@@ -55,7 +57,7 @@ function mcpUsage(): string {
 	return [
 		"用法:",
 		"  网关消费与 stdio 桥接:",
-		"    vcpdeck mcp stdio [--profile=<slug>] [--env=<name>] [--server=<url> --token=<token>]",
+		"    vcpdeck mcp stdio [--profile=<slug>] [--client=<name|id>] [--env=<name>] [--server=<url> --token=<token>]",
 		"    vcpdeck mcp catalog [--profile=<slug>] [--upstream=<slug>] [--offset=<n>] [--limit=<n>] [--env=<name>] [--json]",
 		"    vcpdeck mcp search <query> [--profile=<slug>] [--upstream=<slug>] [--limit=<n>] [--schema|--no-schema] [--env=<name>] [--json]",
 		"    vcpdeck mcp describe <toolName...> [--profile=<slug>] [--env=<name>] [--json]",
@@ -415,19 +417,63 @@ async function resolveStdioTarget(
 ): Promise<{
 	serverUrl: string;
 	authHeader: Record<string, string>;
+	resolveLocalClientId: () => Promise<string | undefined>;
 }> {
 	const processEnv = context.processEnv ?? process.env;
+	const explicitClientRef = stringOption(options, "client");
 	const directServer = stringOption(options, "server");
 	const directToken =
 		stringOption(options, "token") ?? processEnv.VCPDECK_TOKEN;
+
+	const makeLazyResolver = (
+		sdkClient: VcpDeckClient,
+		serverOrigin: string,
+		environmentName: string | null,
+	): (() => Promise<string | undefined>) => {
+		let pending: Promise<string | undefined> | null = null;
+		return () => {
+			if (!pending) {
+				pending = (async () => {
+					try {
+						const result = await Promise.race([
+							resolveSelfClient({
+								client: sdkClient,
+								serverOrigin,
+								environmentName,
+								explicitClientRef,
+								paths: context.paths,
+								processEnv,
+							}),
+							new Promise<null>((resolve) =>
+								setTimeout(() => resolve(null), 1500),
+							),
+						]);
+						return result && result.status === "resolved" && result.client
+							? result.client.clientId
+							: undefined;
+					} catch {
+						return undefined;
+					}
+				})();
+			}
+			return pending;
+		};
+	};
 
 	if (directServer) {
 		if (!directToken) {
 			throw new Error("使用 --server 直连 mcp stdio 时必须提供 --token 或 VCPDECK_TOKEN");
 		}
+		const serverUrl = directServer.replace(/\/$/, "");
+		const sdk = new VcpDeckClient({
+			baseUrl: serverUrl,
+			auth: { type: "bearer", token: directToken },
+			fetch: context.fetch,
+		});
 		return {
-			serverUrl: directServer.replace(/\/$/, ""),
+			serverUrl,
 			authHeader: { Authorization: `Bearer ${directToken}` },
+			resolveLocalClientId: makeLazyResolver(sdk, serverUrl, null),
 		};
 	}
 
@@ -440,9 +486,15 @@ async function resolveStdioTarget(
 		throw new Error("当前环境缺少认证凭据");
 	}
 	if (env.credentials.type === "bearer") {
+		const sdk = new VcpDeckClient({
+			baseUrl: env.server,
+			auth: { type: "bearer", token: env.credentials.token },
+			fetch: context.fetch,
+		});
 		return {
 			serverUrl: env.server,
 			authHeader: { Authorization: `Bearer ${env.credentials.token}` },
+			resolveLocalClientId: makeLazyResolver(sdk, env.server, env.name),
 		};
 	}
 	const loginClient = new VcpDeckClient({
@@ -454,9 +506,15 @@ async function resolveStdioTarget(
 		username: env.credentials.username,
 		password: env.credentials.password,
 	});
+	const sdk = new VcpDeckClient({
+		baseUrl: env.server,
+		auth: { type: "cookie", cookie },
+		fetch: context.fetch,
+	});
 	return {
 		serverUrl: env.server,
 		authHeader: { Cookie: cookie },
+		resolveLocalClientId: makeLazyResolver(sdk, env.server, env.name),
 	};
 }
 
@@ -466,14 +524,14 @@ export async function runMcpStdioBridge(
 	context: McpCommandContext = {},
 ): Promise<void> {
 	const parsed = parseCommandArgs(argv, {
-		value: ["profile", "env", "environment", "server", "token"],
+		value: ["profile", "client", "env", "environment", "server", "token"],
 	});
 	if (parsed.positionals.length > 0) {
 		throw new Error(`mcp stdio 不接受位置参数: ${parsed.positionals[0]}`);
 	}
 
 	const profile = stringOption(parsed.options, "profile") ?? MCP_DEFAULT_PROFILE_SLUG;
-	const { serverUrl, authHeader } = await resolveStdioTarget(
+	const { serverUrl, authHeader, resolveLocalClientId } = await resolveStdioTarget(
 		parsed.options,
 		context,
 	);
@@ -493,9 +551,9 @@ export async function runMcpStdioBridge(
 	const forwardLine = async (line: string): Promise<void> => {
 		const trimmed = line.trim();
 		if (!trimmed) return;
-		let rpcMsg: { id?: string | number | null };
+		let rpcMsg: { id?: string | number | null; method?: string };
 		try {
-			rpcMsg = JSON.parse(trimmed) as { id?: string | number | null };
+			rpcMsg = JSON.parse(trimmed) as { id?: string | number | null; method?: string };
 		} catch {
 			writeLine({
 				jsonrpc: "2.0",
@@ -510,6 +568,10 @@ export async function runMcpStdioBridge(
 			"Content-Type": "application/json",
 			Accept: "application/json, text/event-stream",
 		};
+		if (rpcMsg.method === "tools/call") {
+			const localClientId = await resolveLocalClientId();
+			if (localClientId) headers[LOCAL_CLIENT_HEADER] = localClientId;
+		}
 		if (sessionId) headers["Mcp-Session-Id"] = sessionId;
 		if (protocolVersion) headers["MCP-Protocol-Version"] = protocolVersion;
 

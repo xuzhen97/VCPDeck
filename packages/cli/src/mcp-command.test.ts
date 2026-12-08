@@ -450,4 +450,68 @@ describe("vcpdeck mcp management and consumption commands", () => {
 		expect(logs.at(-1)).toContain("UPSTREAM");
 		expect(logs.at(-1)).toContain("ERROR");
 	});
+
+	it("mcp stdio 自动识别本机 Client 并在 POST 请求附带 X-VCPDeck-Client-Id", async () => {
+		const { PassThrough } = await import("node:stream");
+		const stdin = new PassThrough();
+		const stdout = new PassThrough();
+		const seenHeaders: Array<Record<string, string>> = [];
+
+		const mockFetch = vi.fn(async (input: string | URL, init?: RequestInit) => {
+			const url = String(input);
+			if (url.endsWith("/api/clients")) {
+				return new Response(
+					JSON.stringify([
+						{
+							clientId: "c-local-1",
+							name: "wujie14",
+							hostname: "wujie14",
+							os: "win32 10.0.26200",
+							cpuModel: "AMD",
+							totalMemMB: 32000,
+							clientVersion: "0.36.4",
+							capabilities: [],
+							capabilityDetails: {},
+							online: true,
+							cpuPercent: null,
+							memPercent: null,
+							disks: [],
+							lastHeartbeatAt: null,
+						},
+					]),
+					{ status: 200, headers: { "content-type": "application/json" } },
+				);
+			}
+			if (url.endsWith("/api/mcp/default") && init?.method === "POST") {
+				seenHeaders.push((init.headers as Record<string, string>) ?? {});
+				return new Response(
+					JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: [] } }),
+					{ status: 200, headers: { "content-type": "application/json" } },
+				);
+			}
+			return new Response(null, { status: 202 });
+		}) as unknown as typeof globalThis.fetch;
+
+		const runPromise = runMcpCommand(
+			"stdio",
+			[
+				"--server=https://deck.example.com",
+				"--token=tok-1",
+				"--client=wujie14",
+			],
+			{
+				fetch: mockFetch,
+				stdin,
+				stdout,
+				error: () => {},
+			},
+		);
+
+		stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "vcpdeck__self_client", arguments: {} } })}\n`);
+		stdin.end();
+		await runPromise;
+
+		expect(seenHeaders).toHaveLength(1);
+		expect(seenHeaders[0]?.["x-vcpdeck-client-id"]).toBe("c-local-1");
+	});
 });

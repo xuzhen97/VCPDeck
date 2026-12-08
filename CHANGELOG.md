@@ -4,13 +4,34 @@
 
 ## [Unreleased]
 
+## [0.37.1] - 2026-12-08
+
+### Fixed
+
+- **修复 `linux-x64-musl`（iStoreOS 等节点）升级后启动崩溃回退**：
+  - `@vcpdeck/client` [`ProjectForgeHost`](packages/client/src/projectforge/projectforge-host.ts) 在 `@vcpdeck/projectforge-runtime` 缺失或无对应平台原生二进制时改为优雅降级（`probe()` 上报 `available: false` / `BINARY_NOT_FOUND`），不再在启动阶段中断整个 Client 进程；
+  - 打包脚本 [`stageUniversalClient`](scripts/build/pack-release.ts) 为 `linux-x64-musl` 补齐纯 JS 版 `@vcpdeck/projectforge-runtime` 壳且跳过不兼容的 glibc 原生二进制，并补充单元测试。
+
+## [0.37.0] - 2026-12-08
+
 ### Added
+
+- **全链路本机操作端感知与零密钥身份指针（[ADR-0078](docs/adr/0078-local-client-awareness.md)）**：
+  - `@vcpdeck/shared`（[`local-client.ts`](packages/shared/src/local-client.ts)、[`machine-register.ts`](packages/shared/src/machine-register.ts)）新增公开只读指针解析、`machineFingerprint` 校验及 `matchLocalClient` 严格优先级匹配（显式覆盖 → 环境 `selfClientId` → 系统/用户 `public-client.json` → `client-id` → 指纹 → 唯一主机名，多命中 fail closed）；
+  - `@vcpdeck/client`（[`local-identity.ts`](packages/client/src/local-identity.ts)）与 Windows/Linux 安装卸载脚本采集确定性 `machineFingerprint` 并同步零密钥 `public-client.json`，不放宽含 PSK 的 `client.env`/`launcher.env` 权限；`@vcpdeck/server`（[`client.service.ts`](packages/server/src/client/client.service.ts)）持久化并投影 `machineFingerprint`；
+  - `@vcpdeck/sdk`、`@vcpdeck/cli`（[`self-client.ts`](packages/cli/src/self-client.ts)、[`self-command.ts`](packages/cli/src/self-command.ts)）新增 `vcpdeck self [bind|unbind]`、按环境隔离的 `selfClientId` 与全命令 `self`/`@local` 别名；
+  - `mcp stdio` 与 Server 内置 MCP 网关（[`mcp-protocol.controller.ts`](packages/server/src/mcp/mcp-protocol.controller.ts)、[`mcp-builtin-provider.ts`](packages/server/src/mcp/mcp-builtin-provider.ts)）支持首次调用惰性解析并透传 `X-VCPDeck-Client-Id`，`builtin://vcpdeck` 新增只读 `self_client` 工具（内置工具数 `77` → `78`）与 `self`/`@local` 参数代指；
+  - `@vcpdeck/agy-plugin` 在 `SessionStart` 注入 `[VCP_LOCAL_CLIENT: ...]`，侧栏 `VCP Agents (Deck)` 面板支持查看与绑定/解绑当前本机；Web 前端（[`machines-page.tsx`](packages/frontend/src/pages/machines-page.tsx)、[`console-shell.tsx`](packages/frontend/src/app/console-shell.tsx)）支持浏览器级 `设为本机` 置顶排序、顶栏本机徽章与 `?self=` 深链同步；更新 [`cli.md`](docs/design/cli.md)、[`vcp-toolbox-bridge.md`](docs/design/vcp-toolbox-bridge.md) 与 [`architecture.md`](docs/architecture.md)。
 
 - **新增 Antigravity 原生插件 `@vcpdeck/agy-plugin`（`vcpdeck-studio`，[`packages/agy-plugin`](packages/agy-plugin/package.json)）**：
   - 复用 `vcpdeck` CLI 默认环境与 Bearer/Env 凭据配置（[`env-client.ts`](packages/agy-plugin/src/core/env-client.ts)），无需重复配置 VCPToolBox 上游密钥；
   - 新增 Stdio MCP Server 与 MCP App 侧栏面板 `VCP Agents (Deck)`（[`server.ts`](packages/agy-plugin/src/mcp/server.ts)、[`app.ts`](packages/agy-plugin/ui/src/app.ts)），提供 `vcp_open_agents_panel`、`vcp_agents`、`vcp_memory_search`、`vcp_diary_write`、`vcp_onering_read`、`vcp_onering_sync`、`vcp_topics` 与 UI 只读/切换/话题整理/脱敏调用实况面板；
   - 新增 `SessionStart`、`PreInvocation`、`Stop` 三个非阻塞生命周期 Hook（`packages/agy-plugin/src/hooks/`），实现 SWR 角色人设注入、多窗口严格会话归属隔离、5 轮滑窗 `skipKeys` 记忆去重与 `metaFormula` 注入、OneRing 水位增量读取与防回声脱水回写，以及左栏 `[Agent名]` 前缀同步；
   - 支持 `pnpm --filter @vcpdeck/agy-plugin build`（`esbuild` 独立打包至 `dist/bundle/`）、`install:local` 本地安装与 [`inject-version.cjs`](scripts/build/inject-version.cjs) 版本同步；更新 [`vcp-toolbox-bridge.md`](docs/design/vcp-toolbox-bridge.md) 接入参考说明。
+
+### Fixed
+
+- **V工程面板点击刷新同步**：修复 V工程全局与机器工作台面板点击刷新后未同步右侧工程详情的缺陷。
 
 ## [0.36.4] - 2026-12-08
 

@@ -10,17 +10,19 @@ import {
 	TerminalSquare,
 	type LucideIcon,
 } from "lucide-react";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useSdk } from "@/api/context";
 import { apiErrorMessage } from "@/api/error-message";
 import { useResource } from "@/api/hooks/use-resource";
+import { useAuth } from "@/auth-context";
 import { ErrorState, LoadingState } from "@/components/async-state";
 import { OperatingSystemIcon } from "@/components/operating-system-icon";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { PageHeading } from "@/components/page-heading";
 import { StatusChip } from "@/components/status-chip";
+import { useSelfClientPin } from "@/lib/self-client";
 import { MACHINE_TABS, capabilitiesLabel, upgradeReasonLabel } from "@/lib/utils";
 import { ClientPruneDialog } from "./client-prune-dialog";
 import { ClientRetireDialog } from "./client-retire-dialog";
@@ -107,6 +109,8 @@ const CARD_TABS = ["overview", "execute", "files", "terminal"] as const;
 
 export function MachinesPage() {
 	const sdk = useSdk();
+	const { identity } = useAuth();
+	const { selfPin, setSelfPin } = useSelfClientPin(identity?.id);
 	const [view, setView] = useState<MachinesView>("online");
 	const [retireTarget, setRetireTarget] = useState<ClientInfo | null>(null);
 	const [pruneOpen, setPruneOpen] = useState(false);
@@ -122,6 +126,13 @@ export function MachinesPage() {
 	const resource = useResource(load);
 	const { reload } = resource;
 	const copy = VIEW_COPY[view];
+
+	useEffect(() => {
+		if (!selfPin || selfPin.name || !resource.data) return;
+		const matched = resource.data.find((item) => item.clientId === selfPin.clientId);
+		if (!matched) return;
+		setSelfPin({ clientId: matched.clientId, name: matched.name ?? matched.hostname });
+	}, [resource.data, selfPin, setSelfPin]);
 
 	async function restoreRetired(client: ClientInfo) {
 		setBusyId(client.clientId);
@@ -152,7 +163,13 @@ export function MachinesPage() {
 	if (resource.loading) return <LoadingState label={copy.loading} />;
 	if (resource.error) return <ErrorState message={copy.error} onRetry={resource.reload} />;
 
-	const clients = resource.data ?? [];
+	const rawClients = resource.data ?? [];
+	const clients = selfPin
+		? [
+				...rawClients.filter((item) => item.clientId === selfPin.clientId),
+				...rawClients.filter((item) => item.clientId !== selfPin.clientId),
+			]
+		: rawClients;
 	const cards = clients.map((client) =>
 		view === "retired" ? (
 			<RetiredMachineCard
@@ -166,6 +183,14 @@ export function MachinesPage() {
 			<MachineCard
 				key={client.clientId}
 				client={client}
+				isSelf={selfPin?.clientId === client.clientId}
+				onToggleSelf={() =>
+					setSelfPin(
+						selfPin?.clientId === client.clientId
+							? null
+							: { clientId: client.clientId, name: client.name ?? client.hostname },
+					)
+				}
 				onRetire={view === "offline" ? () => setRetireTarget(client) : undefined}
 			/>
 		),
@@ -246,7 +271,17 @@ export function MachinesPage() {
 	);
 }
 
-function MachineCard({ client, onRetire }: { client: ClientInfo; onRetire?: () => void }) {
+function MachineCard({
+	client,
+	isSelf,
+	onToggleSelf,
+	onRetire,
+}: {
+	client: ClientInfo;
+	isSelf: boolean;
+	onToggleSelf: () => void;
+	onRetire?: () => void;
+}) {
 	const base = `/machines/${encodeURIComponent(client.clientId)}`;
 	const installation = installationChip(client);
 	return (
@@ -269,7 +304,14 @@ function MachineCard({ client, onRetire }: { client: ClientInfo; onRetire?: () =
 							{client.hostname} · {client.clientId}
 						</p>
 					</div>
-					<StatusChip label={client.online ? "在线" : "离线"} tone={client.online ? "success" : "neutral"} />
+					<div className="flex shrink-0 items-center gap-1.5">
+						{isSelf && (
+							<span className="inline-flex items-center rounded-full border border-primary/30 bg-primary/10 px-2.5 py-1 text-xs font-medium text-primary">
+								本机
+							</span>
+						)}
+						<StatusChip label={client.online ? "在线" : "离线"} tone={client.online ? "success" : "neutral"} />
+					</div>
 				</div>
 			</CardHeader>
 			<CardContent>
@@ -315,16 +357,24 @@ function MachineCard({ client, onRetire }: { client: ClientInfo; onRetire?: () =
 							</Link>
 						);
 					})}
-					{onRetire && (
+					<div className="ml-auto flex items-center gap-2">
 						<Button
 							size="sm"
-							variant="outline"
-							className="ml-auto"
-							onClick={onRetire}
+							variant={isSelf ? "secondary" : "outline"}
+							onClick={onToggleSelf}
 						>
-							退役…
+							{isSelf ? "取消本机" : "设为本机"}
 						</Button>
-					)}
+						{onRetire && (
+							<Button
+								size="sm"
+								variant="outline"
+								onClick={onRetire}
+							>
+								退役…
+							</Button>
+						)}
+					</div>
 				</div>
 			</CardContent>
 		</Card>

@@ -11,6 +11,7 @@ const SERVICE_NAME = "vcpdeck-client.service";
 const UNIT_FILE = "/etc/systemd/system/vcpdeck-client.service";
 const SUDOERS_FILE = "/etc/sudoers.d/vcpdeck-client";
 const ENV_FILE = "/etc/vcpdeck/client.env";
+const PUBLIC_POINTER_FILE = "/etc/vcpdeck/public-client.json";
 const OPT_ROOT = "/opt/vcpdeck/client";
 const VAR_ROOT = "/var/lib/vcpdeck-client";
 const RELEASE_CACHE = "/var/lib/vcpdeck-release";
@@ -75,6 +76,8 @@ async function runUninstall({ adapter, purge = false, log = () => {} }) {
 	r.rm?.(SUDOERS_FILE, { recursive: true, force: true });
 	record("remove-env");
 	r.rm?.(ENV_FILE, { recursive: true, force: true });
+	record("remove-public-pointer");
+	r.rm?.(PUBLIC_POINTER_FILE, { force: true });
 	record("remove-opt");
 	r.rm?.(OPT_ROOT, { recursive: true, force: true });
 	record("remove-var");

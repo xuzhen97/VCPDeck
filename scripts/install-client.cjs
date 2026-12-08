@@ -24,6 +24,8 @@ const WINDOWS_CLIENT_TASK = "\\VCPDeck\\Client";
 const WINDOWS_SYSTEM_SID = "S-1-5-18"; // NT AUTHORITY\SYSTEM
 // ADR-0027：系统级卸载会把机器身份保留到此路径；重装必须复用它，否则会新建重复身份并与旧别名冲突。
 const WINDOWS_PRESERVED_CLIENT_ID = "C:\\ProgramData\\VCPDeck\\client-id";
+// ADR-0078：只读公开身份指针（零秘密，供普通用户态 CLI / IDE 插件读取）。
+const WINDOWS_PUBLIC_POINTER = "C:\\ProgramData\\VCPDeck\\public-client.json";
 const CLIENT_ID_PATTERN = /^[0-9a-f-]{36}$/i;
 
 function parseUrl(value, label, base) {
@@ -1163,6 +1165,19 @@ async function runWindowsInstall(options) {
 		if (dryRun) adapter.writeFile(envContent, envPath);
 		else writeFileSync(envPath, envContent, { mode: 0o600 });
 		adapter.icacls(envPath);
+		const pointerContent = `${JSON.stringify(
+			{
+				version: 1,
+				clientId,
+				serverOrigin: args.serverOrigin,
+				hostname: hostname(),
+				updatedAt: new Date().toISOString(),
+			},
+			null,
+			2,
+		)}\n`;
+		if (dryRun) adapter.writeFile(pointerContent, WINDOWS_PUBLIC_POINTER);
+		else writeFileSync(WINDOWS_PUBLIC_POINTER, pointerContent, "utf8");
 		const state = {
 			version: INSTALL_STATE_VERSION,
 			serverOrigin: args.serverOrigin,

@@ -196,4 +196,17 @@ describe("ConsoleShell", () => {
 
 		expect(onConfirm).toHaveBeenCalledOnce();
 	});
+
+	it("syncs ?self=<clientId> deep-link into localStorage and shows topbar self badge", () => {
+		window.localStorage.clear();
+		renderShell("/machines?self=wujie14");
+
+		const badge = screen.getByRole("link", { name: "当前本机 wujie14" });
+		expect(badge).toBeVisible();
+		expect(badge).toHaveAttribute("href", "/machines/wujie14/overview");
+		expect(window.localStorage.getItem("vcpdeck:self-client:identity-1")).toBe(
+			JSON.stringify({ clientId: "wujie14" }),
+		);
+		window.localStorage.clear();
+	});
 });

@@ -10,6 +10,7 @@ CLI 是操作员与 Skill 使用的命令入口，复用 `@vcpdeck/sdk` 访问 S
 
 - 多环境注册、查看、选择与项目默认环境；
 - `clients list/launchers` 在线 Client 列表与全量节点（含离线）Launcher 版本盘点；
+- `self` / `self bind` / `self unbind` 本机 Client 识别与按环境显式绑定，并在业务命令与 `mcp stdio` 中支持 `self` / `@local` 别名；
 - `jobs list/get/logs` Job 只读查询、增量日志事件链与失败现场（含 stdout/stderr spool 全文）；
 - `jobs run/cancel` Job 执行与取消；
 - `files roots/list/stat/read/read-range` 文件只读浏览（授权根探测、目录列表、元信息、文本读取与大文件分段/尾查）；
@@ -59,7 +60,7 @@ CLI 不直接控制目标机器，不持有 Server 业务状态机，也不在 S
 }
 ```
 
-Bearer Token 直接存储在用户级配置中（见 [ADR-0052](../adr/0052-cli-direct-bearer-token-storage.md)）。非 Windows 下 CLI 将目录和文件权限收紧为 `0700` / `0600`，写入使用同目录临时文件加 rename。控制台和摘要输出对 Token 进行脱敏处理。
+每个环境可选持久化 `"selfClientId": "<clientId>"`（通过 `vcpdeck self bind <client>` 维护，属于本机 `~/.vcpdeck/cli/config.json` 范围，严禁写入可提交 Git 的 `.vcpdeck.json`）。Bearer Token 直接存储在用户级配置中（见 [ADR-0052](../adr/0052-cli-direct-bearer-token-storage.md)）。非 Windows 下 CLI 将目录和文件权限收紧为 `0700` / `0600`，写入使用同目录临时文件加 rename。控制台和摘要输出对 Token 进行脱敏处理。
 
 ### 2.2 项目级选择器
 
@@ -187,6 +188,25 @@ vcpdeck clients launchers [--offline] [--attention] [--env=<name>] [--json]
 `--json` 返回的 `ClientInfo` 现在包含可选 `annotations`（操作者声明的公网地址与备注）；人类表格新增 `network` 列，显示 `未补充`、`未声明`、`无公网` 或地址/域名摘要。注解是操作者声明，可能过期，**不能**当作端口可达、授权或连通性保证；它也不会覆盖 Client 上报的 hostname/OS/capability。离线机器的注解仍持久化，但当前 `clients list` 只返回在线机器，因此 CLI 看不到离线记录。
 
 本命令只支持命名环境（含 `--env` 临时覆盖），不提供 Release 那样的 `--server` 直连兼容模式。GET 幂等且无副作用，失败可直接重试。Server 端 `PATCH /api/clients/:id/name` 重命名尚未暴露为 CLI 命令。
+
+### 6.1 本机感知与 `self` 命令（ADR-0078）
+
+```text
+vcpdeck self [--env=<name>] [--json]
+vcpdeck self bind <client> [--env=<name>] [--json]
+vcpdeck self unbind [--env=<name>] [--json]
+```
+
+当操作员在同一台或跨多台受控主机运行 CLI、`vcpdeck mcp stdio` 或内置网关工具时，系统按 [ADR-0078](../adr/0078-local-client-awareness.md) 的严格优先级解析「当前所在 Client」：
+
+1. 显式覆盖：`--client` 或 `VCPDECK_SELF_CLIENT`（与其它 CLI/Agent 指令透传一致）；
+2. 环境显式绑定：`~/.vcpdeck/cli/config.json` 中当前环境的 `selfClientId`；
+3. 本机零密钥只读指针：系统级 `public-client.json`（Windows `C:\ProgramData\VCPDeck\public-client.json`、Linux `/etc/vcpdeck/public-client.json`，由安装/卸载脚本与 Client 维护，且校验 `serverOrigin` 兼容当前环境）→ 用户级 `~/.vcpdeck/public-client.json`；
+4. 传统 Client 数据指针：`client-id` 文件（同样校验 `serverOrigin`）；
+5. OS 确定性指纹匹配：计算 `sha256("vcpdeck-machine-v1:" + rawOsMachineId)` 匹配在线清单唯一记录；
+6. 唯一主机名精确匹配：`hostname` 唯一命中。
+
+当本地环境指针与多个线上记录冲突或无唯一命中时 **fail closed**（返回 `status: "ambiguous"` 或 `unresolved`，绝不猜测或跨环境混淆）。在所有接受 `<client>` 的业务命令及 `--client=` 参数中，可用 `self` / `@local` 别名自动代指当前已识别本机；`vcpdeck mcp stdio [--client=<name|id>]` 在首次 `tools/call` 时惰性解析本机并通过 `X-VCPDeck-Client-Id` 请求头透传给 Server MCP 网关（不阻塞 `initialize`/`tools/list` 握手）。
 
 ## 7. Jobs 命令
 

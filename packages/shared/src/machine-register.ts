@@ -35,6 +35,7 @@ const MAX_CAPABILITY = 64;
 const MAX_CAPABILITIES = 100;
 const MAX_TOTAL_MEM_MB = 10_000_000;
 const MAX_RUN_AS_USER = 256;
+const MACHINE_FINGERPRINT_RE = /^[a-f0-9]{64}$/;
 
 /** Client 安装模式（ADR-0023：Linux A2 专用账户 + systemd；ADR-0027：Windows SYSTEM 开机任务；legacy-pm2 为待迁移旧安装）。 */
 export const MachineInstallationMode = {
@@ -196,6 +197,8 @@ export interface MachineRegister {
 	launcherVersion?: string;
 	/** 可选：安装模式摘要（旧 Client 缺省表示未报告） */
 	installation?: MachineInstallationStatus;
+	/** 可选：OS 确定性机器指纹（SHA-256 hex，含固定域前缀，ADR-0078）；旧 Client 缺省 */
+	machineFingerprint?: string;
 	/**
 	 * 可选：注册时仍在运行的 RDS 会话（ADR-0058 修订 2026-10-19）。
 	 *
@@ -379,6 +382,14 @@ export function getClientInstallationCompliance(
 	return { compliant: true, reason: null };
 }
 
+/** 严格解析 OS 机器指纹（固定 64 位小写 hex SHA-256，ADR-0078）。 */
+export function parseMachineFingerprint(value: unknown): string {
+	if (typeof value !== "string" || !MACHINE_FINGERPRINT_RE.test(value)) {
+		throw new Error("machineFingerprint 必须为 64 位小写十六进制 SHA-256");
+	}
+	return value;
+}
+
 /**
  * 严格解析机器注册消息。
  * 旧 Client 省略 privileged/installation 时按“未报告”处理（字段缺省而非猜测）。
@@ -484,6 +495,12 @@ export function parseMachineRegister(value: unknown): MachineRegister {
 
 	if (value.installation !== undefined) {
 		result.installation = parseMachineInstallation(value.installation);
+	}
+
+	if (value.machineFingerprint !== undefined) {
+		result.machineFingerprint = parseMachineFingerprint(
+			value.machineFingerprint,
+		);
 	}
 
 	if (value.tailnet !== undefined) {

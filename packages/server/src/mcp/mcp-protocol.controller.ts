@@ -19,6 +19,7 @@ import {
 } from "@nestjs/common";
 import type { Request, Response } from "express";
 import {
+	LOCAL_CLIENT_HEADER,
 	McpProtocolError,
 	parseMcpJsonRpcRequest,
 	type ActorContext,
@@ -44,6 +45,7 @@ export class McpProtocolController {
 		@Param("profile") profile: string,
 		@Body() body: unknown,
 		@Headers("mcp-session-id") sessionId: string | undefined,
+		@Headers(LOCAL_CLIENT_HEADER) rawLocalClientId: string | undefined,
 		@Actor() actor: ActorContext,
 		@Req() req: Request,
 		@Res() res: Response,
@@ -67,6 +69,13 @@ export class McpProtocolController {
 		const onClose = () => abortCtrl.abort();
 		req.on("close", onClose);
 
+		const localClientId =
+			typeof rawLocalClientId === "string" &&
+			rawLocalClientId.trim().length > 0 &&
+			rawLocalClientId.trim().length <= 128
+				? rawLocalClientId.trim()
+				: undefined;
+
 		try {
 			const outcome = await this.gateway.handleRpc(
 				profile,
@@ -74,6 +83,7 @@ export class McpProtocolController {
 				actor,
 				sessionId,
 				abortCtrl.signal,
+				localClientId,
 			);
 			if (outcome.sessionId) {
 				res.setHeader("Mcp-Session-Id", outcome.sessionId);

@@ -297,4 +297,91 @@ describe("VCPDeck Studio lifecycle hooks", () => {
 			"本地缓存人设兜底成功。",
 		);
 	});
+
+	it("SessionStart 探测本机 Client 并注入 [VCP_LOCAL_CLIENT]（含指针与冲突提示）", async () => {
+		const dataDir = makeTempDir("vcp-agy-local-");
+		const pointerPath = join(dataDir, "public-client.json");
+		writeFileSync(
+			pointerPath,
+			JSON.stringify({
+				version: 1,
+				clientId: "c-local-9",
+				hostname: "wujie14",
+			}),
+			"utf8",
+		);
+		saveSettings(
+			{ activeAgent: "Kerr", defaultUserName: "User", accentByAgent: {} },
+			dataDir,
+		);
+
+		const url = await startMockServer((req, _body, res) => {
+			if (req.method === "GET" && req.url === "/api/vcp-bridge/agents/Kerr") {
+				res.end(
+					JSON.stringify({
+						id: "vcp_ag_1",
+						name: "Kerr",
+						maid: "Kerr",
+						diaries: ["Kerr的知识"],
+						defaultK: 5,
+						defaultAssociate: false,
+						coreTags: [],
+						metaThinkingEnabled: false,
+						metaThinkingPool: null,
+						metaThinkingGroup: false,
+						personaText: "人设文本",
+						autoDiaryEnabled: true,
+						oneRingEnabled: false,
+						oneRingReadLimit: 8,
+						autoSyncProjectForgeReport: true,
+						autoSyncA2aTask: false,
+						enabled: true,
+						createdAt: "",
+						updatedAt: "",
+					}),
+				);
+				return;
+			}
+			if (req.method === "GET" && req.url === "/api/clients") {
+				res.end(
+					JSON.stringify([
+						{
+							clientId: "c-local-9",
+							name: "wujie14",
+							hostname: "wujie14",
+							os: "win32 10.0.26200",
+							cpuModel: "AMD",
+							totalMemMB: 32000,
+							clientVersion: "0.36.4",
+							capabilities: [],
+							capabilityDetails: {},
+							online: true,
+							cpuPercent: null,
+							memPercent: null,
+							disks: [],
+							lastHeartbeatAt: null,
+						},
+					]),
+				);
+				return;
+			}
+			res.statusCode = 404;
+			res.end("{}");
+		});
+
+		const client = new VcpDeckClient({
+			baseUrl: url,
+			auth: { type: "bearer", token: "tok" },
+		});
+		const out = await runSessionStart({
+			hookInput: { conversationId: "conv-local", lastUserInput: "hi" },
+			dataDir,
+			processEnv: { VCPDECK_PUBLIC_CLIENT_FILE: pointerPath },
+			getClient: async () => ({ client, server: url }),
+		});
+		const msg = out.injectSteps?.[0]?.systemMessage.systemMessage ?? "";
+		expect(msg).toContain(
+			"[VCP_LOCAL_CLIENT: wujie14 (clientId=c-local-9, hostname=wujie14, online=true, source=system-pointer)]",
+		);
+	});
 });

@@ -345,4 +345,30 @@ describe("getRegisterInfo", () => {
 		expect(JSON.stringify(info)).not.toContain("C:\\");
 		vi.restoreAllMocks();
 	});
+
+	it("可透传或显式关闭 machineFingerprint", () => {
+		const fp = "c".repeat(64);
+		expect(
+			getRegisterInfo(
+				undefined,
+				undefined,
+				process.env,
+				undefined,
+				undefined,
+				undefined,
+				fp,
+			).machineFingerprint,
+		).toBe(fp);
+		expect(
+			getRegisterInfo(
+				undefined,
+				undefined,
+				process.env,
+				undefined,
+				undefined,
+				undefined,
+				null,
+			).machineFingerprint,
+		).toBeUndefined();
+	});
 });

@@ -9,6 +9,7 @@ import {
 	parseClientAnnotations,
 	parseFrpCapabilityStatus,
 	parseMachineInstallation,
+	parseMachineFingerprint,
 	parseGitSshCapability,
 	parseLauncherFeatures,
 	parseLauncherVersion,
@@ -147,6 +148,9 @@ export class ClientService {
     }
     if (dto.installation !== undefined) {
       storedDetails.installation = dto.installation;
+    }
+    if (dto.machineFingerprint !== undefined) {
+      storedDetails.machineFingerprint = dto.machineFingerprint;
     }
     const capabilityDetails = JSON.stringify(storedDetails);
     const common = {
@@ -943,6 +947,7 @@ export class ClientService {
       releasePlatform,
       launcherFeatures,
       launcherVersion,
+      machineFingerprint,
     } = this.parseStoredDetails(c.capabilityDetails);
     const info: ClientInfo = {
       clientId: c.id,
@@ -971,6 +976,9 @@ export class ClientService {
     }
     if (launcherVersion !== null) {
       info.launcherVersion = launcherVersion;
+    }
+    if (machineFingerprint !== null) {
+      info.machineFingerprint = machineFingerprint;
     }
     const annotations = this.parseStoredAnnotations(c.annotations);
     if (annotations !== null) {
@@ -1024,6 +1032,8 @@ export class ClientService {
     launcherFeatures: LauncherFeature[] | null;
     /** 已持久化的 Launcher 版本（离线保留）；旧记录未上报时为 null */
     launcherVersion: string | null;
+    /** 已持久化的 OS 确定性机器指纹（ADR-0078）；旧记录未上报时为 null */
+    machineFingerprint: string | null;
   } {
     const result: {
       details: {
@@ -1040,12 +1050,14 @@ export class ClientService {
       releasePlatform: ReleasePlatform | null;
       launcherFeatures: LauncherFeature[] | null;
       launcherVersion: string | null;
+      machineFingerprint: string | null;
     } = {
       details: {},
       installation: null,
       releasePlatform: null,
       launcherFeatures: null,
       launcherVersion: null,
+      machineFingerprint: null,
     };
     let raw: unknown;
     try {
@@ -1138,6 +1150,15 @@ export class ClientService {
         result.installation = parseMachineInstallation(record.installation);
       } catch {
         // installation 摘要损坏：省略，不宽松猜测。
+      }
+    }
+    if (record.machineFingerprint !== undefined) {
+      try {
+        result.machineFingerprint = parseMachineFingerprint(
+          record.machineFingerprint,
+        );
+      } catch {
+        // machineFingerprint 损坏：省略，按未上报处理。
       }
     }
     return result;

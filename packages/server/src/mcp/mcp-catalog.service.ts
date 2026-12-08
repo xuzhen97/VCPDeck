@@ -612,6 +612,7 @@ export class McpCatalogService implements OnModuleDestroy {
 			requestId?: string;
 		},
 		signal?: AbortSignal,
+		localClientId?: string,
 	): Promise<{
 		result: McpCallToolResult;
 		outputBytes: number;
@@ -641,6 +642,7 @@ export class McpCatalogService implements OnModuleDestroy {
 						requestId: actor.requestId ?? randomUUID(),
 					},
 					signal,
+					localClientId,
 				);
 			} else {
 				const upstream = await this.prisma.mcpUpstream.findUnique({

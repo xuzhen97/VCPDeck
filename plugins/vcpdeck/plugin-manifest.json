@@ -2,7 +2,7 @@
   "manifestVersion": "2.0.0",
   "name": "VCPDeckBridge",
   "displayName": "VCPDeck 个人 AI 驾驶台连接桥",
-  "version": "0.36.4",
+  "version": "0.37.1",
   "description": "连接 VCPDeck 控制面与懒加载 MCP 网关：仅暴露 4 个极简元命令即可按需检索并调用 VCPDeck 全量远程运维能力（机器/Launcher 盘点、Shell/Job、大文件分段读写与分享、FRP、Storage、Features、A2A 任务、Tailnet、Terminal、Release、MCP 审计）以及网关挂载的全部外部 MCP 服务。推荐调用流：McpListCatalog 或 McpSearchTools →（需要参数约束时用 McpDescribeTools）→ McpCallTool。",
   "author": "Ryan",
   "pluginType": "synchronous",

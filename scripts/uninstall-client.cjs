@@ -210,6 +210,7 @@ const WIN_SYSTEM_ROOT = "C:\\ProgramData\\VCPDeck";
 const WIN_SYSTEM_APP_DIR = "C:\\ProgramData\\VCPDeck\\Client";
 const WIN_SYSTEM_TASK = "\\VCPDeck\\Client";
 const WIN_CLIENT_ID_PATH = "C:\\ProgramData\\VCPDeck\\client-id";
+const WIN_PUBLIC_POINTER_PATH = "C:\\ProgramData\\VCPDeck\\public-client.json";
 
 /**
  * 系统级卸载（ADR-0027）：停止任务 → 删除任务 → 将 Client ID 原子保留到 ProgramData → 删除 Client 运行目录。
@@ -254,6 +255,7 @@ function uninstallSystemClient(adapter) {
 	}
 	adapter.icacls(WIN_CLIENT_ID_PATH);
 	adapter.rm(appDir);
+	adapter.rm(WIN_PUBLIC_POINTER_PATH);
 	return {
 		removed: true,
 		appDir,

@@ -630,4 +630,23 @@ describe("iStoreOS musl/procd 契约（ADR-0065）", () => {
 			}),
 		).toEqual({ compliant: false, reason: "platform-mode-mismatch" });
 	});
+
+	it("注册消息可选上报 machineFingerprint，非法格式拒绝（ADR-0078）", () => {
+		const fp = "a".repeat(64);
+		const parsed = parseMachineRegister(
+			validRegister({ machineFingerprint: fp }),
+		);
+		expect(parsed.machineFingerprint).toBe(fp);
+		expect(parseMachineRegister(validRegister()).machineFingerprint).toBeUndefined();
+		expect(() =>
+			parseMachineRegister(
+				validRegister({ machineFingerprint: "not-sha256" }),
+			),
+		).toThrow(/machineFingerprint/);
+		expect(() =>
+			parseMachineRegister(
+				validRegister({ machineFingerprint: "A".repeat(64) }),
+			),
+		).toThrow(/machineFingerprint/);
+	});
 });

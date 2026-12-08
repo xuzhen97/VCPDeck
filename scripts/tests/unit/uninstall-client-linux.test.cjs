@@ -51,7 +51,7 @@ test("Task6: systemd 单元 → 可卸载；顺序 stop → 删单元/sudoers/en
 	assert.ok(iRmUnit < iReload, "删单元在 reload 前");
 	assert.ok(iReload < iDelAccount, "reload 在删账户前");
 	assert.ok(iDelAccount < iVerify, "删账户在最终校验前");
-	assert.ok(order.includes("remove-sudoers") && order.includes("remove-env") && order.includes("remove-opt") && order.includes("remove-var"));
+	assert.ok(order.includes("remove-sudoers") && order.includes("remove-env") && order.includes("remove-public-pointer") && order.includes("remove-opt") && order.includes("remove-var"));
 	assert.equal(result.removed, true);
 });
 

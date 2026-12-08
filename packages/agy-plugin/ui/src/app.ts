@@ -51,6 +51,23 @@ interface ToolCallItem {
 	errorMessage?: string;
 }
 
+interface LocalClientSummaryItem {
+	clientId: string;
+	name: string;
+	hostname: string;
+	os: string;
+	online: boolean;
+}
+
+interface LocalClientUiState {
+	status: "resolved" | "ambiguous" | "unbound" | "unavailable";
+	source?: string;
+	reason: string;
+	client?: LocalClientSummaryItem;
+	candidates: LocalClientSummaryItem[];
+	availableClients: LocalClientSummaryItem[];
+}
+
 interface StudioUiState {
 	activeAgent: string;
 	defaultUserName: string;
@@ -62,6 +79,7 @@ interface StudioUiState {
 		humanTool: boolean;
 		oneRingBridge: boolean;
 	} | null;
+	localClient: LocalClientUiState | null;
 	agents: AgentItem[];
 	topicCategories: Array<{ id: string; name: string; color: string }>;
 	topicCounts: Record<string, { active: number; total: number }>;
@@ -78,6 +96,7 @@ let state: StudioUiState = {
 	envSummary: null,
 	envError: null,
 	health: null,
+	localClient: null,
 	agents: [],
 	topicCategories: [],
 	topicCounts: {},
@@ -110,6 +129,7 @@ const tcrState = {
 const expandedTcr = new Set<string>();
 let topicSearch = "";
 let topicCat = "all";
+let localPickerOpen = false;
 let appConnected = false;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -169,7 +189,84 @@ function renderStatus() {
 	const healthTxt = h
 		? `Memory:${h.memoryApi ? "✓" : "✕"} · HumanTool:${h.humanTool ? "✓" : "✕"} · OneRing:${h.oneRingBridge ? "✓" : "✕"}`
 		: "已缓存角色";
-	el.innerHTML = `<span class="${dotCls}"></span><span>${escapeHtml(state.envSummary?.name || "env")} (${escapeHtml(srv)})</span><span>· ${escapeHtml(healthTxt)}</span>`;
+	const lc = state.localClient;
+	let localBadgeHtml = "";
+	if (lc) {
+		if (lc.status === "resolved" && lc.client) {
+			localBadgeHtml = `<button id="localClientPill" type="button" class="local-pill" title="点击切换或解绑本机 Client (${escapeHtml(lc.source || "")})">💻 ${escapeHtml(maskText(lc.client.name))} (${lc.client.online ? "在线" : "离线"})</button>`;
+		} else if (lc.status === "ambiguous") {
+			localBadgeHtml = `<button id="localClientPill" type="button" class="local-pill warn" title="${escapeHtml(lc.reason)}">💻 本机待消歧</button>`;
+		} else if (lc.status === "unbound") {
+			localBadgeHtml = `<button id="localClientPill" type="button" class="local-pill warn" title="${escapeHtml(lc.reason)}">💻 本机未绑定</button>`;
+		}
+	}
+	el.innerHTML = `<span class="${dotCls}"></span><span>${escapeHtml(state.envSummary?.name || "env")} (${escapeHtml(srv)})</span><span>· ${escapeHtml(healthTxt)}</span>${localBadgeHtml}`;
+	const pill = $("localClientPill");
+	if (pill) {
+		pill.onclick = () => {
+			localPickerOpen = !localPickerOpen;
+			renderLocalPicker();
+		};
+	}
+	renderLocalPicker();
+}
+
+function renderLocalPicker() {
+	const box = $("localPicker");
+	if (!box) return;
+	const lc = state.localClient;
+	if (!localPickerOpen || !lc || lc.availableClients.length === 0) {
+		box.classList.remove("show");
+		box.innerHTML = "";
+		return;
+	}
+	box.classList.add("show");
+	const options = lc.availableClients
+		.map((c) => {
+			const selected = lc.client?.clientId === c.clientId ? "selected" : "";
+			return `<option value="${escapeHtml(c.clientId)}" ${selected}>${escapeHtml(maskText(c.name))} · ${escapeHtml(maskText(c.hostname))} (${c.online ? "在线" : "离线"})</option>`;
+		})
+		.join("");
+	box.innerHTML = `<select id="localClientSelect">${options}</select>
+		<button id="bindLocalBtn" type="button" class="btn-primary">绑定本机</button>
+		<button id="unbindLocalBtn" type="button">自动探测</button>`;
+	const bindBtn = $("bindLocalBtn");
+	if (bindBtn) {
+		bindBtn.onclick = async () => {
+			const sel = $("localClientSelect") as HTMLSelectElement | null;
+			const cid = sel?.value || "";
+			if (!cid) return;
+			await applySelfClientBinding(cid);
+		};
+	}
+	const unbindBtn = $("unbindLocalBtn");
+	if (unbindBtn) {
+		unbindBtn.onclick = async () => {
+			await applySelfClientBinding(null);
+		};
+	}
+}
+
+async function applySelfClientBinding(clientId: string | null) {
+	try {
+		const res = await app.callServerTool({
+			name: "vcpdeck_studio_set_self_client",
+			arguments: clientId ? { clientId } : {},
+		});
+		const sc = (res?.structuredContent ?? {}) as Partial<StudioUiState>;
+		if (Array.isArray(sc.agents)) {
+			state = { ...state, ...sc };
+		}
+		localPickerOpen = false;
+		renderHeader();
+		showToast(
+			clientId ? "已更新当前环境的本机 Client 绑定" : "已恢复自动本机探测",
+			"ok",
+			1800,
+		);
+	} catch (err) {
+		showToast(`绑定失败：${String(err)}`, "err");
+	}
 }
 
 function renderAgentStrip() {

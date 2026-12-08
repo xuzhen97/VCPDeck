@@ -265,7 +265,8 @@ vcpdeck vcp diary Kerr --content="今天完成了..." --tags="VCPDeck,里程碑"
 | **ProjectForge 联动** | MCP 提供 `vcp_projectforge` 转发给 HumanTool。 | VCPDeck 内建全套 `pf_*` MCP 与分布式调度，且在 `SubmitReport` 成功并命中 `autoSyncProjectForgeReport` 时由 Server 自动非阻塞同步 OneRing。 |
 
 > **Antigravity 官方参考插件（`@vcpdeck/agy-plugin` / `vcpdeck-studio`）**：仓库内置了完整对接上述 4 阶段 Hook 流程的 Antigravity 插件实现（见 [`packages/agy-plugin`](../../packages/agy-plugin/package.json)），默认复用 CLI 鉴权环境（`~/.vcpdeck/cli/config.json` / `.vcpdeck.json` / `VCPDECK_*`），提供 Stdio MCP 工具、MCP App 侧栏面板（`VCP Agents (Deck)`）、5 色话题台账、本地脱敏 `tool-calls.jsonl` 与 `SessionStart`/`PreInvocation`/`Stop` 三个非阻塞 Hook；可执行 `pnpm --filter @vcpdeck/agy-plugin build && pnpm --filter @vcpdeck/agy-plugin install:local` 一键构建并安装到 `~/.gemini/config/plugins/vcpdeck-studio`（启用时停用旧版 `vcp-agent-studio` 以防 Hook 双重触发）。
-
+>
+> **本机 Client 感知（[ADR-0078](../adr/0078-local-client-awareness.md)）**：`@vcpdeck/agy-plugin` 在 `SessionStart` 时并发探测当前所在机器对应的 VCPDeck Client（优先环境 `selfClientId`，其次零密钥 `public-client.json` / `machineFingerprint` / 唯一 hostname，歧义 fail closed）并注入 `[VCP_LOCAL_CLIENT: ...]`；侧栏面板顶部提供 `💻 本机` 状态徽标与按环境绑定/解绑入口。同时，Server 端 `builtin://vcpdeck` 网关新增只读 `self_client` 工具并支持在其它工具的 `client` 参数传入 `self`/`@local`（读取来自 `vcpdeck mcp stdio` 透传的 `X-VCPDeck-Client-Id` 请求头）。
 ---
 
 ## 5. 失败路径、安全与兼容性

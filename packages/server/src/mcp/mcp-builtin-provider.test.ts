@@ -338,7 +338,7 @@ describe("McpBuiltinProvider", () => {
 	it("registers 65 unique control-plane tools within schema and 64-char naming bounds", () => {
 		const { provider } = createProviderFixture();
 		const tools = provider.listTools();
-		expect(tools).toHaveLength(77);
+		expect(tools).toHaveLength(78);
 
 		const seen = new Set<string>();
 		for (const tool of tools) {
@@ -673,5 +673,51 @@ describe("McpBuiltinProvider", () => {
 			{ agentName: "Kerr", limit: 5 },
 			ACTOR,
 		);
+	});
+
+	it("支持 self_client 与 client=self/@local 解析请求级 localClientId（未声明 Fail-Closed）", async () => {
+		const { provider } = createProviderFixture();
+
+		const unboundRes = await provider.callTool("self_client", {}, ACTOR);
+		expect(unboundRes.isError).toBeUndefined();
+		expect(JSON.parse(unboundRes.content[0]!.text)).toMatchObject({
+			bound: false,
+			status: "unbound",
+		});
+
+		const missingAlias = await provider.callTool(
+			"get_machine",
+			{ client: "self" },
+			ACTOR,
+		);
+		expect(missingAlias.isError).toBe(true);
+		expect(missingAlias.content[0]!.text).toContain("未声明本机 Client");
+
+		const boundRes = await provider.callTool(
+			"self_client",
+			{},
+			ACTOR,
+			undefined,
+			"c1",
+		);
+		expect(boundRes.isError).toBeUndefined();
+		expect(JSON.parse(boundRes.content[0]!.text)).toMatchObject({
+			bound: true,
+			status: "resolved",
+			client: { clientId: "c1", name: "alpha" },
+		});
+
+		const viaSelf = await provider.callTool(
+			"get_machine",
+			{ client: "@local" },
+			ACTOR,
+			undefined,
+			"c1",
+		);
+		expect(viaSelf.isError).toBeUndefined();
+		expect(JSON.parse(viaSelf.content[0]!.text)).toMatchObject({
+			clientId: "c1",
+			name: "alpha",
+		});
 	});
 });

@@ -22,6 +22,11 @@ import {
 	withTimeout,
 } from "../core/env-client.js";
 import {
+	resolvePluginLocalClient,
+	savePluginSelfClientBinding,
+	type StudioLocalClientSnapshot,
+} from "../core/local-client.js";
+import {
 	appendToolCallRecord,
 	DEFAULT_TOPIC_CATEGORIES,
 	deleteTopic,
@@ -350,6 +355,21 @@ const TOOLS: McpToolDef[] = [
 		},
 		_meta: APP_ONLY_META,
 	},
+	{
+		name: "vcpdeck_studio_set_self_client",
+		description: "App-only: 将当前 VCPDeck 环境绑定或解绑为指定本机 Client（写入用户级 CLI 配置）。",
+		inputSchema: {
+			type: "object",
+			properties: {
+				clientId: {
+					type: "string",
+					description: "目标机器 clientId；为空或省略表示解除显式绑定",
+				},
+			},
+			additionalProperties: false,
+		},
+		_meta: APP_ONLY_META,
+	},
 ];
 
 function resolveDefaultAppHtmlPath(): string {
@@ -444,17 +464,27 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 		let envError: string | null = null;
 		let agents: VcpAgentBindingInfo[] = [];
 		let health: VcpBridgeHealthStatus | null = null;
+		let localClient: StudioLocalClientSnapshot | null = null;
 
 		try {
 			const { client, summary } = await getClient();
 			envSummary = summary;
-			const page = await withTimeout(4500, (signal) =>
-				client.vcpBridge.listAgents(
-					{ enabledOnly: true, page: 1, pageSize: 100 },
-					signal,
+			const [page, detectedLocal] = await Promise.all([
+				withTimeout(4500, (signal) =>
+					client.vcpBridge.listAgents(
+						{ enabledOnly: true, page: 1, pageSize: 100 },
+						signal,
+					),
 				),
-			);
+				resolvePluginLocalClient({
+					client,
+					summary,
+					deps: { processEnv },
+					timeoutMs: 2500,
+				}),
+			]);
 			agents = page.data;
+			localClient = detectedLocal;
 			saveCachedAgents(agents, summary.server, dataDir);
 
 			if (includeHealth) {
@@ -479,6 +509,7 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 			envSummary,
 			envError,
 			health,
+			localClient,
 			agents,
 			...topicState,
 		};
@@ -759,6 +790,7 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 
 			let agent: VcpAgentBindingInfo | null = null;
 			let oneRingData: VcpOneRingReadResult | null = null;
+			let localClient: StudioLocalClientSnapshot | null = null;
 			try {
 				const { client, summary } = await getClient();
 				agent = await withTimeout(4000, (signal) =>
@@ -766,15 +798,25 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 				);
 				if (agent) {
 					upsertCachedAgent(agent, summary.server, dataDir);
-					if (agent.oneRingEnabled) {
-						oneRingData = await withTimeout(3500, (signal) =>
-							client.vcpBridge.readOneRing(
-								agent!.name,
-								{ limit: agent!.oneRingReadLimit },
-								signal,
-							),
-						).catch(() => null);
-					}
+					const [ringRes, localRes] = await Promise.all([
+						agent.oneRingEnabled
+							? withTimeout(3500, (signal) =>
+									client.vcpBridge.readOneRing(
+										agent!.name,
+										{ limit: agent!.oneRingReadLimit },
+										signal,
+									),
+								).catch(() => null)
+							: Promise.resolve(null),
+						resolvePluginLocalClient({
+							client,
+							summary,
+							deps: { processEnv },
+							timeoutMs: 2000,
+						}),
+					]);
+					oneRingData = ringRes;
+					localClient = localRes;
 				}
 			} catch {
 				agent = matchBinding(loadCachedAgents(undefined, dataDir), requested);
@@ -792,6 +834,7 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 			const contextBlock = buildAgentContextBlock({
 				agent,
 				oneRingData,
+				localClient: localClient ?? state.localClient,
 				userName: settings.defaultUserName,
 				mode: "switch",
 				includeEmptyOneRingNote: true,
@@ -799,6 +842,39 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 			return {
 				content: [{ type: "text", text: contextBlock }],
 				structuredContent: { ...state, contextBlock },
+			};
+		}
+
+		if (name === "vcpdeck_studio_set_self_client") {
+			const { summary } = await getClient();
+			if (!summary.name || summary.name === "direct-env") {
+				return {
+					isError: true,
+					content: [
+						{
+							type: "text",
+							text: "当前为环境变量直连模式，无法保存本机绑定（请先通过 vcpdeck env add 注册命名环境）",
+						},
+					],
+				};
+			}
+			const clientId =
+				typeof args.clientId === "string" && args.clientId.trim()
+					? args.clientId.trim()
+					: null;
+			savePluginSelfClientBinding({
+				envName: summary.name,
+				clientId,
+			});
+			const state = await buildFullState(false);
+			return {
+				content: [
+					{
+						type: "text",
+						text: clientId ? `已绑定本机 Client: ${clientId}` : "已解除本机 Client 绑定",
+					},
+				],
+				structuredContent: state,
 			};
 		}
 

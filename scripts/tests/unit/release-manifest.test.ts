@@ -1408,4 +1408,20 @@ describe("universal 打包与增量筛选（Stage 2）", () => {
 			dirs.cleanup();
 		}
 	});
+
+	it("stageProjectForgeRuntime('none') 仅复制纯 JS 壳而不注入 glibc 原生二进制（linux-x64-musl）", async () => {
+		const { stageProjectForgeRuntime } = await packRelease;
+		const { existsSync, mkdtempSync, rmSync } = await import("node:fs");
+		const { tmpdir } = await import("node:os");
+		const root = mkdtempSync(join(tmpdir(), "vcpdeck-pf-stage-none-"));
+		try {
+			stageProjectForgeRuntime(root, "none");
+			const dest = join(root, "@vcpdeck", "projectforge-runtime");
+			assert.equal(existsSync(join(dest, "package.json")), true);
+			assert.equal(existsSync(join(dest, "src", "index.js")), true);
+			assert.equal(existsSync(join(dest, "bin")), false);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
 });

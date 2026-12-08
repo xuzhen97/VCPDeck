@@ -8,11 +8,13 @@ const PROJECT_CONFIG_FILE = ".vcpdeck.json";
 
 interface CliBearerEnv {
 	server: string;
+	selfClientId?: string;
 	auth: { type: "bearer"; token: string };
 }
 
 interface CliPasswordEnv {
 	server: string;
+	selfClientId?: string;
 	auth: { type: "password"; username: string; passwordEnv: string };
 }
 
@@ -29,6 +31,7 @@ export interface DeckEnvSummary {
 	authType: "bearer" | "password";
 	maskedCredential: string;
 	source: string;
+	selfClientId?: string;
 }
 
 /** 环境解析选项，支持测试注入路径与环境变量。 */
@@ -180,6 +183,9 @@ export async function resolveDeckClient(
 				authType: "bearer",
 				maskedCredential: maskCredential(token),
 				source,
+				...(targetEnv.selfClientId?.trim()
+					? { selfClientId: targetEnv.selfClientId.trim() }
+					: {}),
 			},
 		};
 	}
@@ -209,6 +215,9 @@ export async function resolveDeckClient(
 			authType: "password",
 			maskedCredential: targetEnv.auth.username,
 			source,
+			...(targetEnv.selfClientId?.trim()
+				? { selfClientId: targetEnv.selfClientId.trim() }
+				: {}),
 		},
 	};
 }

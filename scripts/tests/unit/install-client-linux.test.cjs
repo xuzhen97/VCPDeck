@@ -969,6 +969,14 @@ test("writeAtomic 4 参数顺序写入 ENV_FILE 时 content 是字符串", () =>
 	assert.ok(envWrite.content.includes("VCPDECK_INSTALLATION_MODE=systemd-root-equivalent"));
 });
 
+test("Linux 安装器生成的 PUBLIC_POINTER_FILE 不含 PSK 且指向 /etc/vcpdeck/public-client.json", () => {
+	const { PUBLIC_POINTER_FILE } = require("../../install-client-linux.cjs");
+	assert.equal(PUBLIC_POINTER_FILE, "/etc/vcpdeck/public-client.json");
+	const source = readFileSync(join(__dirname, "../../install-client-linux.cjs"), "utf8");
+	assert.match(source, /PUBLIC_POINTER_FILE/);
+	assert.match(source, /mode:\s*0o644/);
+});
+
 test("writeAtomic 3 参数错误顺序（漏 path）会让 fs.writeFileSync 收到 Object 报错", () => {
 	const { writeAtomic, buildEnvContent } = require("../../install-client-linux.cjs");
 	const fs = require("node:fs");

@@ -19,6 +19,7 @@ const ENVIRONMENT_VARIABLE_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** 密码登录环境；密码只通过环境变量引用。 */
 export interface PasswordEnvironmentConfig {
 	server: string;
+	selfClientId?: string;
 	auth: {
 		type: "password";
 		username: string;
@@ -29,6 +30,7 @@ export interface PasswordEnvironmentConfig {
 /** Bearer 登录环境；Token 直接存储在配置中。 */
 export interface BearerEnvironmentConfig {
 	server: string;
+	selfClientId?: string;
 	auth: {
 		type: "bearer";
 		token: string;
@@ -227,11 +229,22 @@ export async function findProjectConfig(
 
 function parseEnvironment(value: unknown, name: string): EnvironmentConfig {
 	const root = requireRecord(value, `环境 ${name}`);
-	assertOnlyKeys(root, ["server", "auth"], `环境 ${name}`);
+	assertOnlyKeys(root, ["server", "auth", "selfClientId"], `环境 ${name}`);
 	if (typeof root.server !== "string") {
 		throw new Error(`环境 ${name}.server 必须是字符串`);
 	}
 	const server = normalizeServerUrl(root.server);
+	let selfClientId: string | undefined;
+	if (root.selfClientId !== undefined) {
+		if (
+			typeof root.selfClientId !== "string" ||
+			root.selfClientId.trim().length === 0 ||
+			root.selfClientId.trim().length > 128
+		) {
+			throw new Error(`环境 ${name}.selfClientId 必须是 1-128 字符的非空字符串`);
+		}
+		selfClientId = root.selfClientId.trim();
+	}
 	const auth = requireRecord(root.auth, `环境 ${name}.auth`);
 	if (auth.type === "password") {
 		assertOnlyKeys(
@@ -248,6 +261,7 @@ function parseEnvironment(value: unknown, name: string): EnvironmentConfig {
 		assertEnvironmentVariableName(auth.passwordEnv);
 		return {
 			server,
+			...(selfClientId ? { selfClientId } : {}),
 			auth: {
 				type: "password",
 				username: auth.username,
@@ -260,7 +274,11 @@ function parseEnvironment(value: unknown, name: string): EnvironmentConfig {
 		if (typeof auth.token !== "string" || !auth.token.trim()) {
 			throw new Error(`环境 ${name}.auth.token 必须是非空字符串`);
 		}
-		return { server, auth: { type: "bearer", token: auth.token.trim() } };
+		return {
+			server,
+			...(selfClientId ? { selfClientId } : {}),
+			auth: { type: "bearer", token: auth.token.trim() },
+		};
 	}
 	throw new Error(`环境 ${name}.auth.type 必须为 password 或 bearer`);
 }

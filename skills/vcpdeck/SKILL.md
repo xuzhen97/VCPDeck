@@ -25,6 +25,7 @@ node "<vcpdeck-cli>" <domain>        # 查看该命令域的完整子命令与�
 | --- | --- | --- | --- |
 | `env` | `list` / `show` / `current` / `check` / `add` / `remove` / `use` | 本地配置 | 多环境定义（`~/.vcpdeck/cli/config.json`）与项目默认选择（`.vcpdeck.json`） |
 | `clients` | `list` / `launchers` | 只读 | 列出**当前在线** Client，或盘点**含离线机器在内**的 Launcher 版本与待关注状态 |
+| `self` | `self` / `bind <client>` / `unbind` | 探测/本地配置 | 识别当前工作机器对应的 VCPDeck Client，或按环境显式绑定 `selfClientId`（业务命令支持 `self`/`@local`） |
 | `jobs` | `list` / `get` / `logs` / `run` / `cancel` | 查询只读；`run`/`cancel` 写操作 | 执行远程 Shell、取消 Job、查事件链与 stdout/stderr 现场 |
 | `files` | `roots` / `list` / `stat` / `read` / `read-range` / `write` / `mkdir` / `delete` / `move` / `download` / `upload` / `share` | 前五项只读；其余写操作/公开暴露 | 远程目录浏览、文本/大文件分段尾查、读写、Storage 直传、公开下载链接 |
 | `frp` | `instances` / `mappings` / `mapping create\|delete` | 查询只读；`create`/`delete` 写操作 | FRP 服务端与端口映射查询及生命周期管理 |
@@ -58,6 +59,7 @@ node "<vcpdeck-cli>" <domain>        # 查看该命令域的完整子命令与�
 ### Clients 与 Jobs
 - `clients list` 仅返回**当前在线**机器，离线或未注册机器不会出现在结果中，不能因“列表无此机”推断从未注册或排查离线原因；其中 `LAUNCHER` 列展示在线节点实时上报的 Launcher 版本，`annotations` 仅为操作者声明，不代表端口可达。
 - 需要盘点**包含离线机器在内**的 Launcher 版本时，使用 `clients launchers [--offline] [--attention] [--json]`：读取 `GET /api/client-installer/config`，返回 `serverLauncherVersion` 与全部已注册节点最后上报并持久化保留的 `launcherVersion` / `launcherFeatures`（`--attention` 筛选未上报或与当前 Server Launcher 不一致的节点）。
+- 感知当前所在机器：运行 `node "<vcpdeck-cli>" self --json`（显式固定 `self bind <client>` / `self unbind`）；遇到多指纹或同名歧义时 fail closed，所有需要 `<client>` 的业务命令及 `--client` 均可用 `self` / `@local` 别名自动代指已识别本机。
 - 诊断链路：`jobs list` → `jobs logs <jobId>`（按 `seq` 增量拉取，含 Server 与 Client 相位，但**不含命令/输出正文**；灰度期旧 Client 可能无 `spawned`）→ `jobs get <jobId>`（取完整 stdout/stderr spool）。推荐执行时加 `jobs run <client> --wait`，失败会自动带出诊断输出。
 - `jobs cancel` 对运行中任务返回 `cancelling`，需再用 `jobs get` 核对终态；`--timeout`（远端超时）与 `--wait-timeout`（本地等待）单位均为秒。
 
@@ -79,7 +81,7 @@ node "<vcpdeck-cli>" <domain>        # 查看该命令域的完整子命令与�
 - **Agents / Tasks（A2A v1.0）**：`agents create` 仅在 Server 登记受控 placement，目标机需预先安装对应 agent 命令；`tasks send` 派发任务，支持 `tasks events` 增量查流与 `tasks answer` 回复交互式请求。
 
 ### MCP 网关（ADR-0068 / ADR-0073 / ADR-0074 / ADR-0075）
-- `mcp stdio [--profile=<slug>] [--env=<name> | --server=<url> --token=<token>]`：把标准输入/输出的 NDJSON MCP 消息桥接到 Server `/api/mcp/<profile>`；仅限配置为第三方 MCP 客户端入口，**不要由 Agent 在普通问答中直接当作命令行工具调用**（否则会阻塞等待 stdin）。
+- `mcp stdio [--profile=<slug>] [--client=<name|id>] [--env=<name> | --server=<url> --token=<token>]`：把标准输入/输出的 NDJSON MCP 消息桥接到 Server `/api/mcp/<profile>`（首次 `tools/call` 时惰性解析本机并透传 `X-VCPDeck-Client-Id` 给 `self_client` 及 `self`/`@local`）；仅限配置为第三方 MCP 客户端入口，**不要由 Agent 在普通问答中直接当作命令行工具调用**（否则会阻塞等待 stdin）。
 - **直调网关能力**：支持通过 `mcp catalog [--profile=<slug>]` → `mcp search <query>` → `mcp describe <tool...>` → `mcp call <tool> [--args-json=<json> | --args-file=<path> | --args-stdin]` 直接检索并调用已挂在网关内的工具（默认 `--profile=default`）；调用写操作工具仍须先取得用户确认。
 - **管理上游与网关包**：
   - `mcp upstreams list|tools|add|update|delete|sync`：支持按 `id` 或 `slug` 寻址，支持 `streamable-http`、`sse` 与 Server 本机 `stdio`（仅管理员可写），并支持通过 `--proxy=<slug|id|none>` 为单个上游可选绑定受管出站代理；传入敏感认证 Header 或环境变量时**必须**用 `--secret-headers-file=<path>` / `--secret-headers-stdin` / `--secret-env-file=<path>` / `--secret-env-stdin`（从受限本地文件重定向，拒绝 TTY），禁止写入命令行参数；

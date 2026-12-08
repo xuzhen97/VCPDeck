@@ -39,15 +39,41 @@ export async function readHookStdin(timeoutMs = 350): Promise<AgyHookInput> {
 	});
 }
 
+/** 注入给主会话的本机 Client 摘要（ADR-0078）。 */
+export interface LocalClientContextSummary {
+	status: "resolved" | "ambiguous" | "unbound" | "unavailable";
+	source?: string;
+	reason?: string;
+	client?: {
+		clientId: string;
+		name: string;
+		hostname: string;
+		online: boolean;
+	};
+	candidates?: Array<{
+		clientId: string;
+		name: string;
+		hostname: string;
+		online: boolean;
+	}>;
+}
+
 /** 构造注入给 Antigravity 主会话的人设与工具路由提示块（供 SessionStart 与面板切换复用）。 */
 export function buildAgentContextBlock(params: {
 	agent: VcpAgentBindingInfo;
 	oneRingData?: VcpOneRingReadResult | null;
+	localClient?: LocalClientContextSummary | null;
 	userName?: string;
 	mode?: "session-start" | "switch";
 	includeEmptyOneRingNote?: boolean;
 }): string {
-	const { agent, oneRingData, userName = "User", mode = "session-start" } = params;
+	const {
+		agent,
+		oneRingData,
+		localClient,
+		userName = "User",
+		mode = "session-start",
+	} = params;
 	const intro =
 		mode === "switch"
 			? `你当前已切换为 VCP Agent「${agent.name}」（通过 VCPDeck 控制面托管）。`
@@ -64,6 +90,26 @@ export function buildAgentContextBlock(params: {
 		`- 话题台账管理：vcp_topics(agentName="${agent.name}", ...)`,
 		`- 调用实录可见性：本轮如主动调用了 vcp_* 业务工具，在回复末尾附精简「> 🔧 VCP 调用实录」回执（工具·命令、状态与关键文件名，严禁贴大段原始 JSON）`,
 	];
+
+	if (localClient) {
+		if (localClient.status === "resolved" && localClient.client) {
+			const c = localClient.client;
+			lines.push(
+				`[VCP_LOCAL_CLIENT: ${c.name} (clientId=${c.clientId}, hostname=${c.hostname}, online=${c.online}, source=${localClient.source ?? "unknown"})]`,
+			);
+		} else if (localClient.status === "ambiguous") {
+			const names = (localClient.candidates ?? [])
+				.map((c) => `${c.name}(${c.clientId})`)
+				.join(", ");
+			lines.push(
+				`[VCP_LOCAL_CLIENT: ambiguous (${localClient.reason ?? "多台机器冲突"}；候选: ${names}；请勿猜测机器，可提醒运行 vcpdeck self bind <client>)]`,
+			);
+		} else if (localClient.status === "unbound") {
+			lines.push(
+				`[VCP_LOCAL_CLIENT: unbound (${localClient.reason ?? "未匹配到本机 Client"})]`,
+			);
+		}
+	}
 
 	if (agent.personaText?.trim()) {
 		lines.push("", "--- 人设与行为铁律 ---", agent.personaText.trim());

@@ -166,6 +166,7 @@ export class McpGatewayService {
 		actor: ActorContext,
 		incomingSessionId?: string,
 		signal?: AbortSignal,
+		localClientId?: string,
 	): Promise<HandleMcpRpcOutcome> {
 		// 1. 通知类消息（无 id）直接按规范返回 202 Accepted
 		if (request.id === undefined) {
@@ -271,6 +272,7 @@ export class McpGatewayService {
 				args,
 				actor,
 				signal,
+				localClientId,
 			);
 			return {
 				statusCode: 200,
@@ -327,6 +329,7 @@ export class McpGatewayService {
 		args: Record<string, unknown>,
 		actor: ActorContext,
 		signal?: AbortSignal,
+		localClientId?: string,
 	): Promise<McpCallToolResult> {
 		if (META_TOOL_SET.has(toolName)) {
 			return this.executeMetaTool(
@@ -335,9 +338,17 @@ export class McpGatewayService {
 				args,
 				actor,
 				signal,
+				localClientId,
 			);
 		}
-		return this.executeConcreteTool(resolved, toolName, args, actor, signal);
+		return this.executeConcreteTool(
+			resolved,
+			toolName,
+			args,
+			actor,
+			signal,
+			localClientId,
+		);
 	}
 
 	private async executeMetaTool(
@@ -346,6 +357,7 @@ export class McpGatewayService {
 		args: Record<string, unknown>,
 		actor: ActorContext,
 		signal?: AbortSignal,
+		localClientId?: string,
 	): Promise<McpCallToolResult> {
 		switch (metaName) {
 			case "mcp_list_catalog": {
@@ -489,6 +501,7 @@ export class McpGatewayService {
 					targetArgs,
 					actor,
 					signal,
+					localClientId,
 				);
 			}
 		}
@@ -500,6 +513,7 @@ export class McpGatewayService {
 		args: Record<string, unknown>,
 		actor: ActorContext,
 		signal?: AbortSignal,
+		localClientId?: string,
 	): Promise<McpCallToolResult> {
 		const tool = this.findAllowedTool(resolved, toolName);
 		if (!tool) {
@@ -549,6 +563,7 @@ export class McpGatewayService {
 			args,
 			actor,
 			signal,
+			localClientId,
 		);
 		return outcome.result;
 	}

@@ -40,7 +40,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.36.4";
+    exports2.VERSION = "0.37.1";
   }
 });
 
@@ -3160,6 +3160,7 @@ var require_machine_register = __commonJS({
     exports2.parseMachineInstallation = parseMachineInstallation;
     exports2.parsePrivilegedCapabilityStatus = parsePrivilegedCapabilityStatus;
     exports2.getClientInstallationCompliance = getClientInstallationCompliance;
+    exports2.parseMachineFingerprint = parseMachineFingerprint;
     exports2.parseMachineRegister = parseMachineRegister;
     var frp_runtime_js_1 = require_frp_runtime();
     var release_target_js_1 = require_release_target();
@@ -3176,6 +3177,7 @@ var require_machine_register = __commonJS({
     var MAX_CAPABILITIES = 100;
     var MAX_TOTAL_MEM_MB = 1e7;
     var MAX_RUN_AS_USER = 256;
+    var MACHINE_FINGERPRINT_RE = /^[a-f0-9]{64}$/;
     exports2.MachineInstallationMode = {
       SYSTEMD_ROOT_EQUIVALENT: "systemd-root-equivalent",
       /** ADR-0065：iStoreOS/AX 等 procd 发行版，由 /etc/init.d 启动，进程本身就是 root。 */
@@ -3323,11 +3325,17 @@ var require_machine_register = __commonJS({
       }
       return { compliant: true, reason: null };
     }
+    function parseMachineFingerprint(value2) {
+      if (typeof value2 !== "string" || !MACHINE_FINGERPRINT_RE.test(value2)) {
+        throw new Error("machineFingerprint \u5FC5\u987B\u4E3A 64 \u4F4D\u5C0F\u5199\u5341\u516D\u8FDB\u5236 SHA-256");
+      }
+      return value2;
+    }
     function parseMachineRegister(value2) {
       if (!isRecord3(value2))
         throw new Error("register \u5FC5\u987B\u4E3A\u5BF9\u8C61");
       const clientId = requireString(value2.clientId, "clientId", MAX_CLIENT_ID);
-      const hostname = requireString(value2.hostname, "hostname", MAX_HOSTNAME);
+      const hostname2 = requireString(value2.hostname, "hostname", MAX_HOSTNAME);
       const os = requireString(value2.os, "os", MAX_OS);
       const cpuModel = requireString(value2.cpuModel, "cpuModel", MAX_CPU_MODEL);
       const clientVersion = requireString(value2.clientVersion, "clientVersion", MAX_CLIENT_VERSION);
@@ -3341,7 +3349,7 @@ var require_machine_register = __commonJS({
       const capabilities = value2.capabilities.map((cap) => requireString(cap, "capabilities[]", MAX_CAPABILITY));
       const result = {
         clientId,
-        hostname,
+        hostname: hostname2,
         os,
         cpuModel,
         totalMemMB,
@@ -3407,6 +3415,9 @@ var require_machine_register = __commonJS({
       }
       if (value2.installation !== void 0) {
         result.installation = parseMachineInstallation(value2.installation);
+      }
+      if (value2.machineFingerprint !== void 0) {
+        result.machineFingerprint = parseMachineFingerprint(value2.machineFingerprint);
       }
       if (value2.tailnet !== void 0) {
         result.tailnet = (0, tailnet_js_1.parseTailnetSnapshot)(value2.tailnet);
@@ -6296,12 +6307,12 @@ var require_vcp_bridge = __commonJS({
       }
       return unique;
     }
-    function isLoopbackHostname(hostname) {
-      const h = hostname.toLowerCase();
+    function isLoopbackHostname(hostname2) {
+      const h = hostname2.toLowerCase();
       return h === "localhost" || h === "::1" || h === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(h);
     }
-    function isBlockedMetadataHost(hostname) {
-      const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    function isBlockedMetadataHost(hostname2) {
+      const h = hostname2.toLowerCase().replace(/^\[|\]$/g, "");
       return h === "0.0.0.0" || h === "::" || h.startsWith("169.254.") || h.startsWith("fe80:");
     }
     function cleanVcpPersonaText2(rawText) {
@@ -6674,6 +6685,224 @@ var require_vcp_bridge = __commonJS({
   }
 });
 
+// ../shared/dist/local-client.js
+var require_local_client = __commonJS({
+  "../shared/dist/local-client.js"(exports2) {
+    "use strict";
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.LOCAL_CLIENT_ALIASES = exports2.LOCAL_CLIENT_FINGERPRINT_DOMAIN = exports2.LOCAL_CLIENT_HEADER = exports2.PUBLIC_CLIENT_POINTER_VERSION = void 0;
+    exports2.isLocalClientAlias = isLocalClientAlias3;
+    exports2.normalizeOriginOrNull = normalizeOriginOrNull;
+    exports2.areOriginsCompatible = areOriginsCompatible;
+    exports2.matchLocalClient = matchLocalClient2;
+    exports2.parsePublicClientPointer = parsePublicClientPointer2;
+    exports2.PUBLIC_CLIENT_POINTER_VERSION = 1;
+    exports2.LOCAL_CLIENT_HEADER = "x-vcpdeck-client-id";
+    exports2.LOCAL_CLIENT_FINGERPRINT_DOMAIN = "vcpdeck-machine-v1:";
+    exports2.LOCAL_CLIENT_ALIASES = ["self", "@local"];
+    var MAX_CLIENT_ID = 128;
+    var MAX_HOSTNAME = 256;
+    var MAX_SERVER_ORIGIN = 512;
+    function isLocalClientAlias3(value2) {
+      const normalized = value2.trim().toLowerCase();
+      return normalized === "self" || normalized === "@local";
+    }
+    function normalizeOriginOrNull(raw) {
+      if (!raw || typeof raw !== "string")
+        return null;
+      const trimmed = raw.trim();
+      if (!trimmed)
+        return null;
+      try {
+        const u = new URL(trimmed);
+        if (u.protocol !== "http:" && u.protocol !== "https:")
+          return null;
+        return u.origin.toLowerCase();
+      } catch {
+        return null;
+      }
+    }
+    var LOOPBACK_HOSTS = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+    function areOriginsCompatible(a, b) {
+      const na = normalizeOriginOrNull(a ?? void 0);
+      const nb = normalizeOriginOrNull(b ?? void 0);
+      if (!na || !nb)
+        return true;
+      if (na === nb)
+        return true;
+      try {
+        const ua = new URL(na);
+        const ub = new URL(nb);
+        if (ua.protocol !== ub.protocol)
+          return false;
+        const portA = ua.port || (ua.protocol === "https:" ? "443" : "80");
+        const portB = ub.port || (ub.protocol === "https:" ? "443" : "80");
+        return portA === portB && LOOPBACK_HOSTS.has(ua.hostname.toLowerCase()) && LOOPBACK_HOSTS.has(ub.hostname.toLowerCase());
+      } catch {
+        return false;
+      }
+    }
+    function findActiveByRef(clients, ref) {
+      const trimmed = ref.trim();
+      const exact = clients.find((c) => c.clientId === trimmed);
+      if (exact)
+        return exact;
+      const lower = trimmed.toLowerCase();
+      return clients.find((c) => c.name.toLowerCase() === lower);
+    }
+    function matchLocalClient2(input) {
+      const activeClients = input.clients.filter((c) => !c.retiredAt);
+      const explicitRef = input.explicitClientRef?.trim();
+      if (explicitRef) {
+        const hit = findActiveByRef(activeClients, explicitRef);
+        if (hit) {
+          return {
+            status: "resolved",
+            source: "explicit",
+            client: hit,
+            candidates: [hit],
+            reason: `\u5DF2\u7531\u663E\u5F0F\u53C2\u6570/\u73AF\u5883\u53D8\u91CF\u5339\u914D\u5230 ${hit.name} (${hit.clientId})`
+          };
+        }
+        return {
+          status: "unbound",
+          candidates: [],
+          reason: `\u663E\u5F0F\u6307\u5B9A\u7684\u672C\u673A Client "${explicitRef}" \u5728\u5F53\u524D\u73AF\u5883\u4E0D\u5B58\u5728\u6216\u5DF2\u9000\u5F79`
+        };
+      }
+      const boundRef = input.envSelfClientId?.trim();
+      if (boundRef) {
+        const hit = findActiveByRef(activeClients, boundRef);
+        if (hit) {
+          return {
+            status: "resolved",
+            source: "env-binding",
+            client: hit,
+            candidates: [hit],
+            reason: `\u5DF2\u7531\u5F53\u524D\u73AF\u5883\u7684\u672C\u673A\u7ED1\u5B9A\u5339\u914D\u5230 ${hit.name} (${hit.clientId})`
+          };
+        }
+        return {
+          status: "unbound",
+          candidates: [],
+          reason: `\u5F53\u524D\u73AF\u5883\u7ED1\u5B9A\u7684\u672C\u673A Client (${boundRef}) \u4E0D\u5B58\u5728\u6216\u5DF2\u9000\u5F79\uFF0C\u8BF7\u8FD0\u884C vcpdeck self unbind \u6216\u91CD\u65B0\u7ED1\u5B9A`
+        };
+      }
+      for (const candidate of input.pointerCandidates ?? []) {
+        if (!areOriginsCompatible(candidate.pointer.serverOrigin, input.serverOrigin)) {
+          continue;
+        }
+        const hit = activeClients.find((c) => c.clientId === candidate.pointer.clientId);
+        if (hit) {
+          return {
+            status: "resolved",
+            source: candidate.source,
+            client: hit,
+            candidates: [hit],
+            pointerPath: candidate.path,
+            reason: `\u5DF2\u7531\u672C\u5730\u8EAB\u4EFD\u6307\u9488 (${candidate.path}) \u5339\u914D\u5230 ${hit.name} (${hit.clientId})`
+          };
+        }
+      }
+      const fp = input.machineFingerprint?.trim().toLowerCase();
+      if (fp) {
+        const hits = activeClients.filter((c) => c.machineFingerprint?.toLowerCase() === fp);
+        if (hits.length === 1) {
+          return {
+            status: "resolved",
+            source: "machine-fingerprint",
+            client: hits[0],
+            candidates: hits,
+            reason: `\u5DF2\u7531 OS \u673A\u5668\u6307\u7EB9\u5339\u914D\u5230 ${hits[0].name} (${hits[0].clientId})`
+          };
+        }
+        if (hits.length > 1) {
+          return {
+            status: "ambiguous",
+            source: "machine-fingerprint",
+            candidates: hits,
+            reason: `\u68C0\u6D4B\u5230 ${hits.length} \u53F0\u5177\u6709\u76F8\u540C OS \u673A\u5668\u6307\u7EB9\u7684\u6D3B\u8DC3 Client\uFF0C\u8BF7\u8FD0\u884C vcpdeck self bind <client> \u660E\u786E\u7ED1\u5B9A`
+          };
+        }
+      }
+      const host = input.hostname?.trim().toLowerCase();
+      if (host) {
+        const plat = input.platform?.trim().toLowerCase();
+        const hits = activeClients.filter((c) => c.hostname.toLowerCase() === host && (!plat || c.os.toLowerCase().startsWith(plat)));
+        if (hits.length === 1) {
+          return {
+            status: "resolved",
+            source: "hostname-unique",
+            client: hits[0],
+            candidates: hits,
+            reason: `\u5DF2\u7531\u4E3B\u673A\u540D (${input.hostname}) \u552F\u4E00\u5339\u914D\u5230 ${hits[0].name} (${hits[0].clientId})`
+          };
+        }
+        if (hits.length > 1) {
+          return {
+            status: "ambiguous",
+            source: "hostname-unique",
+            candidates: hits,
+            reason: `\u68C0\u6D4B\u5230 ${hits.length} \u53F0\u4E3B\u673A\u540D\u4E3A "${input.hostname}" \u7684\u6D3B\u8DC3 Client\uFF0C\u8BF7\u8FD0\u884C vcpdeck self bind <client> \u660E\u786E\u7ED1\u5B9A`
+          };
+        }
+      }
+      return {
+        status: "unbound",
+        candidates: [],
+        reason: "\u672A\u80FD\u5C06\u5F53\u524D\u5DE5\u4F5C\u673A\u5339\u914D\u5230\u5F53\u524D\u73AF\u5883\u4E2D\u7684\u4EFB\u4F55\u6D3B\u8DC3 Client"
+      };
+    }
+    function parsePublicClientPointer2(value2) {
+      if (typeof value2 !== "object" || value2 === null || Array.isArray(value2)) {
+        throw new Error("public-client \u6307\u9488\u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const record = value2;
+      const allowed = /* @__PURE__ */ new Set([
+        "version",
+        "clientId",
+        "serverOrigin",
+        "hostname",
+        "updatedAt"
+      ]);
+      for (const key of Object.keys(record)) {
+        if (!allowed.has(key)) {
+          throw new Error(`public-client \u6307\u9488\u542B\u672A\u77E5\u5B57\u6BB5 ${key}`);
+        }
+      }
+      if (record.version !== exports2.PUBLIC_CLIENT_POINTER_VERSION) {
+        throw new Error(`public-client \u6307\u9488 version \u5FC5\u987B\u4E3A ${exports2.PUBLIC_CLIENT_POINTER_VERSION}`);
+      }
+      if (typeof record.clientId !== "string" || record.clientId.trim().length === 0 || record.clientId.length > MAX_CLIENT_ID) {
+        throw new Error("public-client.clientId \u65E0\u6548");
+      }
+      const result = {
+        version: exports2.PUBLIC_CLIENT_POINTER_VERSION,
+        clientId: record.clientId.trim()
+      };
+      if (record.serverOrigin !== void 0) {
+        if (typeof record.serverOrigin !== "string" || record.serverOrigin.length > MAX_SERVER_ORIGIN || !normalizeOriginOrNull(record.serverOrigin)) {
+          throw new Error("public-client.serverOrigin \u65E0\u6548");
+        }
+        result.serverOrigin = record.serverOrigin.trim();
+      }
+      if (record.hostname !== void 0) {
+        if (typeof record.hostname !== "string" || record.hostname.trim().length === 0 || record.hostname.length > MAX_HOSTNAME) {
+          throw new Error("public-client.hostname \u65E0\u6548");
+        }
+        result.hostname = record.hostname.trim();
+      }
+      if (record.updatedAt !== void 0) {
+        if (typeof record.updatedAt !== "string" || record.updatedAt.length > 64) {
+          throw new Error("public-client.updatedAt \u65E0\u6548");
+        }
+        result.updatedAt = record.updatedAt;
+      }
+      return result;
+    }
+  }
+});
+
 // ../shared/dist/index.js
 var require_dist = __commonJS({
   "../shared/dist/index.js"(exports2) {
@@ -6696,8 +6925,8 @@ var require_dist = __commonJS({
     };
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.ReleaseClientState = exports2.parseJobLogLine = exports2.JobLogProtocolError = exports2.JOB_LOG_SERVER_EVENTS = exports2.JOB_LOG_LIMITS = exports2.JOB_LOG_LEVELS = exports2.JOB_LOG_CLIENT_EVENTS = exports2.parseTailnetStatus = exports2.parseTailnetSnapshot = exports2.parseTailnetSecretResponse = exports2.parseTailnetSecretRequest = exports2.parseTailnetKeyInput = exports2.parseTailnetKeyInfo = exports2.parseTailnetJobResult = exports2.parseTailnetJobPayload = exports2.parseTailnetCapability = exports2.isTailnetErrorCode = exports2.assertTailnetSecretUsable = exports2.TAILNET_PROTOCOL_VERSION = exports2.TAILNET_ERROR_CODES = exports2.TAILNET_CAPABILITY = exports2.parseGitSshTargetInput = exports2.parseGitSshCommand = exports2.parseGitSshCapability = exports2.parseGitSshAck = exports2.isGitSshTargetState = exports2.isGitSshFailureCode = exports2.GitSshProtocolError = exports2.GIT_SSH_TARGET_STATES = exports2.GIT_SSH_PROTOCOL_VERSION = exports2.GIT_SSH_MAX_TARGETS = exports2.GIT_SSH_FAILURE_CODES = exports2.parseClientInstallerPlatform = exports2.parseClientInstallerNameUpdate = exports2.parseClientInstallerConfigUpdate = exports2.ClientInstallerErrorCode = exports2.parseClientAnnotationsInput = exports2.parseClientAnnotations = exports2.hasClientAnnotations = exports2.parseClientRetireInput = exports2.parseClientPruneInput = exports2.parseClientListStatus = exports2.ClientLifecycleProtocolError = exports2.CLIENT_PURGE_BLOCKER_TABLES = exports2.CLIENT_PRUNE_OFFLINE_DAYS_MIN = exports2.CLIENT_PRUNE_OFFLINE_DAYS_MAX = exports2.CLIENT_LIST_STATUSES = exports2.CLIENT_LIFECYCLE_ERROR_CODES = exports2.describeTransportError = exports2.VERSION = void 0;
-    exports2.FrpJobType = exports2.FrpProtocolError = exports2.FRP_ERROR_CODES = exports2.FRP_MAPPING_STATUSES = exports2.StorageProviderKind = exports2.AuthTokenErrorCode = exports2.AuthErrorCode = exports2.FileErrorCode = exports2.parseFileJobPayload = exports2.FILE_TEXT_MAX_BYTES = exports2.FILE_RANGE_MAX_BYTES = exports2.FILE_PREVIEW_MAX_BYTES = exports2.FILE_PATH_MAX_LENGTH = exports2.parsePrivilegedCapabilityStatus = exports2.parseMachineRegister = exports2.parseMachineInstallation = exports2.parseRemoteDevCapabilityStatus = exports2.parseAcpCapabilityStatus = exports2.getClientInstallationCompliance = exports2.PrivilegedCapabilityMode = exports2.MachineInstallationMode = exports2.ClientInstallationComplianceReason = exports2.JobStatus = exports2.JobType = exports2.Events = exports2.parseReleaseBaselineWriteInput = exports2.parseReleaseSignManifestInput = exports2.parseReleaseSignableManifest = exports2.parseMuslPtyBuildMeta = exports2.parseReleaseBaselineVariant = exports2.parseReleaseDeltaManifest = exports2.parseReleaseFileEntry = exports2.canonicalReleaseManifestJson = exports2.isSafeReleaseFilePath = exports2.ReleaseArtifactErrorCode = exports2.CONTROL_PROTOCOL_VERSION = exports2.isReleaseArchiveAvailable = exports2.platformFromOs = exports2.parseReleaseUploadPartRefresh = exports2.parseReleaseUploadCreateInput = exports2.parseReleaseUploadComplete = exports2.parseReleaseNotes = exports2.RELEASE_NOTES_MAX_LENGTH = exports2.RELEASE_BASELINE_VARIANTS = exports2.RELEASE_BASELINE_LIMIT_MAX = exports2.MUSL_PTY_MAX_BYTES = exports2.RELEASE_SIGNING_FILES_MAX = exports2.ReleaseSigningErrorCode = exports2.ReleaseUploadErrorCode = exports2.ReleaseStatus = void 0;
-    exports2.parseFeatureVerificationReport = exports2.parseFeatureUpdateInput = exports2.parseFeatureInvocation = exports2.parseFeatureInputs = exports2.parseFeatureCreateInput = exports2.parseFeatureContract = exports2.getFeatureFreshness = exports2.FeatureProtocolError = exports2.FEATURE_VERIFICATION_SOURCES = exports2.FEATURE_STATUSES = exports2.FEATURE_STALE_AFTER_DAYS = exports2.FEATURE_SCOPES = exports2.FEATURE_ERROR_CODES = exports2.parseFrpRuntimeStateReport = exports2.parseFrpRuntimeStateAck = exports2.parseFrpReconcileResult = exports2.parseFrpReconcilePayload = exports2.parseFrpCapabilityStatus = exports2.FRP_RECONCILE_PROTOCOL_VERSION = exports2.StorageShareErrorCode = void 0;
+    exports2.FrpProtocolError = exports2.FRP_ERROR_CODES = exports2.FRP_MAPPING_STATUSES = exports2.StorageProviderKind = exports2.AuthTokenErrorCode = exports2.AuthErrorCode = exports2.FileErrorCode = exports2.parseFileJobPayload = exports2.FILE_TEXT_MAX_BYTES = exports2.FILE_RANGE_MAX_BYTES = exports2.FILE_PREVIEW_MAX_BYTES = exports2.FILE_PATH_MAX_LENGTH = exports2.parsePrivilegedCapabilityStatus = exports2.parseMachineRegister = exports2.parseMachineFingerprint = exports2.parseMachineInstallation = exports2.parseRemoteDevCapabilityStatus = exports2.parseAcpCapabilityStatus = exports2.getClientInstallationCompliance = exports2.PrivilegedCapabilityMode = exports2.MachineInstallationMode = exports2.ClientInstallationComplianceReason = exports2.JobStatus = exports2.JobType = exports2.Events = exports2.parseReleaseBaselineWriteInput = exports2.parseReleaseSignManifestInput = exports2.parseReleaseSignableManifest = exports2.parseMuslPtyBuildMeta = exports2.parseReleaseBaselineVariant = exports2.parseReleaseDeltaManifest = exports2.parseReleaseFileEntry = exports2.canonicalReleaseManifestJson = exports2.isSafeReleaseFilePath = exports2.ReleaseArtifactErrorCode = exports2.CONTROL_PROTOCOL_VERSION = exports2.isReleaseArchiveAvailable = exports2.platformFromOs = exports2.parseReleaseUploadPartRefresh = exports2.parseReleaseUploadCreateInput = exports2.parseReleaseUploadComplete = exports2.parseReleaseNotes = exports2.RELEASE_NOTES_MAX_LENGTH = exports2.RELEASE_BASELINE_VARIANTS = exports2.RELEASE_BASELINE_LIMIT_MAX = exports2.MUSL_PTY_MAX_BYTES = exports2.RELEASE_SIGNING_FILES_MAX = exports2.ReleaseSigningErrorCode = exports2.ReleaseUploadErrorCode = exports2.ReleaseStatus = void 0;
+    exports2.parseFeatureVerificationReport = exports2.parseFeatureUpdateInput = exports2.parseFeatureInvocation = exports2.parseFeatureInputs = exports2.parseFeatureCreateInput = exports2.parseFeatureContract = exports2.getFeatureFreshness = exports2.FeatureProtocolError = exports2.FEATURE_VERIFICATION_SOURCES = exports2.FEATURE_STATUSES = exports2.FEATURE_STALE_AFTER_DAYS = exports2.FEATURE_SCOPES = exports2.FEATURE_ERROR_CODES = exports2.parseFrpRuntimeStateReport = exports2.parseFrpRuntimeStateAck = exports2.parseFrpReconcileResult = exports2.parseFrpReconcilePayload = exports2.parseFrpCapabilityStatus = exports2.FRP_RECONCILE_PROTOCOL_VERSION = exports2.StorageShareErrorCode = exports2.FrpJobType = void 0;
     exports2.parseFrpOperationTimeout = parseFrpOperationTimeout;
     exports2.parseFrpMappingCreateRequest = parseFrpMappingCreateRequest;
     var version_js_1 = require_version();
@@ -7042,6 +7271,9 @@ var require_dist = __commonJS({
     Object.defineProperty(exports2, "parseMachineInstallation", { enumerable: true, get: function() {
       return machine_register_js_1.parseMachineInstallation;
     } });
+    Object.defineProperty(exports2, "parseMachineFingerprint", { enumerable: true, get: function() {
+      return machine_register_js_1.parseMachineFingerprint;
+    } });
     Object.defineProperty(exports2, "parseMachineRegister", { enumerable: true, get: function() {
       return machine_register_js_1.parseMachineRegister;
     } });
@@ -7290,6 +7522,7 @@ var require_dist = __commonJS({
     __exportStar(require_proxy(), exports2);
     __exportStar(require_projectforge(), exports2);
     __exportStar(require_vcp_bridge(), exports2);
+    __exportStar(require_local_client(), exports2);
   }
 });
 
@@ -8375,6 +8608,10 @@ var init_client = __esm({
         this.projectforge = createProjectForgeApi(this);
         this.vcpBridge = createVcpBridgeApi(this);
       }
+      /** 当前客户端绑定的 VCPDeck Server Origin（规范化无尾斜杠）。 */
+      get serverOrigin() {
+        return this.baseUrl;
+      }
       /** 发起 JSON REST 请求并归一化失败响应。 */
       async request(method, path, body, signal) {
         const result = await this.requestRaw(method, path, {
@@ -8460,32 +8697,41 @@ var init_dist = __esm({
 });
 
 // dist/authenticated-client.js
+function getClientEnvironmentMeta(client) {
+  return clientEnvironmentMap.get(client);
+}
 async function createAuthenticatedClient(environment) {
   if (!environment.credentials)
     throw new Error("\u73AF\u5883\u51ED\u636E\u672A\u89E3\u6790");
+  let sdk;
   if (environment.credentials.type === "bearer") {
-    return new VcpDeckClient({
+    sdk = new VcpDeckClient({
       baseUrl: environment.server,
       auth: { type: "bearer", token: environment.credentials.token }
     });
+  } else {
+    const loginClient = new VcpDeckClient({
+      baseUrl: environment.server,
+      auth: { type: "cookie" }
+    });
+    const { cookie } = await loginClient.auth.loginSession({
+      username: environment.credentials.username,
+      password: environment.credentials.password
+    });
+    sdk = new VcpDeckClient({
+      baseUrl: environment.server,
+      auth: { type: "cookie", cookie }
+    });
   }
-  const loginClient = new VcpDeckClient({
-    baseUrl: environment.server,
-    auth: { type: "cookie" }
-  });
-  const { cookie } = await loginClient.auth.loginSession({
-    username: environment.credentials.username,
-    password: environment.credentials.password
-  });
-  return new VcpDeckClient({
-    baseUrl: environment.server,
-    auth: { type: "cookie", cookie }
-  });
+  clientEnvironmentMap.set(sdk, environment);
+  return sdk;
 }
+var clientEnvironmentMap;
 var init_authenticated_client = __esm({
   "dist/authenticated-client.js"() {
     "use strict";
     init_dist();
+    clientEnvironmentMap = /* @__PURE__ */ new WeakMap();
   }
 });
 
@@ -8614,11 +8860,18 @@ async function findProjectConfig(cwd) {
 }
 function parseEnvironment(value2, name) {
   const root = requireRecord(value2, `\u73AF\u5883 ${name}`);
-  assertOnlyKeys(root, ["server", "auth"], `\u73AF\u5883 ${name}`);
+  assertOnlyKeys(root, ["server", "auth", "selfClientId"], `\u73AF\u5883 ${name}`);
   if (typeof root.server !== "string") {
     throw new Error(`\u73AF\u5883 ${name}.server \u5FC5\u987B\u662F\u5B57\u7B26\u4E32`);
   }
   const server = normalizeServerUrl(root.server);
+  let selfClientId;
+  if (root.selfClientId !== void 0) {
+    if (typeof root.selfClientId !== "string" || root.selfClientId.trim().length === 0 || root.selfClientId.trim().length > 128) {
+      throw new Error(`\u73AF\u5883 ${name}.selfClientId \u5FC5\u987B\u662F 1-128 \u5B57\u7B26\u7684\u975E\u7A7A\u5B57\u7B26\u4E32`);
+    }
+    selfClientId = root.selfClientId.trim();
+  }
   const auth = requireRecord(root.auth, `\u73AF\u5883 ${name}.auth`);
   if (auth.type === "password") {
     assertOnlyKeys(auth, ["type", "username", "passwordEnv"], `\u73AF\u5883 ${name}.auth`);
@@ -8631,6 +8884,7 @@ function parseEnvironment(value2, name) {
     assertEnvironmentVariableName(auth.passwordEnv);
     return {
       server,
+      ...selfClientId ? { selfClientId } : {},
       auth: {
         type: "password",
         username: auth.username,
@@ -8643,7 +8897,11 @@ function parseEnvironment(value2, name) {
     if (typeof auth.token !== "string" || !auth.token.trim()) {
       throw new Error(`\u73AF\u5883 ${name}.auth.token \u5FC5\u987B\u662F\u975E\u7A7A\u5B57\u7B26\u4E32`);
     }
-    return { server, auth: { type: "bearer", token: auth.token.trim() } };
+    return {
+      server,
+      ...selfClientId ? { selfClientId } : {},
+      auth: { type: "bearer", token: auth.token.trim() }
+    };
   }
   throw new Error(`\u73AF\u5883 ${name}.auth.type \u5FC5\u987B\u4E3A password \u6216 bearer`);
 }
@@ -8953,8 +9211,160 @@ var init_environment = __esm({
   }
 });
 
+// dist/self-client.js
+function computeLocalMachineFingerprint(deps = {}) {
+  const platform = deps.platform ?? process.platform;
+  const read = deps.readFileSync ?? import_node_fs2.readFileSync;
+  const exec = deps.execFileSync ?? import_node_child_process.execFileSync;
+  let raw = null;
+  if (platform === "linux") {
+    for (const p of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
+      try {
+        const text = read(p, "utf8").trim().toLowerCase();
+        if (text) {
+          raw = text;
+          break;
+        }
+      } catch {
+      }
+    }
+  } else if (platform === "win32") {
+    try {
+      const out = exec("reg.exe", ["query", "HKLM\\SOFTWARE\\Microsoft\\Cryptography", "/v", "MachineGuid"], { encoding: "utf8", timeout: 1500, windowsHide: true });
+      const match = /MachineGuid\s+REG_SZ\s+([^\r\n\s]+)/i.exec(String(out));
+      raw = match?.[1]?.trim().toLowerCase() || null;
+    } catch {
+      raw = null;
+    }
+  } else if (platform === "darwin") {
+    try {
+      const out = exec("ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"], {
+        encoding: "utf8",
+        timeout: 1500
+      });
+      const match = /"IOPlatformUUID"\s*=\s*"([^"]+)"/i.exec(String(out));
+      raw = match?.[1]?.trim().toLowerCase() || null;
+    } catch {
+      raw = null;
+    }
+  }
+  if (!raw)
+    return void 0;
+  return (0, import_node_crypto.createHash)("sha256").update(`${import_shared4.LOCAL_CLIENT_FINGERPRINT_DOMAIN}${raw}`).digest("hex");
+}
+function tryReadPointer(filePath, source, deps) {
+  const exists2 = deps.existsSync ?? import_node_fs2.existsSync;
+  const read = deps.readFileSync ?? import_node_fs2.readFileSync;
+  if (!exists2(filePath))
+    return null;
+  try {
+    const parsed = (0, import_shared4.parsePublicClientPointer)(JSON.parse(read(filePath, "utf8")));
+    return { source, path: filePath, pointer: parsed };
+  } catch {
+    return null;
+  }
+}
+function readLocalPointerCandidates(deps = {}) {
+  const platform = deps.platform ?? process.platform;
+  const env = deps.processEnv ?? process.env;
+  const homeDir = deps.homeDir ?? (0, import_node_os2.homedir)();
+  const exists2 = deps.existsSync ?? import_node_fs2.existsSync;
+  const read = deps.readFileSync ?? import_node_fs2.readFileSync;
+  const results = [];
+  const override = env.VCPDECK_PUBLIC_CLIENT_FILE?.trim();
+  if (override) {
+    const hit = tryReadPointer(override, "system-pointer", deps);
+    if (hit)
+      results.push(hit);
+  }
+  if (platform === "win32") {
+    const hit = tryReadPointer(WINDOWS_SYSTEM_POINTER, "system-pointer", deps);
+    if (hit)
+      results.push(hit);
+  } else if (platform === "linux") {
+    const hit = tryReadPointer(LINUX_SYSTEM_POINTER, "system-pointer", deps);
+    if (hit)
+      results.push(hit);
+  }
+  const userPointerPath = (0, import_node_path2.join)(homeDir, ".vcpdeck", "public-client.json");
+  const userHit = tryReadPointer(userPointerPath, "user-pointer", deps);
+  if (userHit)
+    results.push(userHit);
+  const legacyIdPath = (0, import_node_path2.join)(homeDir, ".vcpdeck", "client-id");
+  if (exists2(legacyIdPath)) {
+    try {
+      const id = read(legacyIdPath, "utf8").trim();
+      if (id && id.length <= 128) {
+        results.push({
+          source: "legacy-client-id",
+          path: legacyIdPath,
+          pointer: { version: import_shared4.PUBLIC_CLIENT_POINTER_VERSION, clientId: id }
+        });
+      }
+    } catch {
+    }
+  }
+  return results;
+}
+async function resolveSelfClient(options) {
+  const env = options.processEnv ?? process.env;
+  const meta = getClientEnvironmentMeta(options.client);
+  const serverOrigin = options.serverOrigin ?? meta?.server ?? (typeof options.client.serverOrigin === "string" ? options.client.serverOrigin : null);
+  const envName = options.environmentName ?? meta?.name ?? null;
+  let envSelfClientId;
+  if (envName) {
+    const paths = options.paths ?? defaultConfigPaths();
+    try {
+      const config = await loadCliConfig(paths.globalConfigPath);
+      envSelfClientId = config.environments[envName]?.selfClientId;
+    } catch {
+    }
+  }
+  const clients = await options.client.clients.list();
+  return (0, import_shared4.matchLocalClient)({
+    serverOrigin,
+    explicitClientRef: options.explicitClientRef ?? env.VCPDECK_SELF_CLIENT?.trim(),
+    envSelfClientId,
+    pointerCandidates: readLocalPointerCandidates(options),
+    machineFingerprint: computeLocalMachineFingerprint(options),
+    hostname: options.hostName ?? (0, import_node_os2.hostname)(),
+    platform: options.platform ?? process.platform,
+    clients
+  });
+}
+function assertSelfClientResolved(result) {
+  if (result.status === "resolved" && result.client) {
+    return result.client;
+  }
+  if (result.status === "ambiguous" && result.candidates.length > 0) {
+    const choices = result.candidates.map((c) => `${c.name} (${c.clientId})`).join(", ");
+    throw new Error(`${result.reason}\u3002\u5019\u9009\u673A\u5668: ${choices}`);
+  }
+  throw new Error(`${result.reason}\uFF1B\u53EF\u7528 \`vcpdeck self bind <client>\` \u663E\u5F0F\u7ED1\u5B9A\u672C\u673A`);
+}
+var import_node_child_process, import_node_crypto, import_node_fs2, import_node_os2, import_node_path2, import_shared4, WINDOWS_SYSTEM_POINTER, LINUX_SYSTEM_POINTER;
+var init_self_client = __esm({
+  "dist/self-client.js"() {
+    "use strict";
+    import_node_child_process = require("node:child_process");
+    import_node_crypto = require("node:crypto");
+    import_node_fs2 = require("node:fs");
+    import_node_os2 = require("node:os");
+    import_node_path2 = require("node:path");
+    import_shared4 = __toESM(require_dist(), 1);
+    init_authenticated_client();
+    init_config();
+    WINDOWS_SYSTEM_POINTER = "C:\\ProgramData\\VCPDeck\\public-client.json";
+    LINUX_SYSTEM_POINTER = "/etc/vcpdeck/public-client.json";
+  }
+});
+
 // dist/client-resolver.js
 async function resolveClientId(clientFilter, client) {
+  if ((0, import_shared5.isLocalClientAlias)(clientFilter)) {
+    const resolved = await resolveSelfClient({ client });
+    return assertSelfClientResolved(resolved).clientId;
+  }
   const clients = await client.clients.list();
   const matched = clients.find((entry) => entry.clientId === clientFilter || entry.name === clientFilter);
   if (!matched) {
@@ -8970,9 +9380,12 @@ async function findClientByClientId(client, clientId) {
     return null;
   }
 }
+var import_shared5;
 var init_client_resolver = __esm({
   "dist/client-resolver.js"() {
     "use strict";
+    import_shared5 = __toESM(require_dist(), 1);
+    init_self_client();
   }
 });
 
@@ -9194,7 +9607,7 @@ async function runExecJob(argv, context) {
   if (options.json === true) {
     log(JSON.stringify({ ...job, output }, null, 2));
   }
-  if (job.status !== import_shared4.JobStatus.DONE) {
+  if (job.status !== import_shared6.JobStatus.DONE) {
     if (options.json !== true)
       log(formatJobDetail(job, output));
     throw new Error(`Job ${job.jobId} \u7EC8\u6001\u4E3A ${job.status}`);
@@ -9260,7 +9673,7 @@ function jobTypeLabel(type) {
 }
 function formatJobsList(result) {
   const sorted = [...result.data].sort((a, b) => {
-    const active = (job) => job.status === import_shared4.JobStatus.RUNNING || job.status === import_shared4.JobStatus.PENDING || job.status === import_shared4.JobStatus.WAITING_INPUT ? 0 : 1;
+    const active = (job) => job.status === import_shared6.JobStatus.RUNNING || job.status === import_shared6.JobStatus.PENDING || job.status === import_shared6.JobStatus.WAITING_INPUT ? 0 : 1;
     const byActive = active(a) - active(b);
     if (byActive !== 0)
       return byActive;
@@ -9386,8 +9799,8 @@ function parseNonNegativeInteger(raw, flag) {
 function requireValidLevel(raw) {
   if (raw === void 0)
     return void 0;
-  if (!import_shared4.JOB_LOG_LEVELS.includes(raw)) {
-    throw new Error(`--level \u5FC5\u987B\u662F ${import_shared4.JOB_LOG_LEVELS.join("/")} \u4E4B\u4E00`);
+  if (!import_shared6.JOB_LOG_LEVELS.includes(raw)) {
+    throw new Error(`--level \u5FC5\u987B\u662F ${import_shared6.JOB_LOG_LEVELS.join("/")} \u4E4B\u4E00`);
   }
   return raw;
 }
@@ -9417,25 +9830,25 @@ function formatTable(rows, columns) {
     ...rows.map((row) => line(columns.map((column) => row[column])))
   ].join("\n");
 }
-var import_shared4, STATUS_FILTERS, DEFAULT_WAIT_TIMEOUT_SECONDS, POLL_INTERVAL_MS, TERMINAL_STATUSES2;
+var import_shared6, STATUS_FILTERS, DEFAULT_WAIT_TIMEOUT_SECONDS, POLL_INTERVAL_MS, TERMINAL_STATUSES2;
 var init_jobs_command = __esm({
   "dist/jobs-command.js"() {
     "use strict";
-    import_shared4 = __toESM(require_dist(), 1);
+    import_shared6 = __toESM(require_dist(), 1);
     init_dist();
     init_authenticated_client();
     init_arguments();
     init_client_resolver();
     init_privileged_capability();
     init_environment();
-    STATUS_FILTERS = /* @__PURE__ */ new Set([...Object.values(import_shared4.JobStatus), "active"]);
+    STATUS_FILTERS = /* @__PURE__ */ new Set([...Object.values(import_shared6.JobStatus), "active"]);
     DEFAULT_WAIT_TIMEOUT_SECONDS = 1800;
     POLL_INTERVAL_MS = 2e3;
     TERMINAL_STATUSES2 = /* @__PURE__ */ new Set([
-      import_shared4.JobStatus.DONE,
-      import_shared4.JobStatus.ERROR,
-      import_shared4.JobStatus.CANCELLED,
-      import_shared4.JobStatus.DISCONNECTED
+      import_shared6.JobStatus.DONE,
+      import_shared6.JobStatus.ERROR,
+      import_shared6.JobStatus.CANCELLED,
+      import_shared6.JobStatus.DISCONNECTED
     ]);
   }
 });
@@ -11318,8 +11731,8 @@ var init_transport = __esm({
         return schema + "://" + this._hostname() + this._port() + this.opts.path + this._query(query);
       }
       _hostname() {
-        const hostname = this.opts.hostname;
-        return hostname.indexOf(":") === -1 ? hostname : "[" + hostname + "]";
+        const hostname2 = this.opts.hostname;
+        return hostname2.indexOf(":") === -1 ? hostname2 : "[" + hostname2 + "]";
       }
       _port() {
         if (this.opts.port && (this.opts.secure && Number(this.opts.port) !== 443 || !this.opts.secure && Number(this.opts.port) !== 80)) {
@@ -14003,7 +14416,7 @@ var require_websocket = __commonJS({
     var http = require("http");
     var net = require("net");
     var tls = require("tls");
-    var { randomBytes, createHash: createHash3 } = require("crypto");
+    var { randomBytes, createHash: createHash4 } = require("crypto");
     var { Duplex, Readable: Readable2 } = require("stream");
     var { URL: URL2 } = require("url");
     var PerMessageDeflate2 = require_permessage_deflate();
@@ -14671,7 +15084,7 @@ var require_websocket = __commonJS({
           abortHandshake(websocket, socket, "Invalid Upgrade header");
           return;
         }
-        const digest = createHash3("sha1").update(key + GUID).digest("base64");
+        const digest = createHash4("sha1").update(key + GUID).digest("base64");
         if (res.headers["sec-websocket-accept"] !== digest) {
           abortHandshake(websocket, socket, "Invalid Sec-WebSocket-Accept header");
           return;
@@ -15040,7 +15453,7 @@ var require_websocket_server = __commonJS({
     var EventEmitter = require("events");
     var http = require("http");
     var { Duplex } = require("stream");
-    var { createHash: createHash3 } = require("crypto");
+    var { createHash: createHash4 } = require("crypto");
     var extension2 = require_extension();
     var PerMessageDeflate2 = require_permessage_deflate();
     var subprotocol2 = require_subprotocol();
@@ -15347,7 +15760,7 @@ var require_websocket_server = __commonJS({
           );
         }
         if (this._state > RUNNING) return abortHandshake(socket, 503);
-        const digest = createHash3("sha1").update(key + GUID).digest("base64");
+        const digest = createHash4("sha1").update(key + GUID).digest("base64");
         const headers = [
           "HTTP/1.1 101 Switching Protocols",
           "Upgrade: websocket",
@@ -18364,23 +18777,23 @@ async function runAttach(argv, context) {
     process.exitCode = 1;
     log(`[vcpdeck] \u8FDE\u63A5\u5931\u8D25: ${err.message}`);
   });
-  socket.on(import_shared9.Events.TERMINAL_OUTPUT, (payload) => {
+  socket.on(import_shared11.Events.TERMINAL_OUTPUT, (payload) => {
     const chunk = payload;
     if (!chunk || typeof chunk.data !== "string")
       return;
     stdout.write(chunk.data);
-    socket.emit(import_shared9.Events.TERMINAL_ACK_OUTPUT, {
+    socket.emit(import_shared11.Events.TERMINAL_ACK_OUTPUT, {
       sessionId,
       attachmentId,
       seq: chunk.seq
     });
   });
-  socket.on(import_shared9.Events.TERMINAL_SNAPSHOT, (payload) => {
+  socket.on(import_shared11.Events.TERMINAL_SNAPSHOT, (payload) => {
     const snapshot = payload;
     if (typeof snapshot?.data === "string")
       stdout.write(snapshot.data);
   });
-  socket.on(import_shared9.Events.TERMINAL_EXIT, () => {
+  socket.on(import_shared11.Events.TERMINAL_EXIT, () => {
     log("\n[vcpdeck] \u4F1A\u8BDD\u5DF2\u7ED3\u675F");
     void removeReconnectToken(storePath, sessionId);
     cleanup();
@@ -18389,7 +18802,7 @@ async function runAttach(argv, context) {
     if (!closed)
       log("\n[vcpdeck] \u8FDE\u63A5\u5DF2\u65AD\u5F00");
   });
-  socket.emit(import_shared9.Events.TERMINAL_ATTACH, reconnectToken ? { sessionId, reconnectToken } : { sessionId }, async (response) => {
+  socket.emit(import_shared11.Events.TERMINAL_ATTACH, reconnectToken ? { sessionId, reconnectToken } : { sessionId }, async (response) => {
     const ack = response;
     if (!ack?.ok) {
       cleanup();
@@ -18406,7 +18819,7 @@ async function runAttach(argv, context) {
     const sendResize = () => {
       if (closed || !attachmentId)
         return;
-      socket.emit(import_shared9.Events.TERMINAL_RESIZE, {
+      socket.emit(import_shared11.Events.TERMINAL_RESIZE, {
         sessionId,
         attachmentId,
         cols: stdout.columns ?? 80,
@@ -18419,12 +18832,12 @@ async function runAttach(argv, context) {
       if (closed)
         return;
       if (buf.includes(17)) {
-        socket.emit(import_shared9.Events.TERMINAL_DETACH, { sessionId, attachmentId });
+        socket.emit(import_shared11.Events.TERMINAL_DETACH, { sessionId, attachmentId });
         cleanup();
         log("\n[vcpdeck] \u5DF2\u9000\u51FA attach");
         return;
       }
-      socket.emit(import_shared9.Events.TERMINAL_INPUT, {
+      socket.emit(import_shared11.Events.TERMINAL_INPUT, {
         sessionId,
         attachmentId,
         data: buf.toString("latin1")
@@ -18433,8 +18846,8 @@ async function runAttach(argv, context) {
   });
 }
 function reconnectStorePath(context) {
-  const globalConfigPath = context.paths?.globalConfigPath ?? (0, import_node_path3.join)((0, import_node_os3.homedir)(), ".vcpdeck", "cli", "config.json");
-  return (0, import_node_path3.join)((0, import_node_path3.dirname)(globalConfigPath), "terminal-reconnect.json");
+  const globalConfigPath = context.paths?.globalConfigPath ?? (0, import_node_path4.join)((0, import_node_os4.homedir)(), ".vcpdeck", "cli", "config.json");
+  return (0, import_node_path4.join)((0, import_node_path4.dirname)(globalConfigPath), "terminal-reconnect.json");
 }
 async function loadReconnectToken(storePath, sessionId) {
   try {
@@ -18463,15 +18876,15 @@ async function removeReconnectToken(storePath, sessionId) {
   } catch {
   }
 }
-var import_shared9, import_promises5, import_node_os3, import_node_path3;
+var import_shared11, import_promises5, import_node_os4, import_node_path4;
 var init_terminal_command = __esm({
   "dist/terminal-command.js"() {
     "use strict";
     init_esm_debug3();
-    import_shared9 = __toESM(require_dist(), 1);
+    import_shared11 = __toESM(require_dist(), 1);
     import_promises5 = require("node:fs/promises");
-    import_node_os3 = require("node:os");
-    import_node_path3 = require("node:path");
+    import_node_os4 = require("node:os");
+    import_node_path4 = require("node:path");
     init_authenticated_client();
     init_arguments();
     init_client_resolver();
@@ -18569,7 +18982,7 @@ ${subPairs}
 async function runCompletionsCommand(subcommand, context = {}) {
   const log = context.log ?? console.log;
   const paths = context.paths ?? {
-    globalConfigPath: (0, import_node_path4.join)((0, import_node_os4.homedir)(), ".vcpdeck", "cli", "config.json"),
+    globalConfigPath: (0, import_node_path5.join)((0, import_node_os5.homedir)(), ".vcpdeck", "cli", "config.json"),
     cwd: process.cwd()
   };
   if (subcommand === void 0 || subcommand === "--help" || subcommand === "-h") {
@@ -18584,12 +18997,12 @@ ${completionsUsage()}`);
   const envNames = await resolveEnvironmentNames(paths);
   log(subcommand === "bash" ? generateBash(envNames) : generatePowerShell(envNames));
 }
-var import_node_os4, import_node_path4, COMMAND_TREE, TOP_LEVEL, COMMON_FLAGS;
+var import_node_os5, import_node_path5, COMMAND_TREE, TOP_LEVEL, COMMON_FLAGS;
 var init_completions_command = __esm({
   "dist/completions-command.js"() {
     "use strict";
-    import_node_os4 = require("node:os");
-    import_node_path4 = require("node:path");
+    import_node_os5 = require("node:os");
+    import_node_path5 = require("node:path");
     init_config();
     COMMAND_TREE = {
       env: ["list", "show", "current", "check", "add", "remove", "use"],
@@ -18620,6 +19033,226 @@ var init_completions_command = __esm({
     };
     TOP_LEVEL = [...Object.keys(COMMAND_TREE), "help"];
     COMMON_FLAGS = ["--json", "--env=", "--help"];
+  }
+});
+
+// dist/self-command.js
+var self_command_exports = {};
+__export(self_command_exports, {
+  runSelfCommand: () => runSelfCommand
+});
+function selfUsage() {
+  return [
+    "\u672C\u673A Client \u611F\u77E5\u4E0E\u7ED1\u5B9A\uFF08ADR-0078\uFF09:",
+    "  vcpdeck self [--env=<name>] [--json]",
+    "  vcpdeck self bind <client-name-or-id> [--env=<name>] [--json]",
+    "  vcpdeck self unbind [--env=<name>] [--json]",
+    "",
+    "\u8BF4\u660E:",
+    "  - \u6240\u6709\u652F\u6301 <client> \u53C2\u6570\u7684\u5B50\u547D\u4EE4\u5747\u53EF\u4F20 self \u6216 @local \u6307\u4EE3\u5F53\u524D\u673A\u5668\u3002",
+    "  - \u663E\u5F0F\u7ED1\u5B9A\u4EC5\u4FDD\u5B58\u5728\u7528\u6237\u672C\u673A ~/.vcpdeck/cli/config.json\uFF0C\u7EDD\u4E0D\u5199\u5165\u4ED3\u5E93 .vcpdeck.json\u3002"
+  ].join("\n");
+}
+function exclusiveEnvOption(options) {
+  const env = stringOption(options, "env");
+  const environment = stringOption(options, "environment");
+  if (env && environment) {
+    throw new Error("--env \u4E0E --environment \u4E0D\u80FD\u540C\u65F6\u4F7F\u7528");
+  }
+  return env ?? environment;
+}
+function summarizeClient(c) {
+  return {
+    clientId: c.clientId,
+    name: c.name,
+    hostname: c.hostname,
+    os: c.os,
+    online: c.online,
+    machineFingerprint: c.machineFingerprint ?? null
+  };
+}
+async function runSelfCommand(subcommand, argv, context = {}) {
+  const log = context.log ?? console.log;
+  const paths = context.paths ?? defaultConfigPaths();
+  const processEnv = context.processEnv ?? process.env;
+  if (subcommand === "help" || subcommand === "--help" || subcommand === "-h") {
+    log(selfUsage());
+    return;
+  }
+  const isDirectOption = subcommand?.startsWith("-");
+  const action = !subcommand || isDirectOption ? "show" : subcommand;
+  const effectiveArgv = isDirectOption && subcommand ? [subcommand, ...argv] : argv;
+  switch (action) {
+    case "show":
+      await showSelf(effectiveArgv, { ...context, paths, processEnv, log });
+      return;
+    case "bind":
+      await bindSelf(effectiveArgv, { ...context, paths, processEnv, log });
+      return;
+    case "unbind":
+      await unbindSelf(effectiveArgv, { ...context, paths, processEnv, log });
+      return;
+    default:
+      throw new Error(`\u672A\u77E5 self \u5B50\u547D\u4EE4: ${action}
+
+${selfUsage()}`);
+  }
+}
+async function resolveTargetContext(argv, optionsSpec, context) {
+  const parsed = parseCommandArgs(argv, optionsSpec);
+  const envFlag = exclusiveEnvOption(parsed.options);
+  const json = parsed.options.json === true;
+  let client = context.client;
+  let envName = context.environmentName ?? null;
+  let serverOrigin = context.serverOrigin ?? null;
+  if (!client) {
+    const resolvedEnv = await resolveEnvironment({
+      environment: envFlag,
+      paths: context.paths,
+      processEnv: context.processEnv
+    });
+    client = await createAuthenticatedClient(resolvedEnv);
+    envName = resolvedEnv.name;
+    serverOrigin = resolvedEnv.server;
+  } else if (!serverOrigin && typeof client.serverOrigin === "string") {
+    serverOrigin = client.serverOrigin;
+  }
+  return { parsed, json, client, envName, serverOrigin };
+}
+async function showSelf(argv, context) {
+  const { parsed, json, client, envName, serverOrigin } = await resolveTargetContext(argv, { value: ["env", "environment"], boolean: ["json"] }, context);
+  if (parsed.positionals.length > 0) {
+    throw new Error(`self \u4E0D\u63A5\u53D7\u591A\u4F59\u53C2\u6570: ${parsed.positionals[0]}`);
+  }
+  const result = await resolveSelfClient({
+    ...context.probeDeps,
+    client,
+    serverOrigin,
+    environmentName: envName,
+    paths: context.paths,
+    processEnv: context.processEnv
+  });
+  if (json) {
+    context.log(JSON.stringify({
+      environment: envName,
+      server: serverOrigin,
+      status: result.status,
+      source: result.source ?? null,
+      pointerPath: result.pointerPath ?? null,
+      reason: result.reason,
+      client: result.client ? summarizeClient(result.client) : null,
+      candidates: result.candidates.map(summarizeClient)
+    }, null, 2));
+    return;
+  }
+  context.log(`\u73AF\u5883: ${envName ?? "direct"}${serverOrigin ? ` (${serverOrigin})` : ""}`);
+  context.log(`\u72B6\u6001: ${result.status}${result.source ? ` [${result.source}]` : ""}`);
+  if (result.status === "resolved" && result.client) {
+    context.log(`\u672C\u673A Client: ${result.client.name} (${result.client.clientId}) \xB7 ${result.client.online ? "\u5728\u7EBF" : "\u79BB\u7EBF"} \xB7 hostname=${result.client.hostname}`);
+    if (result.pointerPath) {
+      context.log(`\u6307\u9488\u6587\u4EF6: ${result.pointerPath}`);
+    }
+    return;
+  }
+  context.log(`\u8BF4\u660E: ${result.reason}`);
+  if (result.candidates.length > 0) {
+    context.log("\u5019\u9009\u673A\u5668:");
+    for (const c of result.candidates) {
+      context.log(`  - ${c.name} (${c.clientId}) \xB7 hostname=${c.hostname} \xB7 ${c.online ? "\u5728\u7EBF" : "\u79BB\u7EBF"}`);
+    }
+  }
+}
+async function bindSelf(argv, context) {
+  const { parsed, json, client, envName } = await resolveTargetContext(argv, { value: ["env", "environment"], boolean: ["json"] }, context);
+  if (parsed.positionals.length !== 1) {
+    throw new Error("\u7528\u6CD5: vcpdeck self bind <client-name-or-id> [--env=<name>] [--json]");
+  }
+  if (!envName) {
+    throw new Error("\u76F4\u8FDE\u6A21\u5F0F\u65E0\u6CD5\u5199\u5165\u73AF\u5883\u914D\u7F6E\uFF0C\u8BF7\u5148\u4F7F\u7528 `vcpdeck env add` \u6CE8\u518C\u547D\u540D\u73AF\u5883\uFF0C\u6216\u8BBE\u7F6E VCPDECK_SELF_CLIENT");
+  }
+  const targetRef = parsed.positionals[0];
+  if ((0, import_shared12.isLocalClientAlias)(targetRef)) {
+    throw new Error("self bind \u4E0D\u80FD\u4EE5 self/@local \u4F5C\u4E3A\u76EE\u6807\uFF0C\u8BF7\u6307\u5B9A\u5177\u4F53\u673A\u5668\u540D\u6216 clientId");
+  }
+  const targetId = await resolveClientId(targetRef, client);
+  const all = await client.clients.list();
+  const matched = all.find((c) => c.clientId === targetId);
+  if (!matched) {
+    throw new Error(`\u672A\u627E\u5230 Client "${targetRef}"`);
+  }
+  const config = await loadCliConfig(context.paths.globalConfigPath, {
+    required: true
+  });
+  const envEntry = config.environments[envName];
+  if (!envEntry) {
+    throw new Error(`\u73AF\u5883\u4E0D\u5B58\u5728: ${envName}`);
+  }
+  envEntry.selfClientId = matched.clientId;
+  await saveCliConfig(context.paths.globalConfigPath, config);
+  if (json) {
+    context.log(JSON.stringify({
+      bound: true,
+      environment: envName,
+      client: summarizeClient(matched)
+    }, null, 2));
+    return;
+  }
+  context.log(`\u5DF2\u5C06\u73AF\u5883 "${envName}" \u7684\u672C\u673A Client \u7ED1\u5B9A\u4E3A ${matched.name} (${matched.clientId})`);
+}
+async function unbindSelf(argv, context) {
+  const parsed = parseCommandArgs(argv, {
+    value: ["env", "environment"],
+    boolean: ["json"]
+  });
+  if (parsed.positionals.length > 0) {
+    throw new Error(`self unbind \u4E0D\u63A5\u53D7\u4F4D\u7F6E\u53C2\u6570: ${parsed.positionals[0]}`);
+  }
+  const json = parsed.options.json === true;
+  const envFlag = exclusiveEnvOption(parsed.options);
+  let envName = context.environmentName ?? null;
+  if (!envName) {
+    const resolved = await resolveEnvironment({
+      environment: envFlag,
+      requireCredentials: false,
+      paths: context.paths,
+      processEnv: context.processEnv
+    });
+    envName = resolved.name;
+  }
+  if (!envName) {
+    throw new Error("\u76F4\u8FDE\u6A21\u5F0F\u672A\u5173\u8054\u547D\u540D\u73AF\u5883\uFF0C\u65E0\u6CD5\u89E3\u7ED1");
+  }
+  const config = await loadCliConfig(context.paths.globalConfigPath, {
+    required: true
+  });
+  const envEntry = config.environments[envName];
+  if (!envEntry) {
+    throw new Error(`\u73AF\u5883\u4E0D\u5B58\u5728: ${envName}`);
+  }
+  const previous = envEntry.selfClientId ?? null;
+  delete envEntry.selfClientId;
+  await saveCliConfig(context.paths.globalConfigPath, config);
+  if (json) {
+    context.log(JSON.stringify({
+      unbound: true,
+      environment: envName,
+      previousClientId: previous
+    }, null, 2));
+    return;
+  }
+  context.log(previous ? `\u5DF2\u89E3\u9664\u73AF\u5883 "${envName}" \u7684\u672C\u673A\u7ED1\u5B9A\uFF08\u539F ${previous}\uFF09` : `\u73AF\u5883 "${envName}" \u5F53\u524D\u672A\u8BBE\u7F6E\u663E\u5F0F\u672C\u673A\u7ED1\u5B9A`);
+}
+var import_shared12;
+var init_self_command = __esm({
+  "dist/self-command.js"() {
+    "use strict";
+    import_shared12 = __toESM(require_dist(), 1);
+    init_arguments();
+    init_authenticated_client();
+    init_client_resolver();
+    init_config();
+    init_environment();
+    init_self_client();
   }
 });
 
@@ -18779,7 +19412,7 @@ async function runAddFeature(argv, client, resolveId, context, log) {
   const invoke = buildInvocation(stringOption(options, "invoke-command"), stringOption(options, "invoke-url"), "POST", timeoutSeconds);
   const verify = buildInvocation(stringOption(options, "verify-command"), stringOption(options, "verify-url"), "GET", timeoutSeconds);
   const inputsFile = stringOption(options, "inputs-file");
-  const inputs = inputsFile ? (0, import_shared10.parseFeatureInputs)(JSON.parse(await (0, import_promises6.readFile)(inputsFile, "utf8"))) : [];
+  const inputs = inputsFile ? (0, import_shared13.parseFeatureInputs)(JSON.parse(await (0, import_promises6.readFile)(inputsFile, "utf8"))) : [];
   const notesFile = stringOption(options, "notes-file");
   const notes = notesFile ? await (0, import_promises6.readFile)(notesFile, "utf8") : "";
   const clientId = await resolveId(clientFilter);
@@ -18885,7 +19518,7 @@ async function runUpdateFeature(argv, client, resolveId, log) {
   }
   const inputsFile = stringOption(options, "inputs-file");
   if (inputsFile !== void 0) {
-    patch.inputs = (0, import_shared10.parseFeatureInputs)(JSON.parse(await (0, import_promises6.readFile)(inputsFile, "utf8")));
+    patch.inputs = (0, import_shared13.parseFeatureInputs)(JSON.parse(await (0, import_promises6.readFile)(inputsFile, "utf8")));
   }
   const output = stringOption(options, "output");
   if (output !== void 0)
@@ -18951,7 +19584,7 @@ async function runVerification(client, clientId, verify, pollIntervalMs, log) {
   log(`[vcpdeck] \u9A8C\u8BC1\u547D\u4EE4\u5DF2\u4E0B\u53D1: ${job.jobId}`);
   const terminal = await waitForTerminalJob(client, job.jobId, verify.timeoutSeconds + 30, log, pollIntervalMs);
   const exitCode = terminal.result?.exitCode;
-  const ok = terminal.status === import_shared10.JobStatus.DONE && exitCode === 0;
+  const ok = terminal.status === import_shared13.JobStatus.DONE && exitCode === 0;
   return {
     ok,
     evidence: `job ${job.jobId} status=${terminal.status} exitCode=${exitCode ?? "null"}`,
@@ -18984,12 +19617,12 @@ function formatFeatureDetail(feature) {
     `  id: ${feature.id}`
   ].join("\n");
 }
-var import_promises6, import_shared10, DEFAULT_POLL_INTERVAL_MS2;
+var import_promises6, import_shared13, DEFAULT_POLL_INTERVAL_MS2;
 var init_features_command = __esm({
   "dist/features-command.js"() {
     "use strict";
     import_promises6 = require("node:fs/promises");
-    import_shared10 = __toESM(require_dist(), 1);
+    import_shared13 = __toESM(require_dist(), 1);
     init_arguments();
     init_authenticated_client();
     init_client_resolver();
@@ -19330,7 +19963,7 @@ function mcpUsage() {
   return [
     "\u7528\u6CD5:",
     "  \u7F51\u5173\u6D88\u8D39\u4E0E stdio \u6865\u63A5:",
-    "    vcpdeck mcp stdio [--profile=<slug>] [--env=<name>] [--server=<url> --token=<token>]",
+    "    vcpdeck mcp stdio [--profile=<slug>] [--client=<name|id>] [--env=<name>] [--server=<url> --token=<token>]",
     "    vcpdeck mcp catalog [--profile=<slug>] [--upstream=<slug>] [--offset=<n>] [--limit=<n>] [--env=<name>] [--json]",
     "    vcpdeck mcp search <query> [--profile=<slug>] [--upstream=<slug>] [--limit=<n>] [--schema|--no-schema] [--env=<name>] [--json]",
     "    vcpdeck mcp describe <toolName...> [--profile=<slug>] [--env=<name>] [--json]",
@@ -19624,15 +20257,49 @@ async function resolveBindings(client, bindFlags, bindingsFile) {
 }
 async function resolveStdioTarget(options, context) {
   const processEnv = context.processEnv ?? process.env;
+  const explicitClientRef = stringOption(options, "client");
   const directServer = stringOption(options, "server");
   const directToken = stringOption(options, "token") ?? processEnv.VCPDECK_TOKEN;
+  const makeLazyResolver = (sdkClient, serverOrigin, environmentName) => {
+    let pending = null;
+    return () => {
+      if (!pending) {
+        pending = (async () => {
+          try {
+            const result = await Promise.race([
+              resolveSelfClient({
+                client: sdkClient,
+                serverOrigin,
+                environmentName,
+                explicitClientRef,
+                paths: context.paths,
+                processEnv
+              }),
+              new Promise((resolve2) => setTimeout(() => resolve2(null), 1500))
+            ]);
+            return result && result.status === "resolved" && result.client ? result.client.clientId : void 0;
+          } catch {
+            return void 0;
+          }
+        })();
+      }
+      return pending;
+    };
+  };
   if (directServer) {
     if (!directToken) {
       throw new Error("\u4F7F\u7528 --server \u76F4\u8FDE mcp stdio \u65F6\u5FC5\u987B\u63D0\u4F9B --token \u6216 VCPDECK_TOKEN");
     }
+    const serverUrl = directServer.replace(/\/$/, "");
+    const sdk2 = new VcpDeckClient({
+      baseUrl: serverUrl,
+      auth: { type: "bearer", token: directToken },
+      fetch: context.fetch
+    });
     return {
-      serverUrl: directServer.replace(/\/$/, ""),
-      authHeader: { Authorization: `Bearer ${directToken}` }
+      serverUrl,
+      authHeader: { Authorization: `Bearer ${directToken}` },
+      resolveLocalClientId: makeLazyResolver(sdk2, serverUrl, null)
     };
   }
   const env = await resolveEnvironment({
@@ -19644,9 +20311,15 @@ async function resolveStdioTarget(options, context) {
     throw new Error("\u5F53\u524D\u73AF\u5883\u7F3A\u5C11\u8BA4\u8BC1\u51ED\u636E");
   }
   if (env.credentials.type === "bearer") {
+    const sdk2 = new VcpDeckClient({
+      baseUrl: env.server,
+      auth: { type: "bearer", token: env.credentials.token },
+      fetch: context.fetch
+    });
     return {
       serverUrl: env.server,
-      authHeader: { Authorization: `Bearer ${env.credentials.token}` }
+      authHeader: { Authorization: `Bearer ${env.credentials.token}` },
+      resolveLocalClientId: makeLazyResolver(sdk2, env.server, env.name)
     };
   }
   const loginClient = new VcpDeckClient({
@@ -19658,20 +20331,26 @@ async function resolveStdioTarget(options, context) {
     username: env.credentials.username,
     password: env.credentials.password
   });
+  const sdk = new VcpDeckClient({
+    baseUrl: env.server,
+    auth: { type: "cookie", cookie },
+    fetch: context.fetch
+  });
   return {
     serverUrl: env.server,
-    authHeader: { Cookie: cookie }
+    authHeader: { Cookie: cookie },
+    resolveLocalClientId: makeLazyResolver(sdk, env.server, env.name)
   };
 }
 async function runMcpStdioBridge(argv, context = {}) {
   const parsed = parseCommandArgs(argv, {
-    value: ["profile", "env", "environment", "server", "token"]
+    value: ["profile", "client", "env", "environment", "server", "token"]
   });
   if (parsed.positionals.length > 0) {
     throw new Error(`mcp stdio \u4E0D\u63A5\u53D7\u4F4D\u7F6E\u53C2\u6570: ${parsed.positionals[0]}`);
   }
-  const profile = stringOption(parsed.options, "profile") ?? import_shared11.MCP_DEFAULT_PROFILE_SLUG;
-  const { serverUrl, authHeader } = await resolveStdioTarget(parsed.options, context);
+  const profile = stringOption(parsed.options, "profile") ?? import_shared14.MCP_DEFAULT_PROFILE_SLUG;
+  const { serverUrl, authHeader, resolveLocalClientId } = await resolveStdioTarget(parsed.options, context);
   const endpoint = `${serverUrl}/api/mcp/${encodeURIComponent(profile)}`;
   const fetcher = context.fetch ?? globalThis.fetch.bind(globalThis);
   const stdin = context.stdin ?? process.stdin;
@@ -19703,6 +20382,11 @@ async function runMcpStdioBridge(argv, context = {}) {
       "Content-Type": "application/json",
       Accept: "application/json, text/event-stream"
     };
+    if (rpcMsg.method === "tools/call") {
+      const localClientId = await resolveLocalClientId();
+      if (localClientId)
+        headers[import_shared14.LOCAL_CLIENT_HEADER] = localClientId;
+    }
     if (sessionId)
       headers["Mcp-Session-Id"] = sessionId;
     if (protocolVersion)
@@ -19787,7 +20471,7 @@ async function runCatalogCommand(argv, context, log) {
     value: ["profile", "upstream", "offset", "limit", "env", "environment"],
     boolean: ["json"]
   });
-  const profile = stringOption(parsed.options, "profile") ?? import_shared11.MCP_DEFAULT_PROFILE_SLUG;
+  const profile = stringOption(parsed.options, "profile") ?? import_shared14.MCP_DEFAULT_PROFILE_SLUG;
   const upstream = stringOption(parsed.options, "upstream");
   const offset = parseIntArg(stringOption(parsed.options, "offset"), "offset");
   const limit = parseIntArg(stringOption(parsed.options, "limit"), "limit");
@@ -19809,7 +20493,7 @@ async function runSearchCommand(argv, context, log) {
   const query = parsed.positionals.join(" ").trim();
   if (!query)
     throw new Error("\u8BF7\u63D0\u4F9B\u68C0\u7D22\u5173\u952E\u8BCD\uFF0C\u4F8B\u5982: vcpdeck mcp search machines");
-  const profile = stringOption(parsed.options, "profile") ?? import_shared11.MCP_DEFAULT_PROFILE_SLUG;
+  const profile = stringOption(parsed.options, "profile") ?? import_shared14.MCP_DEFAULT_PROFILE_SLUG;
   const upstream = stringOption(parsed.options, "upstream");
   const limit = parseIntArg(stringOption(parsed.options, "limit"), "limit");
   if (parsed.options.schema === true && parsed.options["no-schema"] === true) {
@@ -19836,7 +20520,7 @@ async function runDescribeCommand(argv, context, log) {
   if (names.length === 0) {
     throw new Error("\u8BF7\u81F3\u5C11\u6307\u5B9A\u4E00\u4E2A\u5DE5\u5177\u540D\uFF0C\u4F8B\u5982: vcpdeck mcp describe vcpdeck__run_command");
   }
-  const profile = stringOption(parsed.options, "profile") ?? import_shared11.MCP_DEFAULT_PROFILE_SLUG;
+  const profile = stringOption(parsed.options, "profile") ?? import_shared14.MCP_DEFAULT_PROFILE_SLUG;
   const client = await getAuthenticatedClient(parsed.options, context);
   const res = await callGatewayTool(client, profile, "mcp_describe_tools", {
     names
@@ -19872,7 +20556,7 @@ async function runCallCommand(argv, context, log) {
   if (typeof parsedArgs !== "object" || parsedArgs === null || Array.isArray(parsedArgs)) {
     throw new Error("\u5DE5\u5177\u53C2\u6570\u5FC5\u987B\u662F JSON \u5BF9\u8C61");
   }
-  const profile = stringOption(parsed.options, "profile") ?? import_shared11.MCP_DEFAULT_PROFILE_SLUG;
+  const profile = stringOption(parsed.options, "profile") ?? import_shared14.MCP_DEFAULT_PROFILE_SLUG;
   const client = await getAuthenticatedClient(parsed.options, context);
   const res = await callGatewayTool(client, profile, "mcp_call_tool", {
     name: toolName,
@@ -19944,7 +20628,7 @@ async function runUpstreamsCommand(action, rest, context, log) {
     let imported;
     if (fromMcpJson) {
       const rawJson = await (0, import_promises7.readFile)(fromMcpJson, "utf8");
-      const candidates = (0, import_shared11.parseMcpServersJson)(rawJson);
+      const candidates = (0, import_shared14.parseMcpServersJson)(rawJson);
       if (serverKey) {
         imported = candidates.find((c) => c.key === serverKey || c.suggestedSlug === serverKey);
         if (!imported) {
@@ -19966,7 +20650,7 @@ async function runUpstreamsCommand(action, rest, context, log) {
     const proxyOpt = stringOption(parsed.options, "proxy");
     const proxyId = proxyOpt === void 0 || proxyOpt === "none" ? void 0 : proxyOpt;
     const isStdio = transport === "stdio";
-    const input = (0, import_shared11.parseMcpUpstreamCreateInput)({
+    const input = (0, import_shared14.parseMcpUpstreamCreateInput)({
       slug: stringOption(parsed.options, "slug") ?? imported?.suggestedSlug,
       name: stringOption(parsed.options, "name") ?? imported?.name,
       ...stringOption(parsed.options, "description") !== void 0 ? { description: stringOption(parsed.options, "description") } : {},
@@ -20039,7 +20723,7 @@ async function runUpstreamsCommand(action, rest, context, log) {
     const publicHeaders = parsed.multi["public-header"]?.length ? parsePublicHeaderFlags(parsed.multi["public-header"]) : void 0;
     const publicEnv = parsed.multi["public-env"]?.length ? parsePublicEnvFlags(parsed.multi["public-env"]) : void 0;
     const proxyOpt = stringOption(parsed.options, "proxy");
-    const patch = (0, import_shared11.parseMcpUpstreamUpdateInput)({
+    const patch = (0, import_shared14.parseMcpUpstreamUpdateInput)({
       ...proxyOpt !== void 0 ? { proxyId: proxyOpt === "none" || proxyOpt === "" ? null : proxyOpt } : {},
       ...stringOption(parsed.options, "name") !== void 0 ? { name: stringOption(parsed.options, "name") } : {},
       ...stringOption(parsed.options, "description") !== void 0 ? { description: stringOption(parsed.options, "description") } : {},
@@ -20169,7 +20853,7 @@ async function runProfilesCommand(action, rest, context, log) {
     const client = await getAuthenticatedClient(parsed.options, context);
     const bindings = await resolveBindings(client, parsed.multi.bind, stringOption(parsed.options, "bindings-file"));
     const pinnedRaw = stringOption(parsed.options, "pinned");
-    const input = (0, import_shared11.parseMcpProfileCreateInput)({
+    const input = (0, import_shared14.parseMcpProfileCreateInput)({
       slug: stringOption(parsed.options, "slug"),
       name: stringOption(parsed.options, "name"),
       ...stringOption(parsed.options, "description") !== void 0 ? { description: stringOption(parsed.options, "description") } : {},
@@ -20214,7 +20898,7 @@ async function runProfilesCommand(action, rest, context, log) {
     const target = await resolveProfileByRef(client, targetRef);
     const bindings = await resolveBindings(client, parsed.multi.bind, stringOption(parsed.options, "bindings-file"));
     const pinnedRaw = stringOption(parsed.options, "pinned");
-    const patch = (0, import_shared11.parseMcpProfileUpdateInput)({
+    const patch = (0, import_shared14.parseMcpProfileUpdateInput)({
       ...stringOption(parsed.options, "name") !== void 0 ? { name: stringOption(parsed.options, "name") } : {},
       ...stringOption(parsed.options, "description") !== void 0 ? { description: stringOption(parsed.options, "description") } : {},
       ...stringOption(parsed.options, "mode") !== void 0 ? { exposureMode: stringOption(parsed.options, "mode") } : {},
@@ -20292,8 +20976,8 @@ async function runAuditCommand(argv, context, log) {
     boolean: ["json"]
   });
   const statusRaw = stringOption(parsed.options, "status");
-  if (statusRaw && !import_shared11.MCP_AUDIT_STATUSES.includes(statusRaw)) {
-    throw new Error(`--status \u5FC5\u987B\u662F ${import_shared11.MCP_AUDIT_STATUSES.join(" / ")}`);
+  if (statusRaw && !import_shared14.MCP_AUDIT_STATUSES.includes(statusRaw)) {
+    throw new Error(`--status \u5FC5\u987B\u662F ${import_shared14.MCP_AUDIT_STATUSES.join(" / ")}`);
   }
   const client = await getAuthenticatedClient(parsed.options, context);
   const page = await client.mcp.auditLogs.list({
@@ -20369,17 +21053,18 @@ async function runMcpCommand(subcommand, argv, context = {}) {
       throw new Error(mcpUsage());
   }
 }
-var import_promises7, import_node_readline, import_shared11, MAX_INPUT_BYTES;
+var import_promises7, import_node_readline, import_shared14, MAX_INPUT_BYTES;
 var init_mcp_command = __esm({
   "dist/mcp-command.js"() {
     "use strict";
     import_promises7 = require("node:fs/promises");
     import_node_readline = require("node:readline");
     init_dist();
-    import_shared11 = __toESM(require_dist(), 1);
+    import_shared14 = __toESM(require_dist(), 1);
     init_arguments();
     init_authenticated_client();
     init_environment();
+    init_self_client();
     init_table();
     MAX_INPUT_BYTES = 128 * 1024;
   }
@@ -20584,10 +21269,10 @@ async function runProxiesCommand(subcommand, argv, context = {}) {
     });
     const password = await resolveOptionalPasswordInput(options, context);
     const protocol4 = stringOption(options, "protocol");
-    if (!protocol4 || !import_shared12.OUTBOUND_PROXY_PROTOCOLS.includes(protocol4)) {
-      throw new Error(`--protocol \u5FC5\u987B\u662F ${import_shared12.OUTBOUND_PROXY_PROTOCOLS.join("\u3001")}`);
+    if (!protocol4 || !import_shared15.OUTBOUND_PROXY_PROTOCOLS.includes(protocol4)) {
+      throw new Error(`--protocol \u5FC5\u987B\u662F ${import_shared15.OUTBOUND_PROXY_PROTOCOLS.join("\u3001")}`);
     }
-    const payload = (0, import_shared12.parseOutboundProxyCreateInput)({
+    const payload = (0, import_shared15.parseOutboundProxyCreateInput)({
       slug: stringOption(options, "slug"),
       name: stringOption(options, "name"),
       description: stringOption(options, "description"),
@@ -20626,7 +21311,7 @@ async function runProxiesCommand(subcommand, argv, context = {}) {
       throw new Error("--enable \u4E0E --disable \u4E0D\u80FD\u540C\u65F6\u4F7F\u7528");
     }
     const password = await resolveOptionalPasswordInput(options, context);
-    const patch = (0, import_shared12.parseOutboundProxyUpdateInput)({
+    const patch = (0, import_shared15.parseOutboundProxyUpdateInput)({
       ...stringOption(options, "name") !== void 0 ? { name: stringOption(options, "name") } : {},
       ...stringOption(options, "description") !== void 0 ? { description: stringOption(options, "description") } : {},
       ...stringOption(options, "protocol") !== void 0 ? { protocol: stringOption(options, "protocol") } : {},
@@ -20662,7 +21347,7 @@ async function runProxiesCommand(subcommand, argv, context = {}) {
     });
     if (positionals.length !== 1)
       throw new Error("\u7528\u6CD5: vcpdeck proxies test <slug|id> [--url=...]");
-    const input = (0, import_shared12.parseOutboundProxyTestInput)({ targetUrl: stringOption(options, "url") });
+    const input = (0, import_shared15.parseOutboundProxyTestInput)({ targetUrl: stringOption(options, "url") });
     const json = options.json === true;
     const client = await resolveClient2(options, context, json);
     const res = await client.proxies.test(positionals[0], input);
@@ -20673,12 +21358,12 @@ async function runProxiesCommand(subcommand, argv, context = {}) {
 
 ${proxiesUsage()}`);
 }
-var import_promises8, import_shared12, MAX_PASSWORD_FILE_BYTES;
+var import_promises8, import_shared15, MAX_PASSWORD_FILE_BYTES;
 var init_proxies_command = __esm({
   "dist/proxies-command.js"() {
     "use strict";
     import_promises8 = require("node:fs/promises");
-    import_shared12 = __toESM(require_dist(), 1);
+    import_shared15 = __toESM(require_dist(), 1);
     init_arguments();
     init_authenticated_client();
     init_environment();
@@ -21281,7 +21966,7 @@ ${agent.personaText}` : "\uFF08\u672A\u8BBE\u7F6E\uFF09"}`
       personaText = personaInline;
     }
     if (personaText !== void 0 && options["clean-persona"]) {
-      personaText = (0, import_shared13.cleanVcpPersonaText)(personaText);
+      personaText = (0, import_shared16.cleanVcpPersonaText)(personaText);
     }
     const input = {
       name,
@@ -21362,7 +22047,7 @@ ${agent.personaText}` : "\uFF08\u672A\u8BBE\u7F6E\uFF09"}`
       personaText = personaInline;
     }
     if (typeof personaText === "string" && options["clean-persona"]) {
-      personaText = (0, import_shared13.cleanVcpPersonaText)(personaText);
+      personaText = (0, import_shared16.cleanVcpPersonaText)(personaText);
     }
     const patch = {
       ...stringOption(options, "name") ? { name: stringOption(options, "name") } : {},
@@ -21554,12 +22239,12 @@ async function runOneRing(argv, context) {
 
 ${vcpUsage()}`);
 }
-var import_promises10, import_shared13;
+var import_promises10, import_shared16;
 var init_vcp_bridge_command = __esm({
   "dist/vcp-bridge-command.js"() {
     "use strict";
     import_promises10 = require("node:fs/promises");
-    import_shared13 = __toESM(require_dist(), 1);
+    import_shared16 = __toESM(require_dist(), 1);
     init_arguments();
     init_authenticated_client();
     init_environment();
@@ -21574,7 +22259,7 @@ __export(index_exports, {
   run: () => run
 });
 module.exports = __toCommonJS(index_exports);
-var import_shared14 = __toESM(require_dist(), 1);
+var import_shared17 = __toESM(require_dist(), 1);
 
 // dist/env-command.js
 init_authenticated_client();
@@ -21809,12 +22494,12 @@ function assertNoArgs(argv) {
 }
 
 // dist/files-command.js
-var import_node_fs2 = require("node:fs");
+var import_node_fs3 = require("node:fs");
 var import_promises2 = require("node:fs/promises");
-var import_node_crypto = require("node:crypto");
+var import_node_crypto2 = require("node:crypto");
 var import_promises3 = require("node:stream/promises");
 var import_node_stream = require("node:stream");
-var import_shared5 = __toESM(require_dist(), 1);
+var import_shared7 = __toESM(require_dist(), 1);
 init_authenticated_client();
 init_arguments();
 init_client_resolver();
@@ -21908,7 +22593,7 @@ async function runFileJob(client, clientId, type, payload, context, timeoutSecon
   const created = await client.jobs.create({ clientId, type, payload });
   const job = await waitForTerminalJob(client, created.jobId, timeoutSeconds, () => {
   }, context.pollIntervalMs ?? POLL_INTERVAL_MS2, onJob);
-  if (job.status !== import_shared5.JobStatus.DONE)
+  if (job.status !== import_shared7.JobStatus.DONE)
     throw formatFileJobFailure(job);
   return job.result;
 }
@@ -21954,8 +22639,8 @@ function parseRangeLength(raw) {
   if (raw === void 0)
     return void 0;
   const length = Number(raw);
-  if (!Number.isInteger(length) || length < 1 || length > import_shared5.FILE_RANGE_MAX_BYTES) {
-    throw new Error(`--length \u5FC5\u987B\u662F 1-${import_shared5.FILE_RANGE_MAX_BYTES} \u4E4B\u95F4\u7684\u6574\u6570`);
+  if (!Number.isInteger(length) || length < 1 || length > import_shared7.FILE_RANGE_MAX_BYTES) {
+    throw new Error(`--length \u5FC5\u987B\u662F 1-${import_shared7.FILE_RANGE_MAX_BYTES} \u4E4B\u95F4\u7684\u6574\u6570`);
   }
   return length;
 }
@@ -22235,13 +22920,13 @@ async function fetchToFile(url2, localPath, context) {
   if (!response.ok || !response.body) {
     throw new Error(`\u6587\u4EF6\u4E0B\u8F7D\u5931\u8D25\uFF1AHTTP ${response.status}`);
   }
-  const hash = (0, import_node_crypto.createHash)("sha256");
+  const hash = (0, import_node_crypto2.createHash)("sha256");
   await (0, import_promises3.pipeline)(import_node_stream.Readable.fromWeb(response.body), async function* (source) {
     for await (const chunk of source) {
       hash.update(chunk);
       yield chunk;
     }
-  }, (0, import_node_fs2.createWriteStream)(localPath));
+  }, (0, import_node_fs3.createWriteStream)(localPath));
   return hash.digest("hex");
 }
 var TRANSFER_PROGRESS_INTERVAL_MS = 15e3;
@@ -22290,7 +22975,7 @@ async function runShare(argv, context) {
     }
     const job = await waitForTerminalJob(client, jobId, timeoutSeconds, json ? () => {
     } : log, context.pollIntervalMs ?? POLL_INTERVAL_MS2, json ? void 0 : createTransferProgressReporter(log, "\u5BFC\u51FA"));
-    if (job.status !== import_shared5.JobStatus.DONE)
+    if (job.status !== import_shared7.JobStatus.DONE)
       throw formatFileJobFailure(job);
     const result = job.result ?? {};
     if (typeof result.fileId !== "string" || !result.fileId) {
@@ -22399,7 +23084,7 @@ async function runUpload(argv, context) {
   progressLog(`[vcpdeck] \u5BFC\u5165 Job: ${created.jobId}\uFF08${created.status}\uFF09\uFF0C\u7B49\u5F85\u76EE\u6807\u673A\u62C9\u53D6\u2026`);
   const job = await waitForTerminalJob(client, created.jobId, timeoutSeconds, () => {
   }, context.pollIntervalMs ?? POLL_INTERVAL_MS2, options.json === true ? void 0 : createTransferProgressReporter(log, "\u5BFC\u5165"));
-  if (job.status !== import_shared5.JobStatus.DONE)
+  if (job.status !== import_shared7.JobStatus.DONE)
     throw formatFileJobFailure(job);
   const imported = job.result;
   if (options.json === true) {
@@ -22414,7 +23099,7 @@ async function uploadToTarget(client, localPath, size, upload, baseUrl, jobId, p
     const response = await fetcher(resolveServerUrl(baseUrl, upload.url), {
       method: "PUT",
       headers: { "Content-Length": String(size) },
-      body: (0, import_node_fs2.createReadStream)(localPath),
+      body: (0, import_node_fs3.createReadStream)(localPath),
       duplex: "half"
     });
     if (!response.ok)
@@ -22786,7 +23471,7 @@ function parseTimeout(raw) {
 }
 
 // dist/clients-command.js
-var import_shared6 = __toESM(require_dist(), 1);
+var import_shared8 = __toESM(require_dist(), 1);
 init_authenticated_client();
 init_arguments();
 init_environment();
@@ -22966,7 +23651,7 @@ function formatClientsSummary(clients, targetVersion = null) {
 async function readCatchUpTargetVersion(client) {
   try {
     const result = await client.releases.list({ page: 1, pageSize: 100 });
-    return (0, import_shared6.selectLatestCatchUpTarget)(result.data)?.version ?? null;
+    return (0, import_shared8.selectLatestCatchUpTarget)(result.data)?.version ?? null;
   } catch {
     return null;
   }
@@ -23169,13 +23854,13 @@ function formatPercent(value2) {
 }
 
 // dist/release-command.js
-var import_node_crypto2 = require("node:crypto");
-var import_node_fs3 = require("node:fs");
+var import_node_crypto3 = require("node:crypto");
+var import_node_fs4 = require("node:fs");
 var import_promises4 = require("node:fs/promises");
-var import_node_os2 = require("node:os");
-var import_node_path2 = require("node:path");
+var import_node_os3 = require("node:os");
+var import_node_path3 = require("node:path");
 init_dist();
-var import_shared7 = __toESM(require_dist(), 1);
+var import_shared9 = __toESM(require_dist(), 1);
 init_authenticated_client();
 init_client_resolver();
 init_arguments();
@@ -23266,7 +23951,7 @@ async function runRetryCommand(argv, context) {
 }
 async function resolveCatchUpTargetVersion(client) {
   const result = await client.releases.list({ page: 1, pageSize: 100 });
-  const target = (0, import_shared7.selectLatestCatchUpTarget)(result.data);
+  const target = (0, import_shared9.selectLatestCatchUpTarget)(result.data);
   if (!target) {
     throw new Error("\u5F53\u524D\u6CA1\u6709\u53EF\u7528\u7684\u8865\u66F4\u76EE\u6807\uFF1B\u8BF7\u7528 --version=<version> \u663E\u5F0F\u6307\u5B9A\u7248\u672C");
   }
@@ -23294,7 +23979,7 @@ async function runUploadCommand(argv, context) {
     throw new Error("--timeout \u4EC5\u4E0E --wait \u4E00\u8D77\u4F7F\u7528");
   }
   const version = platformOfFile(positionals[0]).version;
-  const scope = (0, import_shared7.parseReleaseScope)(stringOption(options, "scope"));
+  const scope = (0, import_shared9.parseReleaseScope)(stringOption(options, "scope"));
   const log = context.log ?? console.log;
   const notes = await resolveUploadNotes(version, options, context.paths?.cwd ?? process.cwd(), log);
   const environment = await resolveCommandEnvironment(options, context);
@@ -23312,24 +23997,24 @@ async function resolveUploadNotes(version, options, cwd, log) {
     throw new Error("--notes \u4E0E --notes-file \u4E0D\u80FD\u540C\u65F6\u4F7F\u7528");
   }
   if (inlineNotes !== void 0) {
-    const parsed = (0, import_shared7.parseReleaseNotes)(inlineNotes);
+    const parsed = (0, import_shared9.parseReleaseNotes)(inlineNotes);
     if (!parsed)
       throw new Error("--notes \u4E0D\u80FD\u4E3A\u7A7A");
     return parsed;
   }
   if (notesFile !== void 0) {
     const content = await (0, import_promises4.readFile)(notesFile, "utf8");
-    const parsed = (0, import_shared7.parseReleaseNotes)(content);
+    const parsed = (0, import_shared9.parseReleaseNotes)(content);
     if (!parsed)
       throw new Error("--notes-file \u6587\u4EF6\u5185\u5BB9\u4E0D\u80FD\u4E3A\u7A7A");
     return parsed;
   }
   try {
-    const changelog = await (0, import_promises4.readFile)((0, import_node_path2.join)(cwd, "CHANGELOG.md"), "utf8");
+    const changelog = await (0, import_promises4.readFile)((0, import_node_path3.join)(cwd, "CHANGELOG.md"), "utf8");
     const extracted = extractChangelogSection(changelog, version);
     if (!extracted)
       return void 0;
-    const truncated = truncateReleaseNotes(extracted, import_shared7.RELEASE_NOTES_MAX_LENGTH);
+    const truncated = truncateReleaseNotes(extracted, import_shared9.RELEASE_NOTES_MAX_LENGTH);
     log(`[vcpdeck] \u5DF2\u4ECE CHANGELOG.md \u63D0\u53D6 ${version} \u53D1\u7248\u8BF4\u660E`);
     return truncated;
   } catch {
@@ -23533,7 +24218,7 @@ async function syncUploadedBaselines(client, fullItems, log) {
       continue;
     }
     const variant = archive.platform;
-    const sidecarPath = (0, import_node_path2.join)((0, import_node_path2.dirname)(zipPath), `vcpdeck-${archive.version}-${variant}.manifest.json`);
+    const sidecarPath = (0, import_node_path3.join)((0, import_node_path3.dirname)(zipPath), `vcpdeck-${archive.version}-${variant}.manifest.json`);
     let rawSidecar;
     try {
       rawSidecar = await (0, import_promises4.readFile)(sidecarPath, "utf8");
@@ -23541,7 +24226,7 @@ async function syncUploadedBaselines(client, fullItems, log) {
       continue;
     }
     try {
-      const manifest = (0, import_shared7.parseReleaseSignableManifest)(JSON.parse(rawSidecar));
+      const manifest = (0, import_shared9.parseReleaseSignableManifest)(JSON.parse(rawSidecar));
       await client.releases.saveBaseline(archive.version, variant, manifest);
       log(`[vcpdeck] \u5DF2\u540C\u6B65 ${archive.version} (${variant}) \u57FA\u7EBF\u6E05\u5355\u81F3 Server`);
     } catch (error) {
@@ -23580,11 +24265,11 @@ async function runSeedMuslPtyCommand(argv, context) {
   });
   if (positionals.length > 1)
     throw new Error(releaseUsage());
-  const cacheDir = positionals[0] ?? (0, import_node_path2.join)((0, import_node_os2.homedir)(), ".vcpdeck", "musl-pty");
-  const metaRaw = JSON.parse(await (0, import_promises4.readFile)((0, import_node_path2.join)(cacheDir, "build-meta.json"), "utf8"));
-  const meta = (0, import_shared7.parseMuslPtyBuildMeta)(metaRaw);
-  const ptyBytes = await (0, import_promises4.readFile)((0, import_node_path2.join)(cacheDir, "pty.node"));
-  const actualSha = (0, import_node_crypto2.createHash)("sha256").update(ptyBytes).digest("hex");
+  const cacheDir = positionals[0] ?? (0, import_node_path3.join)((0, import_node_os3.homedir)(), ".vcpdeck", "musl-pty");
+  const metaRaw = JSON.parse(await (0, import_promises4.readFile)((0, import_node_path3.join)(cacheDir, "build-meta.json"), "utf8"));
+  const meta = (0, import_shared9.parseMuslPtyBuildMeta)(metaRaw);
+  const ptyBytes = await (0, import_promises4.readFile)((0, import_node_path3.join)(cacheDir, "pty.node"));
+  const actualSha = (0, import_node_crypto3.createHash)("sha256").update(ptyBytes).digest("hex");
   if (actualSha !== meta.ptySha256) {
     throw new Error(`\u672C\u5730 pty.node SHA-256 (${actualSha}) \u4E0E build-meta.ptySha256 (${meta.ptySha256}) \u4E0D\u4E00\u81F4`);
   }
@@ -23617,7 +24302,7 @@ async function waitForRelease(client, version, timeoutSeconds, log, context) {
         lastSummary = summary;
       }
       assertReleaseNotFailed(snapshot.release);
-      if (snapshot.release.status === import_shared7.ReleaseStatus.DONE) {
+      if (snapshot.release.status === import_shared9.ReleaseStatus.DONE) {
         assertReleaseCompleted(snapshot.release, snapshot.serverVersion);
         log(`[vcpdeck] \u53D1\u7248 ${version} \u9A8C\u6536\u5B8C\u6210`);
         return;
@@ -23702,11 +24387,11 @@ function countClientStates(release) {
     pending: 0
   };
   for (const entry of Object.values(release.clientStates)) {
-    if (entry.state === import_shared7.ReleaseClientState.DONE)
+    if (entry.state === import_shared9.ReleaseClientState.DONE)
       counts.done++;
-    else if (entry.state === import_shared7.ReleaseClientState.FAILED)
+    else if (entry.state === import_shared9.ReleaseClientState.FAILED)
       counts.failed++;
-    else if (entry.state === import_shared7.ReleaseClientState.UPDATING)
+    else if (entry.state === import_shared9.ReleaseClientState.UPDATING)
       counts.updating++;
     else
       counts.pending++;
@@ -23714,7 +24399,7 @@ function countClientStates(release) {
   return counts;
 }
 function assertReleaseNotFailed(release) {
-  if (release.status === import_shared7.ReleaseStatus.FAILED) {
+  if (release.status === import_shared9.ReleaseStatus.FAILED) {
     throw new Error(`\u53D1\u7248 ${release.version} \u5931\u8D25${release.errorMessage ? `: ${release.errorMessage}` : ""}`);
   }
 }
@@ -23780,7 +24465,7 @@ function validateArchives(zipPaths) {
     throw new Error("linux-x64-musl \u53EA\u63A5\u53D7 full \u6784\u4EF6\uFF0C\u4E0D\u63D0\u4F9B\u8DE8 libc \u589E\u91CF\u5305");
   }
   const deltaSets = [];
-  for (const platform of import_shared7.REQUIRED_RELEASE_PLATFORMS) {
+  for (const platform of import_shared9.REQUIRED_RELEASE_PLATFORMS) {
     const group = archives.filter((archive) => archive.platform === platform);
     if (group.filter((archive) => archive.artifactKind === "full").length !== 1) {
       throw new Error(`${platform} \u5FC5\u987B\u4E14\u53EA\u80FD\u6709\u4E00\u4E2A full \u6784\u4EF6`);
@@ -23817,8 +24502,8 @@ function platformOfFile(path) {
 }
 function sha256File(path) {
   return new Promise((resolve2, reject) => {
-    const hash = (0, import_node_crypto2.createHash)("sha256");
-    (0, import_node_fs3.createReadStream)(path).on("error", reject).on("data", (chunk) => hash.update(chunk)).on("end", () => resolve2(hash.digest("hex")));
+    const hash = (0, import_node_crypto3.createHash)("sha256");
+    (0, import_node_fs4.createReadStream)(path).on("error", reject).on("data", (chunk) => hash.update(chunk)).on("end", () => resolve2(hash.digest("hex")));
   });
 }
 async function uploadOne(client, zipPath, log, context, archive) {
@@ -23916,7 +24601,7 @@ async function legacyUpload(client, zipPath, version, platform, sha256, notes, s
     sha256,
     ...notes ? { notes } : {},
     ...scope === "server-only" ? { scope } : {},
-    archive: (0, import_node_fs3.createReadStream)(zipPath),
+    archive: (0, import_node_fs4.createReadStream)(zipPath),
     duplex: "half"
   });
   return release;
@@ -24013,7 +24698,7 @@ function exclusiveAlias6(options, first, second) {
 }
 
 // dist/tailnet-command.js
-var import_shared8 = __toESM(require_dist(), 1);
+var import_shared10 = __toESM(require_dist(), 1);
 init_authenticated_client();
 init_arguments();
 init_client_resolver();
@@ -24117,7 +24802,7 @@ async function runImportKey(argv, context) {
   if (reuse !== "unknown" && reuse !== "single" && reuse !== "reusable") {
     throw new Error("--reuse \u5FC5\u987B\u662F unknown/single/reusable \u4E4B\u4E00");
   }
-  const input = (0, import_shared8.parseTailnetKeyInput)({
+  const input = (0, import_shared10.parseTailnetKeyInput)({
     name,
     authKey,
     declaredReuse: reuse,
@@ -24262,7 +24947,7 @@ async function runManageCommand(action, argv, context) {
     }
     const job2 = await waitForTerminalJob(client, created.jobId, parseWaitTimeout(options), error, context.pollIntervalMs ?? 1e3);
     log(JSON.stringify(job2, null, 2));
-    if (job2.status !== import_shared8.JobStatus.DONE) {
+    if (job2.status !== import_shared10.JobStatus.DONE) {
       throw new Error(`Job ${job2.jobId} \u7EC8\u6001\u4E3A ${job2.status}`);
     }
     return;
@@ -24273,7 +24958,7 @@ async function runManageCommand(action, argv, context) {
     return;
   }
   const job = await waitForTerminalJob(client, created.jobId, parseWaitTimeout(options), log, context.pollIntervalMs ?? 1e3);
-  if (job.status !== import_shared8.JobStatus.DONE) {
+  if (job.status !== import_shared10.JobStatus.DONE) {
     throw new Error(`Job ${job.jobId} \u7EC8\u6001\u4E3A ${job.status}`);
   }
   const stage = job.result && typeof job.result.stage === "string" ? job.result.stage : null;
@@ -24312,7 +24997,7 @@ async function run(argv, context = {}) {
   const [command, subcommand, ...rest] = argv;
   try {
     if (command === "version" || command === "--version" || command === "-v") {
-      log(import_shared14.VERSION);
+      log(import_shared17.VERSION);
       return 0;
     }
     if (command === "env") {
@@ -24348,6 +25033,11 @@ async function run(argv, context = {}) {
     }
     if (command === "clients") {
       await runClientsCommand(subcommand, rest, { log });
+      return 0;
+    }
+    if (command === "self") {
+      const { runSelfCommand: runSelfCommand2 } = await Promise.resolve().then(() => (init_self_command(), self_command_exports));
+      await runSelfCommand2(subcommand, rest, { log });
       return 0;
     }
     if (command === "tailnet") {
@@ -24423,6 +25113,7 @@ function helpText() {
     "Clients:",
     "  vcpdeck clients list [--env=<name>] [--json]",
     "  vcpdeck clients launchers [--offline] [--attention] [--env=<name>] [--json]",
+    "  vcpdeck self [bind <client>|unbind] [--env=<name>] [--json]  # \u8BC6\u522B/\u7ED1\u5B9A\u5F53\u524D\u5DE5\u4F5C\u673A\uFF08\u5404\u547D\u4EE4 <client> \u5747\u53EF\u7528 self/@local\uFF09",
     "",
     "Tailnet\uFF08ADR-0062\uFF09:",
     "  vcpdeck tailnet keys import --name=<name> --key-stdin [--reuse=unknown|single|reusable] [--expires-at=<ISO>] [--env=<name>] [--json]",

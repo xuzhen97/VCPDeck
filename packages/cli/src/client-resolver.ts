@@ -1,13 +1,19 @@
 import type { VcpDeckClient } from "@vcpdeck/sdk";
+import { isLocalClientAlias } from "@vcpdeck/shared";
+import { assertSelfClientResolved, resolveSelfClient } from "./self-client.js";
 
 /**
- * 用调用方已按 `--env` 解析并鉴权的 SDK 客户端，把机器名称或 clientId 解析为权威 clientId。
+ * 用调用方已按 `--env` 解析并鉴权的 SDK 客户端，把机器名称、clientId 或 `self`/`@local` 解析为权威 clientId。
  * 必须传入 client：自行创建客户端会丢掉 `--env`/`--environment` 解析结果，回落到默认环境。
  */
 export async function resolveClientId(
 	clientFilter: string,
 	client: VcpDeckClient,
 ): Promise<string> {
+	if (isLocalClientAlias(clientFilter)) {
+		const resolved = await resolveSelfClient({ client });
+		return assertSelfClientResolved(resolved).clientId;
+	}
 	const clients = await client.clients.list();
 	const matched = clients.find(
 		(entry) => entry.clientId === clientFilter || entry.name === clientFilter,

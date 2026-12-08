@@ -12,7 +12,15 @@ import {
 	getConversationMeta,
 	updateConversationAnnotations,
 } from "../core/conversation-service.js";
-import { resolveDeckClient, withTimeout } from "../core/env-client.js";
+import {
+	type DeckEnvSummary,
+	resolveDeckClient,
+	withTimeout,
+} from "../core/env-client.js";
+import {
+	resolvePluginLocalClient,
+	type StudioLocalClientSnapshot,
+} from "../core/local-client.js";
 import {
 	findCachedAgent,
 	formatAgentTitle,
@@ -81,6 +89,7 @@ export async function runSessionStart(
 
 	let client: VcpDeckClient | null = null;
 	let server = "";
+	let envSummary: DeckEnvSummary | null = null;
 	try {
 		if (deps.getClient) {
 			const resolved = await deps.getClient();
@@ -90,6 +99,7 @@ export async function runSessionStart(
 			const resolved = await resolveDeckClient({ processEnv: env });
 			client = resolved.client;
 			server = resolved.summary.server;
+			envSummary = resolved.summary;
 		}
 	} catch {
 		client = null;
@@ -149,20 +159,26 @@ export async function runSessionStart(
 		}
 	}
 
-	let oneRingData: VcpOneRingReadResult | null = null;
-	if (client && agent.oneRingEnabled) {
-		try {
-			oneRingData = await withTimeout(3500, (signal) =>
-				client.vcpBridge.readOneRing(
-					agent.name,
-					{ limit: agent.oneRingReadLimit },
-					signal,
-				),
-			);
-		} catch {
-			oneRingData = null;
-		}
-	}
+	const [oneRingData, localClient] = await Promise.all([
+		client && agent.oneRingEnabled
+			? withTimeout(3500, (signal) =>
+					client!.vcpBridge.readOneRing(
+						agent!.name,
+						{ limit: agent!.oneRingReadLimit },
+						signal,
+					),
+				).catch(() => null)
+			: Promise.resolve(null as VcpOneRingReadResult | null),
+		client
+			? resolvePluginLocalClient({
+					client,
+					summary: envSummary,
+					serverOrigin: server,
+					deps: { processEnv: env },
+					timeoutMs: 2000,
+				})
+			: Promise.resolve(null as StudioLocalClientSnapshot | null),
+	]);
 
 	if (convId && oneRingData) {
 		const maxFromMsgs = oneRingData.messages.reduce((m, row) => {
@@ -181,6 +197,7 @@ export async function runSessionStart(
 	const systemMessage = buildAgentContextBlock({
 		agent,
 		oneRingData,
+		localClient,
 		userName: settings.defaultUserName,
 		mode: "session-start",
 	});

@@ -4,11 +4,13 @@
  * 直接注入 Server 领域 Services，将机器、功能目录、Job 执行、远程文件、FRP 与 A2A Task
  * 收敛为高内聚的 MCP Tools（不走 HTTP 环回，不越过既有能力与校验边界）。
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
 	JobStatus,
 	JobType,
 	MCP_ERROR_CODES,
+	isLocalClientAlias,
 	parseClientPruneInput,
 	parseClientRetireInput,
 	parseFileJobPayload,
@@ -80,6 +82,9 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 export class McpBuiltinProvider {
 	private readonly specs: BuiltinToolSpec[];
 	private readonly byName = new Map<string, BuiltinToolSpec>();
+	private readonly requestContext = new AsyncLocalStorage<{
+		localClientId?: string;
+	}>();
 	private mcpAdmin?: BuiltinMcpAdminOps;
 
 	constructor(
@@ -158,6 +163,7 @@ export class McpBuiltinProvider {
 		args: Record<string, unknown>,
 		actor: ActorContext,
 		signal?: AbortSignal,
+		localClientId?: string,
 	): Promise<McpCallToolResult> {
 		const spec = this.byName.get(rawName);
 		if (!spec) {
@@ -168,7 +174,9 @@ export class McpBuiltinProvider {
 			);
 		}
 		try {
-			const payload = await spec.handler(args, actor, signal);
+			const payload = await this.requestContext.run({ localClientId }, () =>
+				spec.handler(args, actor, signal),
+			);
 			const text =
 				typeof payload === "string" ? payload : JSON.stringify(payload, null, 2);
 			return { content: [{ type: "text", text }] };
@@ -181,9 +189,28 @@ export class McpBuiltinProvider {
 		}
 	}
 
-	/** 支持通过 clientId 或机器别名 name 解析目标 Client。 */
+	/** 支持通过 clientId、机器别名 name 或 `self`/`@local` 解析目标 Client。 */
 	private async resolveClientId(clientRef: string): Promise<string> {
 		const list = await this.clients.listAll();
+		if (isLocalClientAlias(clientRef)) {
+			const localId = this.requestContext.getStore()?.localClientId?.trim();
+			if (!localId) {
+				throw mcpServiceError(
+					MCP_ERROR_CODES.INVALID_TOOL_ARGS,
+					"当前 MCP 会话未声明本机 Client（请通过 vcpdeck mcp stdio 连接、传递 X-VCPDeck-Client-Id 请求头，或显式指定机器别名）",
+					400,
+				);
+			}
+			const localHit = list.find((c) => c.clientId === localId);
+			if (!localHit) {
+				throw mcpServiceError(
+					MCP_ERROR_CODES.INVALID_TOOL_ARGS,
+					`当前 MCP 会话声明的本机 Client (${localId}) 不存在或已退役`,
+					404,
+				);
+			}
+			return localHit.clientId;
+		}
 		const exactId = list.find((c) => c.clientId === clientRef);
 		if (exactId) return exactId.clientId;
 		const byName = list.find(
@@ -230,6 +257,48 @@ export class McpBuiltinProvider {
 
 	private buildSpecs(): BuiltinToolSpec[] {
 		return [
+			{
+				rawName: "self_client",
+				riskLevel: "read",
+				description:
+					"查询当前 MCP 会话所属的工作机 Client（由本地 vcpdeck mcp stdio 或 X-VCPDeck-Client-Id 请求头声明）；未声明或已退役时如实返回 bound=false。",
+				inputSchema: {
+					type: "object",
+					properties: {},
+				},
+				handler: async () => {
+					const localId = this.requestContext.getStore()?.localClientId?.trim();
+					if (!localId) {
+						return {
+							bound: false,
+							status: "unbound",
+							reason: "当前 MCP 会话未携带本机 Client 声明（请使用 vcpdeck mcp stdio 或传 X-VCPDeck-Client-Id 请求头）",
+						};
+					}
+					const list = await this.clients.listAll();
+					const hit = list.find((c) => c.clientId === localId);
+					if (!hit) {
+						return {
+							bound: false,
+							status: "unbound",
+							declaredClientId: localId,
+							reason: `声明的本机 Client (${localId}) 在控制面不存在或已退役`,
+						};
+					}
+					return {
+						bound: true,
+						status: "resolved",
+						client: {
+							clientId: hit.clientId,
+							name: hit.name,
+							hostname: hit.hostname,
+							os: hit.os,
+							online: hit.online,
+							machineFingerprint: hit.machineFingerprint ?? null,
+						},
+					};
+				},
+			},
 			{
 				rawName: "list_machines",
 				riskLevel: "read",

@@ -125,6 +125,11 @@ export class VcpDeckClient {
 		this.vcpBridge = createVcpBridgeApi(this);
 	}
 
+	/** 当前客户端绑定的 VCPDeck Server Origin（规范化无尾斜杠）。 */
+	get serverOrigin(): string {
+		return this.baseUrl;
+	}
+
 	/** 发起 JSON REST 请求并归一化失败响应。 */
 	async request<T>(
 		method: string,

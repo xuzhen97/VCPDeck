@@ -137,6 +137,40 @@ describe("ClientService 别名注册", () => {
 			}),
 		);
 	});
+
+	it("注册时持久化 machineFingerprint 并在 listAll 中严格投影（损坏省略，ADR-0078）", async () => {
+		const fp = "d".repeat(64);
+		const prisma = prismaMock({
+			findMany: vi.fn().mockResolvedValue([
+				{
+					...clientRow,
+					id: "c-valid",
+					capabilityDetails: JSON.stringify({ machineFingerprint: fp }),
+				},
+				{
+					...clientRow,
+					id: "c-bad",
+					capabilityDetails: JSON.stringify({ machineFingerprint: "invalid" }),
+				},
+			]),
+		}) as never;
+		const service = new ClientService(prisma);
+
+		await service.register({ ...registerDto, machineFingerprint: fp }, "socket-1");
+		const upsert = (prisma as { client: { upsert: ReturnType<typeof vi.fn> } })
+			.client.upsert;
+		expect(upsert).toHaveBeenCalledWith(
+			expect.objectContaining({
+				create: expect.objectContaining({
+					capabilityDetails: expect.stringContaining(`"machineFingerprint":"${fp}"`),
+				}),
+			}),
+		);
+
+		const list = await service.listAll();
+		expect(list[0]?.machineFingerprint).toBe(fp);
+		expect(list[1]?.machineFingerprint).toBeUndefined();
+	});
 });
 
 describe("ClientService rename", () => {

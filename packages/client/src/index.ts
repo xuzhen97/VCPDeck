@@ -8,6 +8,7 @@ import type {
 	TerminalCapabilityStatus,
 } from "@vcpdeck/shared";
 import { CLIENT_ID, getRegisterInfo } from "./register.js";
+import { syncPublicClientPointer } from "./local-identity.js";
 import { detectLibc, detectReleasePlatform } from "./release-platform.js";
 import { getHeartbeat } from "./heartbeat.js";
 import { killJob, getRunningJobIds, getStatusReport } from "./executor.js";
@@ -64,7 +65,7 @@ import { ProjectForgeHost } from "./projectforge/projectforge-host.js";
 import { attachProjectForgeBridge } from "./projectforge/projectforge-bridge.js";
 import { ClientLauncher } from "./launcher-control.js";
 import { randomUUID } from "node:crypto";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 
 const SERVER_BASE = process.env.VCPDECK_SERVER || "http://localhost:3001";
 const SERVER_URL = SERVER_BASE + "/client";
@@ -560,6 +561,13 @@ export function connect(): Socket {
 				await ensureTerminalReady();
 			}
 			await bridge.onConnected();
+			if (!verifyOnly) {
+				syncPublicClientPointer({
+					clientId: CLIENT_ID,
+					serverOrigin: SERVER_BASE,
+					hostname: hostname(),
+				});
+			}
 		})();
 	});
 

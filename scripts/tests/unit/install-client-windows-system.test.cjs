@@ -592,6 +592,8 @@ test("Windows 安装状态机：完整材料就绪后才清理，顺序与 fail 
 			],
 		);
 		assert.ok(adapter.records.some((r) => r === "icacls:C:\\ProgramData\\VCPDeck\\Client\\launcher.env"));
+		assert.ok(adapter.records.some((r) => r === "write:C:\\ProgramData\\VCPDeck\\public-client.json"));
+		assert.ok(!adapter.records.some((r) => r === "icacls:C:\\ProgramData\\VCPDeck\\public-client.json"));
 		// Pi 数据根固定为 ProgramData 安装根下的 data，位于 apps/<version> 之外。
 		assert.match(launcherEnv, /^VCPDECK_CLIENT_DATA_DIR=C:\\ProgramData\\VCPDeck\\Client\\data$/m);
 	});
@@ -794,6 +796,7 @@ test("系统级卸载：停任务 → 删任务 → 保留 Client ID → 删运�
 		"write:C:\\ProgramData\\VCPDeck\\client-id",
 		"icacls:C:\\ProgramData\\VCPDeck\\client-id",
 		"rm:C:\\ProgramData\\VCPDeck\\Client",
+		"rm:C:\\ProgramData\\VCPDeck\\public-client.json",
 	]);
 	assert.match(records.find((r) => r.startsWith("write:C:\\ProgramData\\VCPDeck\\client-id")), /client-id/);
 });

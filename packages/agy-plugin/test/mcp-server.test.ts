@@ -136,6 +136,29 @@ describe("VCPDeck Studio MCP Server", () => {
 				);
 				return;
 			}
+			if (req.method === "GET" && req.url === "/api/clients") {
+				res.end(
+					JSON.stringify([
+						{
+							clientId: "c-wujie14",
+							name: "wujie14",
+							hostname: "wujie14",
+							os: "win32 10.0.26200",
+							cpuModel: "AMD",
+							totalMemMB: 32000,
+							clientVersion: "0.36.4",
+							capabilities: [],
+							capabilityDetails: {},
+							online: true,
+							cpuPercent: null,
+							memPercent: null,
+							disks: [],
+							lastHeartbeatAt: null,
+						},
+					]),
+				);
+				return;
+			}
 			res.statusCode = 404;
 			res.end("{}");
 		});
@@ -197,5 +220,15 @@ describe("VCPDeck Studio MCP Server", () => {
 		expect(recs).toHaveLength(1);
 		expect(recs[0].toolName).toBe("vcp_memory_search");
 		expect(recs[0].argsPreview.apiToken).toBe("***");
+
+		const stateRes = await studio.handleToolCall("vcpdeck_studio_get_state", {
+			skipHealth: true,
+		});
+		expect(stateRes.isError).toBeUndefined();
+		expect(stateRes.structuredContent?.localClient).toMatchObject({
+			availableClients: [
+				expect.objectContaining({ clientId: "c-wujie14", name: "wujie14" }),
+			],
+		});
 	});
 });

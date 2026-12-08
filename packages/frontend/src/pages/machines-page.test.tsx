@@ -297,4 +297,40 @@ describe("MachinesPage 生命周期视图（ADR-0070）", () => {
 			screen.getByRole("button", { name: "物理清除" }),
 		).toBeVisible();
 	});
+
+	it("支持设为本机置顶、优先排序与取消本机", async () => {
+		window.localStorage.clear();
+		const alpha: ClientInfo = {
+			...offlineClient,
+			clientId: "client-a",
+			name: "Alpha",
+			hostname: "ALPHA",
+			online: true,
+		};
+		const beta: ClientInfo = {
+			...offlineClient,
+			clientId: "client-b",
+			name: "Beta",
+			hostname: "BETA",
+			online: true,
+		};
+		renderWithClients({ list: vi.fn(async () => [alpha, beta]) });
+
+		await screen.findByRole("heading", { name: "Alpha" });
+		const pinButtons = screen.getAllByRole("button", { name: "设为本机" });
+		fireEvent.click(pinButtons[1]);
+
+		expect(await screen.findByText("本机")).toBeVisible();
+		expect(screen.getByRole("button", { name: "取消本机" })).toBeVisible();
+		const headings = screen.getAllByRole("heading", { level: 2 });
+		expect(headings[0]).toHaveTextContent("Beta");
+		expect(window.localStorage.getItem("vcpdeck:self-client:identity-1")).toBe(
+			JSON.stringify({ clientId: "client-b", name: "Beta" }),
+		);
+
+		fireEvent.click(screen.getByRole("button", { name: "取消本机" }));
+		expect(screen.queryByText("本机")).not.toBeInTheDocument();
+		expect(window.localStorage.getItem("vcpdeck:self-client:identity-1")).toBeNull();
+		window.localStorage.clear();
+	});
 });

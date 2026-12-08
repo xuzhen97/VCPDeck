@@ -32,7 +32,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.36.4";
+    exports2.VERSION = "0.37.1";
   }
 });
 
@@ -3152,6 +3152,7 @@ var require_machine_register = __commonJS({
     exports2.parseMachineInstallation = parseMachineInstallation;
     exports2.parsePrivilegedCapabilityStatus = parsePrivilegedCapabilityStatus;
     exports2.getClientInstallationCompliance = getClientInstallationCompliance;
+    exports2.parseMachineFingerprint = parseMachineFingerprint;
     exports2.parseMachineRegister = parseMachineRegister;
     var frp_runtime_js_1 = require_frp_runtime();
     var release_target_js_1 = require_release_target();
@@ -3168,6 +3169,7 @@ var require_machine_register = __commonJS({
     var MAX_CAPABILITIES = 100;
     var MAX_TOTAL_MEM_MB = 1e7;
     var MAX_RUN_AS_USER = 256;
+    var MACHINE_FINGERPRINT_RE = /^[a-f0-9]{64}$/;
     exports2.MachineInstallationMode = {
       SYSTEMD_ROOT_EQUIVALENT: "systemd-root-equivalent",
       /** ADR-0065：iStoreOS/AX 等 procd 发行版，由 /etc/init.d 启动，进程本身就是 root。 */
@@ -3315,6 +3317,12 @@ var require_machine_register = __commonJS({
       }
       return { compliant: true, reason: null };
     }
+    function parseMachineFingerprint(value) {
+      if (typeof value !== "string" || !MACHINE_FINGERPRINT_RE.test(value)) {
+        throw new Error("machineFingerprint \u5FC5\u987B\u4E3A 64 \u4F4D\u5C0F\u5199\u5341\u516D\u8FDB\u5236 SHA-256");
+      }
+      return value;
+    }
     function parseMachineRegister(value) {
       if (!isRecord3(value))
         throw new Error("register \u5FC5\u987B\u4E3A\u5BF9\u8C61");
@@ -3399,6 +3407,9 @@ var require_machine_register = __commonJS({
       }
       if (value.installation !== void 0) {
         result.installation = parseMachineInstallation(value.installation);
+      }
+      if (value.machineFingerprint !== void 0) {
+        result.machineFingerprint = parseMachineFingerprint(value.machineFingerprint);
       }
       if (value.tailnet !== void 0) {
         result.tailnet = (0, tailnet_js_1.parseTailnetSnapshot)(value.tailnet);
@@ -6666,6 +6677,224 @@ var require_vcp_bridge = __commonJS({
   }
 });
 
+// ../shared/dist/local-client.js
+var require_local_client = __commonJS({
+  "../shared/dist/local-client.js"(exports2) {
+    "use strict";
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.LOCAL_CLIENT_ALIASES = exports2.LOCAL_CLIENT_FINGERPRINT_DOMAIN = exports2.LOCAL_CLIENT_HEADER = exports2.PUBLIC_CLIENT_POINTER_VERSION = void 0;
+    exports2.isLocalClientAlias = isLocalClientAlias;
+    exports2.normalizeOriginOrNull = normalizeOriginOrNull;
+    exports2.areOriginsCompatible = areOriginsCompatible;
+    exports2.matchLocalClient = matchLocalClient;
+    exports2.parsePublicClientPointer = parsePublicClientPointer;
+    exports2.PUBLIC_CLIENT_POINTER_VERSION = 1;
+    exports2.LOCAL_CLIENT_HEADER = "x-vcpdeck-client-id";
+    exports2.LOCAL_CLIENT_FINGERPRINT_DOMAIN = "vcpdeck-machine-v1:";
+    exports2.LOCAL_CLIENT_ALIASES = ["self", "@local"];
+    var MAX_CLIENT_ID = 128;
+    var MAX_HOSTNAME = 256;
+    var MAX_SERVER_ORIGIN = 512;
+    function isLocalClientAlias(value) {
+      const normalized = value.trim().toLowerCase();
+      return normalized === "self" || normalized === "@local";
+    }
+    function normalizeOriginOrNull(raw) {
+      if (!raw || typeof raw !== "string")
+        return null;
+      const trimmed = raw.trim();
+      if (!trimmed)
+        return null;
+      try {
+        const u = new URL(trimmed);
+        if (u.protocol !== "http:" && u.protocol !== "https:")
+          return null;
+        return u.origin.toLowerCase();
+      } catch {
+        return null;
+      }
+    }
+    var LOOPBACK_HOSTS = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+    function areOriginsCompatible(a, b) {
+      const na = normalizeOriginOrNull(a ?? void 0);
+      const nb = normalizeOriginOrNull(b ?? void 0);
+      if (!na || !nb)
+        return true;
+      if (na === nb)
+        return true;
+      try {
+        const ua = new URL(na);
+        const ub = new URL(nb);
+        if (ua.protocol !== ub.protocol)
+          return false;
+        const portA = ua.port || (ua.protocol === "https:" ? "443" : "80");
+        const portB = ub.port || (ub.protocol === "https:" ? "443" : "80");
+        return portA === portB && LOOPBACK_HOSTS.has(ua.hostname.toLowerCase()) && LOOPBACK_HOSTS.has(ub.hostname.toLowerCase());
+      } catch {
+        return false;
+      }
+    }
+    function findActiveByRef(clients, ref) {
+      const trimmed = ref.trim();
+      const exact = clients.find((c) => c.clientId === trimmed);
+      if (exact)
+        return exact;
+      const lower = trimmed.toLowerCase();
+      return clients.find((c) => c.name.toLowerCase() === lower);
+    }
+    function matchLocalClient(input) {
+      const activeClients = input.clients.filter((c) => !c.retiredAt);
+      const explicitRef = input.explicitClientRef?.trim();
+      if (explicitRef) {
+        const hit = findActiveByRef(activeClients, explicitRef);
+        if (hit) {
+          return {
+            status: "resolved",
+            source: "explicit",
+            client: hit,
+            candidates: [hit],
+            reason: `\u5DF2\u7531\u663E\u5F0F\u53C2\u6570/\u73AF\u5883\u53D8\u91CF\u5339\u914D\u5230 ${hit.name} (${hit.clientId})`
+          };
+        }
+        return {
+          status: "unbound",
+          candidates: [],
+          reason: `\u663E\u5F0F\u6307\u5B9A\u7684\u672C\u673A Client "${explicitRef}" \u5728\u5F53\u524D\u73AF\u5883\u4E0D\u5B58\u5728\u6216\u5DF2\u9000\u5F79`
+        };
+      }
+      const boundRef = input.envSelfClientId?.trim();
+      if (boundRef) {
+        const hit = findActiveByRef(activeClients, boundRef);
+        if (hit) {
+          return {
+            status: "resolved",
+            source: "env-binding",
+            client: hit,
+            candidates: [hit],
+            reason: `\u5DF2\u7531\u5F53\u524D\u73AF\u5883\u7684\u672C\u673A\u7ED1\u5B9A\u5339\u914D\u5230 ${hit.name} (${hit.clientId})`
+          };
+        }
+        return {
+          status: "unbound",
+          candidates: [],
+          reason: `\u5F53\u524D\u73AF\u5883\u7ED1\u5B9A\u7684\u672C\u673A Client (${boundRef}) \u4E0D\u5B58\u5728\u6216\u5DF2\u9000\u5F79\uFF0C\u8BF7\u8FD0\u884C vcpdeck self unbind \u6216\u91CD\u65B0\u7ED1\u5B9A`
+        };
+      }
+      for (const candidate of input.pointerCandidates ?? []) {
+        if (!areOriginsCompatible(candidate.pointer.serverOrigin, input.serverOrigin)) {
+          continue;
+        }
+        const hit = activeClients.find((c) => c.clientId === candidate.pointer.clientId);
+        if (hit) {
+          return {
+            status: "resolved",
+            source: candidate.source,
+            client: hit,
+            candidates: [hit],
+            pointerPath: candidate.path,
+            reason: `\u5DF2\u7531\u672C\u5730\u8EAB\u4EFD\u6307\u9488 (${candidate.path}) \u5339\u914D\u5230 ${hit.name} (${hit.clientId})`
+          };
+        }
+      }
+      const fp = input.machineFingerprint?.trim().toLowerCase();
+      if (fp) {
+        const hits = activeClients.filter((c) => c.machineFingerprint?.toLowerCase() === fp);
+        if (hits.length === 1) {
+          return {
+            status: "resolved",
+            source: "machine-fingerprint",
+            client: hits[0],
+            candidates: hits,
+            reason: `\u5DF2\u7531 OS \u673A\u5668\u6307\u7EB9\u5339\u914D\u5230 ${hits[0].name} (${hits[0].clientId})`
+          };
+        }
+        if (hits.length > 1) {
+          return {
+            status: "ambiguous",
+            source: "machine-fingerprint",
+            candidates: hits,
+            reason: `\u68C0\u6D4B\u5230 ${hits.length} \u53F0\u5177\u6709\u76F8\u540C OS \u673A\u5668\u6307\u7EB9\u7684\u6D3B\u8DC3 Client\uFF0C\u8BF7\u8FD0\u884C vcpdeck self bind <client> \u660E\u786E\u7ED1\u5B9A`
+          };
+        }
+      }
+      const host = input.hostname?.trim().toLowerCase();
+      if (host) {
+        const plat = input.platform?.trim().toLowerCase();
+        const hits = activeClients.filter((c) => c.hostname.toLowerCase() === host && (!plat || c.os.toLowerCase().startsWith(plat)));
+        if (hits.length === 1) {
+          return {
+            status: "resolved",
+            source: "hostname-unique",
+            client: hits[0],
+            candidates: hits,
+            reason: `\u5DF2\u7531\u4E3B\u673A\u540D (${input.hostname}) \u552F\u4E00\u5339\u914D\u5230 ${hits[0].name} (${hits[0].clientId})`
+          };
+        }
+        if (hits.length > 1) {
+          return {
+            status: "ambiguous",
+            source: "hostname-unique",
+            candidates: hits,
+            reason: `\u68C0\u6D4B\u5230 ${hits.length} \u53F0\u4E3B\u673A\u540D\u4E3A "${input.hostname}" \u7684\u6D3B\u8DC3 Client\uFF0C\u8BF7\u8FD0\u884C vcpdeck self bind <client> \u660E\u786E\u7ED1\u5B9A`
+          };
+        }
+      }
+      return {
+        status: "unbound",
+        candidates: [],
+        reason: "\u672A\u80FD\u5C06\u5F53\u524D\u5DE5\u4F5C\u673A\u5339\u914D\u5230\u5F53\u524D\u73AF\u5883\u4E2D\u7684\u4EFB\u4F55\u6D3B\u8DC3 Client"
+      };
+    }
+    function parsePublicClientPointer(value) {
+      if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        throw new Error("public-client \u6307\u9488\u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const record = value;
+      const allowed = /* @__PURE__ */ new Set([
+        "version",
+        "clientId",
+        "serverOrigin",
+        "hostname",
+        "updatedAt"
+      ]);
+      for (const key of Object.keys(record)) {
+        if (!allowed.has(key)) {
+          throw new Error(`public-client \u6307\u9488\u542B\u672A\u77E5\u5B57\u6BB5 ${key}`);
+        }
+      }
+      if (record.version !== exports2.PUBLIC_CLIENT_POINTER_VERSION) {
+        throw new Error(`public-client \u6307\u9488 version \u5FC5\u987B\u4E3A ${exports2.PUBLIC_CLIENT_POINTER_VERSION}`);
+      }
+      if (typeof record.clientId !== "string" || record.clientId.trim().length === 0 || record.clientId.length > MAX_CLIENT_ID) {
+        throw new Error("public-client.clientId \u65E0\u6548");
+      }
+      const result = {
+        version: exports2.PUBLIC_CLIENT_POINTER_VERSION,
+        clientId: record.clientId.trim()
+      };
+      if (record.serverOrigin !== void 0) {
+        if (typeof record.serverOrigin !== "string" || record.serverOrigin.length > MAX_SERVER_ORIGIN || !normalizeOriginOrNull(record.serverOrigin)) {
+          throw new Error("public-client.serverOrigin \u65E0\u6548");
+        }
+        result.serverOrigin = record.serverOrigin.trim();
+      }
+      if (record.hostname !== void 0) {
+        if (typeof record.hostname !== "string" || record.hostname.trim().length === 0 || record.hostname.length > MAX_HOSTNAME) {
+          throw new Error("public-client.hostname \u65E0\u6548");
+        }
+        result.hostname = record.hostname.trim();
+      }
+      if (record.updatedAt !== void 0) {
+        if (typeof record.updatedAt !== "string" || record.updatedAt.length > 64) {
+          throw new Error("public-client.updatedAt \u65E0\u6548");
+        }
+        result.updatedAt = record.updatedAt;
+      }
+      return result;
+    }
+  }
+});
+
 // ../shared/dist/index.js
 var require_dist = __commonJS({
   "../shared/dist/index.js"(exports2) {
@@ -6688,8 +6917,8 @@ var require_dist = __commonJS({
     };
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.ReleaseClientState = exports2.parseJobLogLine = exports2.JobLogProtocolError = exports2.JOB_LOG_SERVER_EVENTS = exports2.JOB_LOG_LIMITS = exports2.JOB_LOG_LEVELS = exports2.JOB_LOG_CLIENT_EVENTS = exports2.parseTailnetStatus = exports2.parseTailnetSnapshot = exports2.parseTailnetSecretResponse = exports2.parseTailnetSecretRequest = exports2.parseTailnetKeyInput = exports2.parseTailnetKeyInfo = exports2.parseTailnetJobResult = exports2.parseTailnetJobPayload = exports2.parseTailnetCapability = exports2.isTailnetErrorCode = exports2.assertTailnetSecretUsable = exports2.TAILNET_PROTOCOL_VERSION = exports2.TAILNET_ERROR_CODES = exports2.TAILNET_CAPABILITY = exports2.parseGitSshTargetInput = exports2.parseGitSshCommand = exports2.parseGitSshCapability = exports2.parseGitSshAck = exports2.isGitSshTargetState = exports2.isGitSshFailureCode = exports2.GitSshProtocolError = exports2.GIT_SSH_TARGET_STATES = exports2.GIT_SSH_PROTOCOL_VERSION = exports2.GIT_SSH_MAX_TARGETS = exports2.GIT_SSH_FAILURE_CODES = exports2.parseClientInstallerPlatform = exports2.parseClientInstallerNameUpdate = exports2.parseClientInstallerConfigUpdate = exports2.ClientInstallerErrorCode = exports2.parseClientAnnotationsInput = exports2.parseClientAnnotations = exports2.hasClientAnnotations = exports2.parseClientRetireInput = exports2.parseClientPruneInput = exports2.parseClientListStatus = exports2.ClientLifecycleProtocolError = exports2.CLIENT_PURGE_BLOCKER_TABLES = exports2.CLIENT_PRUNE_OFFLINE_DAYS_MIN = exports2.CLIENT_PRUNE_OFFLINE_DAYS_MAX = exports2.CLIENT_LIST_STATUSES = exports2.CLIENT_LIFECYCLE_ERROR_CODES = exports2.describeTransportError = exports2.VERSION = void 0;
-    exports2.FrpJobType = exports2.FrpProtocolError = exports2.FRP_ERROR_CODES = exports2.FRP_MAPPING_STATUSES = exports2.StorageProviderKind = exports2.AuthTokenErrorCode = exports2.AuthErrorCode = exports2.FileErrorCode = exports2.parseFileJobPayload = exports2.FILE_TEXT_MAX_BYTES = exports2.FILE_RANGE_MAX_BYTES = exports2.FILE_PREVIEW_MAX_BYTES = exports2.FILE_PATH_MAX_LENGTH = exports2.parsePrivilegedCapabilityStatus = exports2.parseMachineRegister = exports2.parseMachineInstallation = exports2.parseRemoteDevCapabilityStatus = exports2.parseAcpCapabilityStatus = exports2.getClientInstallationCompliance = exports2.PrivilegedCapabilityMode = exports2.MachineInstallationMode = exports2.ClientInstallationComplianceReason = exports2.JobStatus = exports2.JobType = exports2.Events = exports2.parseReleaseBaselineWriteInput = exports2.parseReleaseSignManifestInput = exports2.parseReleaseSignableManifest = exports2.parseMuslPtyBuildMeta = exports2.parseReleaseBaselineVariant = exports2.parseReleaseDeltaManifest = exports2.parseReleaseFileEntry = exports2.canonicalReleaseManifestJson = exports2.isSafeReleaseFilePath = exports2.ReleaseArtifactErrorCode = exports2.CONTROL_PROTOCOL_VERSION = exports2.isReleaseArchiveAvailable = exports2.platformFromOs = exports2.parseReleaseUploadPartRefresh = exports2.parseReleaseUploadCreateInput = exports2.parseReleaseUploadComplete = exports2.parseReleaseNotes = exports2.RELEASE_NOTES_MAX_LENGTH = exports2.RELEASE_BASELINE_VARIANTS = exports2.RELEASE_BASELINE_LIMIT_MAX = exports2.MUSL_PTY_MAX_BYTES = exports2.RELEASE_SIGNING_FILES_MAX = exports2.ReleaseSigningErrorCode = exports2.ReleaseUploadErrorCode = exports2.ReleaseStatus = void 0;
-    exports2.parseFeatureVerificationReport = exports2.parseFeatureUpdateInput = exports2.parseFeatureInvocation = exports2.parseFeatureInputs = exports2.parseFeatureCreateInput = exports2.parseFeatureContract = exports2.getFeatureFreshness = exports2.FeatureProtocolError = exports2.FEATURE_VERIFICATION_SOURCES = exports2.FEATURE_STATUSES = exports2.FEATURE_STALE_AFTER_DAYS = exports2.FEATURE_SCOPES = exports2.FEATURE_ERROR_CODES = exports2.parseFrpRuntimeStateReport = exports2.parseFrpRuntimeStateAck = exports2.parseFrpReconcileResult = exports2.parseFrpReconcilePayload = exports2.parseFrpCapabilityStatus = exports2.FRP_RECONCILE_PROTOCOL_VERSION = exports2.StorageShareErrorCode = void 0;
+    exports2.FrpProtocolError = exports2.FRP_ERROR_CODES = exports2.FRP_MAPPING_STATUSES = exports2.StorageProviderKind = exports2.AuthTokenErrorCode = exports2.AuthErrorCode = exports2.FileErrorCode = exports2.parseFileJobPayload = exports2.FILE_TEXT_MAX_BYTES = exports2.FILE_RANGE_MAX_BYTES = exports2.FILE_PREVIEW_MAX_BYTES = exports2.FILE_PATH_MAX_LENGTH = exports2.parsePrivilegedCapabilityStatus = exports2.parseMachineRegister = exports2.parseMachineFingerprint = exports2.parseMachineInstallation = exports2.parseRemoteDevCapabilityStatus = exports2.parseAcpCapabilityStatus = exports2.getClientInstallationCompliance = exports2.PrivilegedCapabilityMode = exports2.MachineInstallationMode = exports2.ClientInstallationComplianceReason = exports2.JobStatus = exports2.JobType = exports2.Events = exports2.parseReleaseBaselineWriteInput = exports2.parseReleaseSignManifestInput = exports2.parseReleaseSignableManifest = exports2.parseMuslPtyBuildMeta = exports2.parseReleaseBaselineVariant = exports2.parseReleaseDeltaManifest = exports2.parseReleaseFileEntry = exports2.canonicalReleaseManifestJson = exports2.isSafeReleaseFilePath = exports2.ReleaseArtifactErrorCode = exports2.CONTROL_PROTOCOL_VERSION = exports2.isReleaseArchiveAvailable = exports2.platformFromOs = exports2.parseReleaseUploadPartRefresh = exports2.parseReleaseUploadCreateInput = exports2.parseReleaseUploadComplete = exports2.parseReleaseNotes = exports2.RELEASE_NOTES_MAX_LENGTH = exports2.RELEASE_BASELINE_VARIANTS = exports2.RELEASE_BASELINE_LIMIT_MAX = exports2.MUSL_PTY_MAX_BYTES = exports2.RELEASE_SIGNING_FILES_MAX = exports2.ReleaseSigningErrorCode = exports2.ReleaseUploadErrorCode = exports2.ReleaseStatus = void 0;
+    exports2.parseFeatureVerificationReport = exports2.parseFeatureUpdateInput = exports2.parseFeatureInvocation = exports2.parseFeatureInputs = exports2.parseFeatureCreateInput = exports2.parseFeatureContract = exports2.getFeatureFreshness = exports2.FeatureProtocolError = exports2.FEATURE_VERIFICATION_SOURCES = exports2.FEATURE_STATUSES = exports2.FEATURE_STALE_AFTER_DAYS = exports2.FEATURE_SCOPES = exports2.FEATURE_ERROR_CODES = exports2.parseFrpRuntimeStateReport = exports2.parseFrpRuntimeStateAck = exports2.parseFrpReconcileResult = exports2.parseFrpReconcilePayload = exports2.parseFrpCapabilityStatus = exports2.FRP_RECONCILE_PROTOCOL_VERSION = exports2.StorageShareErrorCode = exports2.FrpJobType = void 0;
     exports2.parseFrpOperationTimeout = parseFrpOperationTimeout;
     exports2.parseFrpMappingCreateRequest = parseFrpMappingCreateRequest;
     var version_js_1 = require_version();
@@ -7034,6 +7263,9 @@ var require_dist = __commonJS({
     Object.defineProperty(exports2, "parseMachineInstallation", { enumerable: true, get: function() {
       return machine_register_js_1.parseMachineInstallation;
     } });
+    Object.defineProperty(exports2, "parseMachineFingerprint", { enumerable: true, get: function() {
+      return machine_register_js_1.parseMachineFingerprint;
+    } });
     Object.defineProperty(exports2, "parseMachineRegister", { enumerable: true, get: function() {
       return machine_register_js_1.parseMachineRegister;
     } });
@@ -7282,6 +7514,7 @@ var require_dist = __commonJS({
     __exportStar(require_proxy(), exports2);
     __exportStar(require_projectforge(), exports2);
     __exportStar(require_vcp_bridge(), exports2);
+    __exportStar(require_local_client(), exports2);
   }
 });
 
@@ -8215,6 +8448,10 @@ var VcpDeckClient = class {
     this.proxies = createProxiesApi(this);
     this.projectforge = createProjectForgeApi(this);
     this.vcpBridge = createVcpBridgeApi(this);
+  }
+  /** 当前客户端绑定的 VCPDeck Server Origin（规范化无尾斜杠）。 */
+  get serverOrigin() {
+    return this.baseUrl;
   }
   /** 发起 JSON REST 请求并归一化失败响应。 */
   async request(method, path2, body, signal) {

@@ -311,15 +311,16 @@ function extractLinuxProjectForgeElfs(
 }
 
 /** 组装单个构件的生产部署目录（esbuild 单文件 + frp + 外部依赖精简安装） */
-function stageProjectForgeRuntime(
+export function stageProjectForgeRuntime(
 	nodeModulesRoot: string,
-	platform: "win32-x64" | "linux-x64" | "all",
+	platform: "win32-x64" | "linux-x64" | "all" | "none",
 ): void {
 	const srcRoot = join(ROOT, "packages", "projectforge-runtime");
 	const destRoot = join(nodeModulesRoot, "@vcpdeck", "projectforge-runtime");
 	mkdirSync(destRoot, { recursive: true });
 	cpSync(join(srcRoot, "package.json"), join(destRoot, "package.json"));
 	cpSync(join(srcRoot, "src"), join(destRoot, "src"), { recursive: true });
+	if (platform === "none") return;
 	const binSrc = join(srcRoot, "bin");
 	if (!existsSync(binSrc)) return;
 	const targets = platform === "all" ? ["win32-x64", "linux-x64"] : [platform];
@@ -779,7 +780,10 @@ async function stageUniversalClient(
 		join(target, "native", "linux-x64", "node_modules"),
 		"linux-x64",
 	);
-
+	stageProjectForgeRuntime(
+		join(target, "native", "linux-x64-musl", "node_modules"),
+		"none",
+	);
 	const muslPrebuildDir = join(
 		target,
 		"native",
