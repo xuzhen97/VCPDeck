@@ -1,10 +1,10 @@
 # VCPToolBox 桥接与外部 Agent 接入指南（VCP Bridge）
 
-> 状态：Current｜维护责任：项目维护者｜最后核验：2026-12-08｜适用版本：`0.36.3` / 当前 `main`
+> 状态：Current｜维护责任：项目维护者｜最后核验：2026-12-08｜适用版本：`0.37.1` / 当前 `main`
 
-本文说明 VCPDeck 与 `VCPToolBox` 之间的双向协作架构、运行契约、配置方式，以及如何把 VCPDeck 托管的 **VCP 角色人设、长期记忆（RiverMemo / DailyNote）、元思考推理链（MetaThinking / `metaFormula`）与跨端流水（OneRing）** 稳定接入其它外部 Agent（支持 Hook 的宿主或纯 MCP / CLI / A2A 宿主）。
+本文说明 VCPDeck 与 `VCPToolBox` 之间的双向协作架构、运行契约、配置方式，以及如何把 VCPDeck 托管的 **VCP 角色人设、长期记忆（RiverMemo / DailyNote）、元思考推理链（MetaThinking / `metaFormula`）、跨端流水（OneRing）** 与 **分布式 ProjectForge（V 工程）** 稳定接入其它外部 Agent（支持 Hook 的宿主或纯 MCP / CLI / A2A 宿主）。
 
-长期决策依据见 [ADR-0077](../adr/0077-vcp-memory-and-onering-bridge.md)；跨运行时协议定义与运行事实以 [vcp-bridge.ts](../../packages/shared/src/vcp-bridge.ts)、[schema.prisma](../../packages/server/prisma/schema.prisma) 与 [vcp-bridge.service.ts](../../packages/server/src/vcp-bridge/vcp-bridge.service.ts) 为准。
+长期决策依据见 [ADR-0077](../adr/0077-vcp-memory-and-onering-bridge.md) 与 [ADR-0076](../adr/0076-distributed-projectforge-control-plane.md)；跨运行时协议定义与运行事实以 [vcp-bridge.ts](../../packages/shared/src/vcp-bridge.ts)、[projectforge.ts](../../packages/shared/src/projectforge.ts)、[schema.prisma](../../packages/server/prisma/schema.prisma)、[vcp-bridge.service.ts](../../packages/server/src/vcp-bridge/vcp-bridge.service.ts) 与 [projectforge.service.ts](../../packages/server/src/projectforge/projectforge.service.ts) 为准。
 
 ---
 
@@ -269,15 +269,116 @@ vcpdeck vcp diary Kerr --content="今天完成了..." --tags="VCPDeck,里程碑"
 > **本机 Client 感知（[ADR-0078](../adr/0078-local-client-awareness.md)）**：`@vcpdeck/agy-plugin` 在 `SessionStart` 时并发探测当前所在机器对应的 VCPDeck Client（优先环境 `selfClientId`，其次零密钥 `public-client.json` / `machineFingerprint` / 唯一 hostname，歧义 fail closed）并注入 `[VCP_LOCAL_CLIENT: ...]`；侧栏面板顶部提供 `💻 本机` 状态徽标与按环境绑定/解绑入口。同时，Server 端 `builtin://vcpdeck` 网关新增只读 `self_client` 工具并支持在其它工具的 `client` 参数传入 `self`/`@local`（读取来自 `vcpdeck mcp stdio` 透传的 `X-VCPDeck-Client-Id` 请求头）。
 ---
 
-## 5. 失败路径、安全与兼容性
+## 5. 分布式 ProjectForge（V 工程）接入与运行机制
 
-### 5.1 安全与网络边界
+VCPDeck 将原单机运行在 Electron / VCPChat 中的 ProjectForge（V 工程）拆分为 **“控制面总控 + 受控机本地原生引擎”**（[ADR-0076](../adr/0076-distributed-projectforge-control-plane.md)），使任意外部 Agent 无需登录目标机桌面或拥有本地 Shell，即可跨多台在线机器完成 AST 级代码施工、全链路追踪、试跑与快照回退。
+
+### 5.1 三层架构与隔离边界
+
+```text
+外部 Agent（MCP / CLI / SDK / Web）
+        │  通过 `/api/mcp/:profile`、`vcpdeck mcp stdio` 或 `vcpdeck pf` 访问控制面
+        ▼
+  VCPDeck Server（ProjectForgeService + ProjectForgeBroker）
+    ├── 轻量投影与审计：维护 `(clientId, projectId)` 投影索引（离线可见）与 `ProjectForgeAudit`（不存源码）
+    ├── 强制署名防伪：剥离调用方伪造 `maid`，注入经鉴权的 `actorName`
+    └── /client Socket.IO 专线（pf:request / pf:response / pf:projects-sync，不写 Job 表）
+        │
+        ▼
+  目标机 Client（ProjectForgeHost + @vcpdeck/projectforge-runtime）
+    ├── 工作区白名单：`~/.vcpdeck/projectforge/workspaces.json`（Server 统一下发治理）
+    ├── 独立账本隔离：`~/.vcpdeck/projectforge/projectforge.db`（与 VCPChat 本机库物理隔离）
+    └── 同一份原生二进制 `projectforge_indexer` 承担双子进程（懒启动，停机前完整 dispose）：
+          ├── Sidecar 索引器（stdio JSON-lines v3）：`outline` / `findSymbols` / `facts` / 二进制解析
+          └── 存储与原生编辑进程（rusqlite schema v5）：读并发池 + 单写者 + 原子文件替换与恢复
+```
+
+### 5.2 外部 Agent 接入方式（MCP 工具与 CLI）
+
+1. **MCP 网关接入（首选，内置 `lazy-meta` 省 Token）**：
+   - 协议层的 **31 个命令**（见 [projectforge.ts](../../packages/shared/src/projectforge.ts)）在 [mcp-projectforge-ops.ts](../../packages/server/src/mcp/mcp-projectforge-ops.ts) 中收敛为 **7 个高内聚工具**挂载于 `builtin://vcpdeck`；结合 `lazy-meta` 默认仅暴露 4 个元工具（`mcp_list_catalog` / `mcp_search_tools` / `mcp_describe_tools` / `mcp_call_tool`），按需展开 Schema，避免开局膨胀模型上下文；也可在 `/settings/mcp` 按 Profile 单独裁剪只读（如仅放行 `pf_inspect`）或可写权限。
+
+| MCP 工具 | 风险 | 覆盖能力与底层命令 |
+| --- | --- | --- |
+| `pf_clients` | `read` | 列出全集群机器的 ProjectForge 可用状态、二进制就绪情况、工作区数量与投影工程数 |
+| `pf_workspaces` | `write` | 管理指定机器的工作区白名单：`list` / `upsert` / `remove` / `set_active`（仅 Client 本地持久化，无需拉起 Rust 引擎） |
+| `pf_projects` | `write` | 跨机索引查询：`ListIndex`（默认，查 Server 投影表，含离线机器历史状态）；单机全生命周期：`CreateProject` / `ListProjects` / `SearchProjects` / `GetProject` / `UpdateTodos` / `SubmitReport` / `DeleteProjects` / `RestoreProjects` / `PurgeProjects` |
+| `pf_inspect` | `read` | 只读代码定位与全链路分析：`ReadCode` / `Outline` / `FindSymbol` / `References` / `Trace` / `Query` |
+| `pf_edit` | `write` | 原子编辑与代码搬运：`EditCode` / `ResolveEdit` / `CreateFile` / `RemoveFile` / `MoveFile` / `MoveCode` / `CopyCode` |
+| `pf_history` | `write` | 施工履历与回退：`SearchHistory` / `GetNodeDiff` / `Rollback` |
+| `pf_run` | `write` | 工程根下原位试跑导出函数/单测（`EvalSymbol`）或执行非交互脚本（`Bash`，超时上限 `180000` ms） |
+
+2. **CLI 接入（适合本地终端或脚本编排）**：
+   - 支持 `vcpdeck pf clients`、`vcpdeck pf workspaces list|add|remove <client>`、`vcpdeck pf projects`、`vcpdeck pf audits`、`vcpdeck pf invoke <client> <command> [--params=<json> | --params-file=<path>]`（详见 [cli.md](./cli.md)），支持 `--json` 纯 JSON 输出及 `self` / `@local` 本机别名（[ADR-0078](../adr/0078-local-client-awareness.md)）。
+
+### 5.3 核心底层机制（省 Token、高命中与安全回退）
+
+1. **Tree-sitter + 几何拱形双引擎解析（[lang.rs](../../packages/projectforge-runtime/native/src/lang.rs)、[symbols.rs](../../packages/projectforge-runtime/native/src/symbols.rs)、[geo.rs](../../packages/projectforge-runtime/native/src/geo.rs)）**：
+   - **Tree-sitter 主路径**：支持 JS / TS / TSX / Python / Rust / C / C++ / Go / Java / C# / Lua / Vue SFC（`sfc.rs` 原位剥壳保留真实行列）12 种语言，提取 `start..=end` 并向上吸收紧邻注释与装饰器得到 `full_start`。
+   - **几何拱形引擎（`geo.rs`）**：脱离 grammar，单趟字节流扫描每行「缩进深度账 + 括号/冒号账」并输出 `Green` / `Yellow` / `Red` 三档置信度，覆盖 `.sh` / `.ps1` / `.wgsl` / `.zig` / `.svelte` 等无 grammar 语言，并在文件存在语法破损（`has_error`）时补救块边界。
+   - **按符号切片读取**：Agent 先用 `Outline` / `FindSymbol` 拿轻量骨架，再按 `ReadCode` 只读目标区间与快照哈希，避免整文件反复读取造成 Token 膨胀。
+2. **跨语言 Facts + Electron 全链路图谱（[facts/mod.rs](../../packages/projectforge-runtime/native/src/facts/mod.rs)、[linkGraph.js](../../packages/projectforge-runtime/src/engine/linkGraph.js)）**：
+   - Rust `facts` 在解析阶段同步提取导入导出、IPC 注册/调用/推送、`exposeInMainWorld`、`bridgeAliases`、HTML `<script>` 加载顺序及 `binary/`（ELF / PE / WASM / 香农熵）事实；Node 侧在隔离子进程中读取 `preloads/core/registry.js` API 声明后装配模块 / 页面 / IPC / 全局四张图，使 `Trace` 可直通前后端全链路依赖。
+3. **四级证据链编辑 + 歧义票据 + 漂移重锚（[edit.rs](../../packages/projectforge-runtime/native/src/edit.rs)、[elision.rs](../../packages/projectforge-runtime/native/src/elision.rs)）**：
+   - `Target` 匹配按证据强度分为 **`Exact`（逐字节）→ `Elision`（`...` / `…` / `⋮` 省略块）→ `Token`（按行词法）→ `Structure`（符号结构）** 四级；仅 `Exact` 且无歧义时可直接自动落盘，其余层级或存在多处匹配时**拒绝盲改**，返回带 `scope`、起止行号与 `expectedHash` 的候选票据，由 `ResolveEdit` 显式 `pick` 提交。
+   - `Replace` / `Delete` 支持附带 `expect` 锚点在 `drift` 行预算（默认 20，上限 200）内抗偏移重定位；`Symbol` / `Insert(symbol:...)` 支持整符号块替换或插拔。
+4. **“只拦新错”语法门禁 + 崩溃可恢复账本 + 原位试跑**：
+   - **语法门禁**（[edit_pipeline.rs](../../packages/projectforge-runtime/native/src/edit_pipeline.rs)）：落盘前对比编辑前后 Tree-sitter 的 `(kind_id, is_missing, 片段字节)` 错误签名，只拦截本次新增的语法错误，不误杀既有历史错误。
+   - **原子账本与回退**（[storage_schema.sql](../../packages/projectforge-runtime/native/src/storage_schema.sql)、[commit_coordinator.rs](../../packages/projectforge-runtime/native/src/commit_coordinator.rs)）：前后内容按 SHA-256 存入 `blobs`，结合 `batches`、`nodes` 与持久化 `file_commit_intents` 支持崩溃恢复、节点级 `GetNodeDiff` 与带外部冲突预检的 `Rollback`。
+   - **原位试跑**（[evalSymbol.js](../../packages/projectforge-runtime/src/engine/evalSymbol.js)）：`EvalSymbol` 可在隔离子进程中直接试跑 `.js/.mjs/.cjs/.py` 导出函数或 `.rs` 现有测试，无需在仓库写入临时测试脚本。
+
+### 5.4 典型 AI 施工工作流示例（含 OneRing 联动）
+
+以跨机修复指定工作区代码为例，外部 Agent 推荐按以下闭环协作：
+
+1. **立项规划**：调用 `pf_workspaces` 确认目标工作区 → `pf_projects(CreateProject)` 创建工程拿到 `projectId` 并建立 Todo 清单；
+2. **精准侦察**：通过 `pf_inspect` 执行 `Outline` / `FindSymbol` / `References` / `Trace` 定位符号区间与调用链 → `ReadCode` 切片读取目标代码与哈希；
+3. **原子编辑与消歧**：调用 `pf_edit(EditCode)`（按 `symbol`、`expect` 锚点或 `...` 省略块修改）；若返回歧义候选，再调用 `ResolveEdit` 传入 `pick` 与 `expectedHash` 确认落盘；
+4. **验证与回退兜底**：调用 `pf_run`（`EvalSymbol` 单函数试跑或 `Bash` 跑编译/单测）；若改偏，调用 `pf_history(GetNodeDiff / Rollback)` 精准退回对应节点；
+5. **验收与跨端同步**：调用 `pf_projects(UpdateTodos)` 勾选全部完成项 → `SubmitReport` 提交验收报告将工程推进至 `review`；当该 Agent 绑定启用 `autoSyncProjectForgeReport`（默认开启）时，Server 自动非阻塞调用 `vcpBridge.onProjectForgeReportSubmitted` 将工程交付摘要同步回写至 OneRing（随后由维护者核验并标记 `accepted`）。
+
+### 5.5 已知边界与平台降级
+
+- **原生二进制缺失时优雅降级**：若目标平台缺少对应架构的 `projectforge_indexer`（例如 `iStoreOS` `linux-x64-musl` 仅分发纯 JS 壳），`ProjectForgeHost.probe()` 如实上报 `available: false, code: "BINARY_NOT_FOUND"`；Server 侧 `pf_*` 调用会返回 `PF_BINARY_NOT_FOUND`，但 Client 的 `exec` / `file.*` / `terminal.pty` 等能力继续正常在线运行。
+- **沙盒与试跑范围**：`EvalSymbol` 当前支持 `.js/.mjs/.cjs`、`.py` 与 `.rs`（既有测试），暂不直接执行需要额外编译器的 `.ts` 符号；`Bash` 与文件编辑均继承目标 Client OS 账户权限（非沙箱），受工作区白名单与 `180,000` ms 协议超时约束。
+
+### 5.6 外部项目 `AGENTS.md` 写作样板（可直接复用）
+
+若希望外部 Coding Agent（Antigravity、Claude Code、Codex、Cursor 等）在日常开发中**稳定启用本机感知、V 工程 AST 施工链路与 VCP 记忆回写**，而不是退回传统盲搜/整文件硬改，可直接将下面模板放进工作区根目录 `AGENTS.md`（或全局规则中，按宿主实际挂载的工具前缀调整命名）：
+
+```markdown
+# AI 工程协作规范（VCPDeck + 分布式 ProjectForge）
+
+## 1. 目标机器确认（防跨机错位）
+- 涉及文件操作、命令执行或 V 工程施工前，先通过 `pf_clients` / `self_client`（CLI 可用 `vcpdeck self --json`）确认目标受控机；多机存在同名目录时禁止凭经验猜测，本机可直接传 `self` / `@local`。
+- 若目标机 `projectforge.available === false`（如 `BINARY_NOT_FOUND`），不要强行重试 `pf_*`，改用受控机常规 `file.*` / `exec` 工具并向用户说明边界。
+
+## 2. 分布式 V 工程（ProjectForge）施工纪律
+1. **立项与 Todo 驱动**：多文件改造或正式需求交付前，先调用 `pf_workspaces` 核对工作区白名单，再用 `pf_projects(ListIndex / CreateProject)` 绑定或创建工程并维护 Todo；每完成一步及时 `UpdateTodos`（传 `done: [seq]` / `doing: [seq]`）。
+2. **先骨架后切片（省 Token）**：定位代码优先使用 `pf_inspect`：先 `Outline` / `FindSymbol` / `References` / `Trace` 锁定符号边界与全链路依赖，再用 `ReadCode` 按行号/符号切片读取，**禁止无差别整文件全量读取**。
+3. **原子编辑与消歧（防盲改）**：优先使用 `pf_edit(EditCode)`（支持 `symbol` 定位、`expect`+`drift` 防行号漂移及 `...` 省略号块）；若返回多候选歧义票据，禁止盲目重写，核对 `scope` 与行号后通过 `ResolveEdit` 传 `pick` + `expectedHash` 确认提交；每次变更尽量填写简洁 `reason`。
+4. **原位试跑与节点级回退**：单函数/既有测试验证优先 `pf_run(EvalSymbol)`；完整构建与测试使用 `Bash`（单步超时上限 `180_000` ms，长耗时后台任务用日志落盘 + 轮询，勿用超长 `sleep`）；若改偏需撤销，优先 `pf_history(GetNodeDiff / Rollback)` 按节点回退。
+5. **验收门禁**：全部验证通过后调用 `SubmitReport` 将工程推进至 `review`；**未经用户明确确认验收通过，不得擅自标记为 `accepted`**。
+
+## 3. VCP 记忆与 OneRing 协同（如接入 VCP Bridge）
+- **防串台**：同时开启多个 Agent 会话时，主动调用 `vcp_agents` / `vcp_memory_search` / `vcp_diary_write` / `vcp_onering_read` / `vcp_onering_sync` 必须显式传入 `agentName`。
+- **日记收敛**：仅在工程验收收口、关键根因判例或重要架构决策确立后调用 `vcp_diary_write` 落盘；闲聊寒暄与未收敛的中间试错不入库。
+- **流水脱水**：启用 `autoSyncProjectForgeReport` 时，`SubmitReport` 会自动同步摘要回 OneRing；手动调用 `vcp_onering_sync` 只写精炼结论，禁止灌入大段源码或长日志。
+```
+
+> 参考实装示例：本仓库内置 Antigravity 插件规则见 [`packages/agy-plugin/plugin/rules/AGENTS.md`](../../packages/agy-plugin/plugin/rules/AGENTS.md)。
+
+---
+
+## 6. 失败路径、安全与兼容性
+
+### 6.1 安全与网络边界
 
 1. **SSRF 与出口隔离**：默认仅允许 `https:` 与本机回环 `http:`（`localhost` / `127.0.0.0/8` / `::1`）；内网明文 `http:` 须管理员显式设置 `allowPrivateHttp: true`；链路层禁用 HTTP 自动重定向并拦截 `169.254.0.0/16`、`fe80::/10`、`0.0.0.0`（报错 `VCP_SSRF_BLOCKED`）；如需代理经 `outboundProxyId` 绑定受管出站代理（ADR-0074）。
 2. **密钥与敏感内容保护**：`memoryToken` 与 `humanToolToken` 加密存储，缺少根密钥时 fail closed（`VCP_KEY_UNAVAILABLE`）；上游错误响应与超时只返回安全摘要，不回显请求头或完整 Token。
 3. **策略硬门禁**：绑定关闭日记写入（`autoDiaryEnabled=false`）时 `vcp_diary_write` 与 `POST /api/vcp-bridge/diary` 返回 HTTP `403`（`VCP_AUTO_DIARY_DISABLED`）；关闭 OneRing 时读写返回 HTTP `403`（`VCP_DISABLED`）。
 
-### 5.2 降级机制与常见错误码
+### 6.2 降级机制与常见错误码
 
 | 场景 / 错误码 | 触发条件与行为 | 处理建议 |
 | --- | --- | --- |
@@ -289,9 +390,11 @@ vcpdeck vcp diary Kerr --content="今天完成了..." --tags="VCPDeck,里程碑"
 
 ---
 
-## 6. 关联文档
+## 7. 关联文档
 
-- 架构决策：[ADR-0077：VCPToolBox 记忆（RiverMemo / DailyNote）与 OneRing 控制面桥接](../adr/0077-vcp-memory-and-onering-bridge.md)
+- 分布式 V 工程决策：[ADR-0076：分布式 ProjectForge 托管与控制面总控路由](../adr/0076-distributed-projectforge-control-plane.md)
+- 本机感知决策：[ADR-0078：全链路本机 Client 感知](../adr/0078-local-client-awareness.md)
+- 记忆与流水桥接决策：[ADR-0077：VCPToolBox 记忆（RiverMemo / DailyNote）与 OneRing 控制面桥接](../adr/0077-vcp-memory-and-onering-bridge.md)
 - 多端 CLI 规范：[CLI 设计规范](./cli.md)
 - MCP 网关决策：[ADR-0068](../adr/0068-mcp-server-and-lazy-gateway.md)
 - A2A 任务模型：[ADR-0057](../adr/0057-a2a-hub-and-backend-agnostic-task-model.md)
