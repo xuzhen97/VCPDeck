@@ -303,4 +303,115 @@ describe("ProjectForge Frontend Pages", () => {
 		await userEvent.click(screen.getByRole("button", { name: /验收报告/ }));
 		expect(await screen.findByRole("heading", { name: "Report" })).toBeInTheDocument();
 	});
+
+	it("refreshes both project list summary and right-hand Todo detail on refresh click without duplicate initial overview fetch", async () => {
+		let phase = 1;
+		const invoke = vi.fn(async (_clientId: string, command: string) => {
+			if (command === "GetProject") {
+				return {
+					details: {
+						project: { id: "p101", name: "demo-proj" },
+						todos: [
+							{
+								seq: 1,
+								title: "第一项任务",
+								status: phase === 1 ? "pending" : "done",
+							},
+							{ seq: 2, title: "第二项任务", status: "pending" },
+						],
+						stats: { nodeCount: phase === 1 ? 0 : 3, fileCount: phase === 1 ? 0 : 2, added: 0, removed: 0 },
+						timeline: [],
+					},
+				};
+			}
+			return { ok: true };
+		});
+		const listProjects = vi.fn(async () => ({
+			data: [
+				{
+					clientId: "c1",
+					clientName: "alpha",
+					clientOnline: true,
+					projectId: "p101",
+					name: "demo-proj",
+					workspaceId: "ws_1",
+					workspaceAlias: "repo",
+					status: "active",
+					deletedAt: null,
+					todoDone: phase === 1 ? 0 : 1,
+					todoTotal: 2,
+					hasReport: false,
+					latestBatchId: null,
+					latestReason: null,
+					updatedAt: "2026-12-08T06:57:00.000Z",
+					syncedAt: "2026-12-08T06:57:00.000Z",
+				},
+			],
+			total: 1,
+			page: 1,
+			pageSize: 100,
+			totalPages: 1,
+		}));
+
+		const sdk = {
+			projectforge: {
+				listProjects,
+				listWorkspaces: vi.fn(async () => []),
+				invoke,
+			},
+		} as unknown as VcpDeckClient;
+
+		render(
+			<MemoryRouter initialEntries={["/machines/c1/projectforge"]}>
+				<SdkProvider client={sdk}>
+					<Routes>
+						<Route
+							path="/machines/:clientId/:tab?"
+							element={
+								<MachineProjectForgePanel
+									clientId="c1"
+									client={{
+										clientId: "c1",
+										name: "alpha",
+										hostname: "ALPHA",
+										os: "win32",
+										cpuModel: "CPU",
+										totalMemMB: 8192,
+										clientVersion: "0.36.4",
+										launcherVersion: "0.36.4",
+										online: true,
+										cpuPercent: 5,
+										memPercent: 20,
+										disks: [],
+										lastHeartbeatAt: "2026-12-08T06:57:00.000Z",
+										capabilities: ["projectforge"],
+										capabilityDetails: {
+											projectforge: {
+												available: true,
+												protocolVersion: 1,
+												serviceSchemaVersion: 5,
+												binaryFound: true,
+												workspaceCount: 1,
+											},
+										},
+									}}
+								/>
+							}
+						/>
+					</Routes>
+				</SdkProvider>
+			</MemoryRouter>,
+		);
+
+		expect(await screen.findByText("第一项任务")).toBeInTheDocument();
+		expect(screen.getByText("Todo 0/2")).toBeInTheDocument();
+		expect(listProjects).toHaveBeenCalledTimes(1);
+
+		phase = 2;
+		await userEvent.click(screen.getByRole("button", { name: "刷新" }));
+
+		expect(await screen.findByText("Todo 1/2")).toBeInTheDocument();
+		expect(await screen.findByText("done")).toBeInTheDocument();
+		expect(invoke).toHaveBeenCalledTimes(2);
+	});
 });

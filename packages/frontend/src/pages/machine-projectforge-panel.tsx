@@ -15,7 +15,7 @@ import {
 	Search,
 	Trash2,
 } from "lucide-react";
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import ReactMarkdown from "react-markdown";
 import { useSearchParams } from "react-router-dom";
 import rehypeSanitize from "rehype-sanitize";
@@ -120,7 +120,10 @@ export function MachineProjectForgePanel({
 	const initialProjectId = searchParams.get("projectId") ?? "";
 
 	const [loading, setLoading] = useState(true);
+	const [refreshing, setRefreshing] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const hasOverviewRef = useRef(false);
+	const detailReqSeqRef = useRef(0);
 	const [projects, setProjects] = useState<ProjectForgeRemoteProjectItem[]>([]);
 	const [workspaces, setWorkspaces] = useState<ProjectForgeWorkspaceInfo[]>([]);
 	const [selectedProjectId, setSelectedProjectId] = useState(initialProjectId);
@@ -159,56 +162,87 @@ export function MachineProjectForgePanel({
 	const pfCap = client?.capabilityDetails?.projectforge;
 	const canInvoke = isOnline && pfCap?.available === true;
 
-	const loadOverview = useCallback(async () => {
-		setLoading(true);
-		setError(null);
-		try {
-			const page = await sdk.projectforge.listProjects({
-				clientId,
-				page: 1,
-				pageSize: 100,
-			});
-			setProjects(page.data);
-			if (!selectedProjectId && page.data.length > 0) {
-				setSelectedProjectId(page.data[0].projectId);
+	const loadOverview = useCallback(
+		async (options?: { silent?: boolean }) => {
+			const silent = options?.silent ?? hasOverviewRef.current;
+			if (!silent) setLoading(true);
+			setError(null);
+			try {
+				const page = await sdk.projectforge.listProjects({
+					clientId,
+					page: 1,
+					pageSize: 100,
+				});
+				hasOverviewRef.current = true;
+				setProjects(page.data);
+				setSelectedProjectId((prev) =>
+					prev && page.data.some((p) => p.projectId === prev)
+						? prev
+						: (page.data[0]?.projectId ?? ""),
+				);
+				if (canInvoke) {
+					const ws = await sdk.projectforge.listWorkspaces(clientId);
+					setWorkspaces(ws);
+				}
+			} catch (cause) {
+				setError(apiErrorMessage(cause, "加载机器 ProjectForge 数据失败"));
+			} finally {
+				if (!silent) setLoading(false);
 			}
-			if (canInvoke) {
-				const ws = await sdk.projectforge.listWorkspaces(clientId);
-				setWorkspaces(ws);
-			}
-		} catch (cause) {
-			setError(apiErrorMessage(cause, "加载机器 ProjectForge 数据失败"));
-		} finally {
-			setLoading(false);
-		}
-	}, [sdk, clientId, canInvoke, selectedProjectId]);
+		},
+		[sdk, clientId, canInvoke],
+	);
 
 	useEffect(() => {
-		void loadOverview();
+		hasOverviewRef.current = false;
+		void loadOverview({ silent: false });
 	}, [loadOverview]);
 
 	const loadProjectDetail = useCallback(
-		async (projectId: string) => {
+		async (projectId: string, options?: { silent?: boolean }) => {
+			const seq = ++detailReqSeqRef.current;
 			if (!projectId || !canInvoke) {
 				setProjectDetail(null);
+				setDetailLoading(false);
 				return;
 			}
-			setDetailLoading(true);
+			const silent = options?.silent ?? false;
+			if (!silent) setDetailLoading(true);
 			setActionErr(null);
 			try {
 				const res = (await sdk.projectforge.invoke(clientId, "GetProject", {
 					projectId,
 					limit: 30,
 				})) as GetProjectPayload;
-				setProjectDetail(res);
+				if (seq === detailReqSeqRef.current) {
+					setProjectDetail(res);
+				}
 			} catch (cause) {
-				setActionErr(apiErrorMessage(cause, "读取工程详情失败"));
+				if (seq === detailReqSeqRef.current) {
+					setActionErr(apiErrorMessage(cause, "读取工程详情失败"));
+				}
 			} finally {
-				setDetailLoading(false);
+				if (seq === detailReqSeqRef.current && !silent) {
+					setDetailLoading(false);
+				}
 			}
 		},
 		[sdk, clientId, canInvoke],
 	);
+
+	async function handleRefresh() {
+		setRefreshing(true);
+		try {
+			await Promise.all([
+				loadOverview({ silent: true }),
+				selectedProjectId
+					? loadProjectDetail(selectedProjectId, { silent: true })
+					: Promise.resolve(),
+			]);
+		} finally {
+			setRefreshing(false);
+		}
+	}
 
 	useEffect(() => {
 		if (selectedProjectId) {
@@ -483,8 +517,14 @@ export function MachineProjectForgePanel({
 							</Button>
 						</>
 					)}
-					<Button size="sm" variant="outline" onClick={loadOverview}>
-						<RefreshCw className="size-3.5" />
+					<Button
+						size="sm"
+						variant="outline"
+						aria-label="刷新"
+						disabled={refreshing || busy}
+						onClick={handleRefresh}
+					>
+						<RefreshCw className={`size-3.5${refreshing ? " animate-spin" : ""}`} />
 					</Button>
 				</div>
 			</div>
