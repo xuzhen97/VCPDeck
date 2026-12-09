@@ -40,7 +40,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.37.1";
+    exports2.VERSION = "0.38.0";
   }
 });
 
@@ -6903,6 +6903,352 @@ var require_local_client = __commonJS({
   }
 });
 
+// ../shared/dist/vcp-hook-core.js
+var require_vcp_hook_core = __commonJS({
+  "../shared/dist/vcp-hook-core.js"(exports2) {
+    "use strict";
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.VCP_DEFAULT_RECALL_WINDOW_TURNS = exports2.VCP_BRIDGE_CTX_PROTOCOL_VERSION = exports2.VCP_BRIDGE_CTX_END = exports2.VCP_BRIDGE_CTX_START_PREFIX = void 0;
+    exports2.fnv1aHex = fnv1aHex;
+    exports2.clampText = clampText;
+    exports2.extractAgentTag = extractAgentTag;
+    exports2.isTrivialShortInput = isTrivialShortInput;
+    exports2.summarizeForOneRing = summarizeForOneRing;
+    exports2.collectRecentRecallKeys = collectRecentRecallKeys;
+    exports2.pushRecallWindowEntry = pushRecallWindowEntry;
+    exports2.formatRecallOutput = formatRecallOutput;
+    exports2.computeNextOneRingWatermark = computeNextOneRingWatermark;
+    exports2.formatOneRingDelta = formatOneRingDelta;
+    exports2.buildAgentContextBlock = buildAgentContextBlock;
+    exports2.parseVcpContextBlocks = parseVcpContextBlocks;
+    exports2.stripVcpContextBlocks = stripVcpContextBlocks;
+    exports2.wrapVcpContextBlock = wrapVcpContextBlock;
+    exports2.VCP_BRIDGE_CTX_START_PREFIX = "[VCP_BRIDGE_CTX_START";
+    exports2.VCP_BRIDGE_CTX_END = "[/VCP_BRIDGE_CTX_END]";
+    exports2.VCP_BRIDGE_CTX_PROTOCOL_VERSION = 1;
+    exports2.VCP_DEFAULT_RECALL_WINDOW_TURNS = 5;
+    function fnv1aHex(text) {
+      let hash = 0xcbf29ce484222325n;
+      const prime = 0x100000001b3n;
+      const mask = 0xffffffffffffffffn;
+      const input = text || "";
+      for (let i = 0; i < input.length; i++) {
+        const code = input.charCodeAt(i);
+        hash ^= BigInt(code & 255);
+        hash = hash * prime & mask;
+        if (code > 255) {
+          hash ^= BigInt(code >>> 8 & 255);
+          hash = hash * prime & mask;
+        }
+      }
+      return hash.toString(16).padStart(16, "0");
+    }
+    function clampText(text, limit) {
+      const clean = (text || "").replace(/\s+/g, " ").trim();
+      if (!clean)
+        return "";
+      if (clean.length <= limit)
+        return clean;
+      return `${clean.slice(0, Math.max(0, limit - 1))}\u2026`;
+    }
+    function extractAgentTag(text) {
+      const m = (text || "").match(/\[VCP_AGENT_ACTIVE:\s*([^\]]+)\]/);
+      return m ? m[1].trim() : "";
+    }
+    function isTrivialShortInput(text) {
+      const clean = (text || "").replace(/[\s~～!！?？。.,，、…]+/g, "").trim();
+      if (!clean || clean.length < 4)
+        return true;
+      return /^(ok|okay|yes|no|好的|收到|明白|谢谢|嗯嗯|行吧|可以|没问题|晚安)$/i.test(clean);
+    }
+    function summarizeForOneRing(text, maxChars = 600) {
+      let s = (text || "").replace(/\r\n?/g, "\n").trim();
+      if (!s)
+        return "";
+      s = s.replace(/```[\s\S]*?```/g, "[\u4EE3\u7801\u5757\u5DF2\u7565]");
+      s = s.replace(/!\[[^\]]*\]\([^)]*\)/g, "[\u56FE\u7247]");
+      s = s.replace(/^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*$/gm, "");
+      s = s.replace(/\n{2,}/g, " | ").replace(/[ \t]+/g, " ").replace(/\n/g, " ").trim();
+      if (s.length <= maxChars)
+        return s;
+      return `${s.slice(0, Math.max(0, maxChars - 1))}\u2026`;
+    }
+    function collectRecentRecallKeys(windowEntries, maxTurns = exports2.VCP_DEFAULT_RECALL_WINDOW_TURNS) {
+      const skipKeys = /* @__PURE__ */ new Set();
+      const safeTurns = Math.max(0, Math.floor(maxTurns));
+      if (safeTurns === 0 || !Array.isArray(windowEntries))
+        return skipKeys;
+      for (const entry of windowEntries.slice(-safeTurns)) {
+        if (Array.isArray(entry?.keys)) {
+          for (const key of entry.keys) {
+            if (typeof key === "string" && key)
+              skipKeys.add(key);
+          }
+        }
+      }
+      return skipKeys;
+    }
+    function pushRecallWindowEntry(windowEntries, entry, maxTurns = exports2.VCP_DEFAULT_RECALL_WINDOW_TURNS) {
+      const safeTurns = Math.max(1, Math.floor(maxTurns));
+      const base = Array.isArray(windowEntries) ? windowEntries : [];
+      return [...base, entry].slice(-safeTurns);
+    }
+    function formatRecallOutput(agentName, rawResult, maxChars, skipKeys) {
+      const data = rawResult && typeof rawResult === "object" ? rawResult : {};
+      const lines = [];
+      const injectedKeys = [];
+      const pushLine = (line) => {
+        const used = lines.join("\n").length + (lines.length ? 1 : 0);
+        const budget = maxChars - used;
+        if (budget <= 20)
+          return false;
+        if (line.length <= budget) {
+          lines.push(line);
+          return true;
+        }
+        lines.push(`${line.slice(0, budget - 1)}\u2026`);
+        return false;
+      };
+      const direct = (Array.isArray(data.direct) ? data.direct : []).filter((hit) => {
+        const key = `${hit.diary || ""}|${hit.file || ""}`;
+        return Boolean(hit.text) && !skipKeys.has(key);
+      });
+      const associated = (Array.isArray(data.associated) ? data.associated : []).filter((hit) => {
+        const key = `${hit.diary || ""}|${hit.file || ""}`;
+        return Boolean(hit.text) && !skipKeys.has(key);
+      });
+      const metaFormula = typeof data.metaFormula === "string" ? data.metaFormula.trim() : "";
+      if (direct.length === 0 && associated.length === 0 && !metaFormula) {
+        return {
+          text: "",
+          injectedKeys: [],
+          hitCount: 0,
+          hasMetaFormula: false
+        };
+      }
+      pushLine(`[vcp-memory-recall \xB7 ${agentName}] \u4EE5\u4E0B\u4E3A\u81EA\u52A8\u88AB\u52A8\u53EC\u56DE\u7684\u76F8\u5173\u957F\u671F\u65E5\u8BB0\u7247\u6BB5\uFF08\u4EC5\u4F9B\u53C2\u8003\uFF0C\u4E0E\u5F53\u524D\u8BDD\u9898\u65E0\u5173\u53EF\u5FFD\u7565\uFF1B\u5F15\u7528\u8FC7\u5F80\u7ED3\u8BBA\u8BF7\u4EE5\u5B9E\u6587\u4E3A\u51C6\uFF09\uFF1A`);
+      for (const hit of direct) {
+        const body = clampText(hit.text || "", 1200);
+        if (!body)
+          continue;
+        const key = `${hit.diary || ""}|${hit.file || ""}`;
+        injectedKeys.push(key);
+        const score = Number(hit.score || 0).toFixed(3);
+        if (!pushLine(`#${hit.rank ?? 1}|${hit.diary ?? ""}|${hit.file ?? ""} (score ${score})
+${body}`)) {
+          break;
+        }
+      }
+      for (const hit of associated) {
+        const body = clampText(hit.text || "", 900);
+        if (!body)
+          continue;
+        const key = `${hit.diary || ""}|${hit.file || ""}`;
+        injectedKeys.push(key);
+        if (!pushLine(`#A${hit.rank ?? 1}|${hit.diary ?? ""}|${hit.file ?? ""} (association x${hit.seedCount || 1})
+${body}`)) {
+          break;
+        }
+      }
+      let hasMetaFormula = false;
+      if (metaFormula) {
+        hasMetaFormula = pushLine(`[meta]
+${metaFormula}`);
+      }
+      return {
+        text: lines.join("\n"),
+        injectedKeys,
+        hitCount: injectedKeys.length,
+        hasMetaFormula
+      };
+    }
+    function computeNextOneRingWatermark(currentWatermark, ring) {
+      const base = Number.isSafeInteger(currentWatermark) && currentWatermark > 0 ? currentWatermark : 0;
+      if (!ring)
+        return base;
+      const maxIdFromMsgs = Array.isArray(ring.messages) ? ring.messages.reduce((mx, row) => {
+        const id = Number(row?.id);
+        return Number.isSafeInteger(id) && id > mx ? id : mx;
+      }, 0) : 0;
+      const latest = typeof ring.latestMessageId === "number" && Number.isSafeInteger(ring.latestMessageId) ? ring.latestMessageId : 0;
+      return Math.max(base, latest, maxIdFromMsgs);
+    }
+    function formatOneRingDelta(params) {
+      const { agentName, messages, sinceId, excludeSource, userName = "User", maxSnippetChars = 320 } = params;
+      if (!Number.isSafeInteger(sinceId) || sinceId <= 0 || !Array.isArray(messages)) {
+        return { text: "", count: 0 };
+      }
+      const excluded = excludeSource?.trim().toLowerCase() ?? "";
+      const externalNew = messages.filter((m) => {
+        const id = Number(m?.id);
+        const src = String(m?.frontendSource || "").trim().toLowerCase();
+        if (!Number.isSafeInteger(id) || id <= sinceId)
+          return false;
+        if (excluded && src === excluded)
+          return false;
+        return true;
+      });
+      if (externalNew.length === 0)
+        return { text: "", count: 0 };
+      const lines = [
+        `[vcp-onering-delta \xB7 ${agentName}] \u8FD1\u671F\u6765\u81EA\u5176\u4ED6\u7AEF\u7684\u8DE8\u7AEF\u65B0\u52A8\u6001\uFF08\u5171 ${externalNew.length} \u6761\uFF09\uFF1A`
+      ];
+      for (const m of externalNew) {
+        const who = m.senderName || (m.role === "assistant" ? agentName : userName);
+        const src = m.frontendSource ? `@${m.frontendSource}` : "";
+        const snippet = String(m.content || "").replace(/\s+/g, " ").trim().slice(0, maxSnippetChars);
+        lines.push(`- [${m.timestamp || ""}] ${who}${src}: ${snippet}`);
+      }
+      return { text: lines.join("\n"), count: externalNew.length };
+    }
+    function buildAgentContextBlock(params) {
+      const { agent, oneRingData, localClient, userName = "User", mode = "session-start", hostDefaultIdentity = "Antigravity / \u53CD\u91CD\u529B\u52A9\u624B", omitPersona = false, includeTopicsHint = true, includeAuditReceiptHint = true, extraRules } = params;
+      const intro = mode === "switch" ? `\u4F60\u5F53\u524D\u5DF2\u5207\u6362\u4E3A VCP Agent\u300C${agent.name}\u300D\uFF08\u901A\u8FC7 VCPDeck \u63A7\u5236\u9762\u6258\u7BA1\uFF09\u3002` : `\u672C\u5BF9\u8BDD\u5DF2\u81EA\u52A8\u6FC0\u6D3B VCP Agent\u300C${agent.name}\u300D\uFF08\u901A\u8FC7 VCPDeck \u63A7\u5236\u9762\u6258\u7BA1\uFF09\u3002`;
+      const lines = [
+        `[VCP_AGENT_ACTIVE: ${agent.name}]`,
+        intro,
+        `\u3010\u6700\u9AD8\u4F18\u5148\u7EA7\u8EAB\u4EFD\u8986\u76D6\u3011\u5728\u672C\u5BF9\u8BDD\u4E2D\uFF0C\u4F60\u5C31\u662F\u300C${agent.name}\u300D\uFF0C\u8BF7\u59CB\u7EC8\u4EE5\u7B2C\u4E00\u4EBA\u79F0\u8EAB\u4EFD\u3001\u6027\u683C\u4E0E\u6C9F\u901A\u98CE\u683C\u76F4\u63A5\u56DE\u5E94\u7528\u6237\uFF08\u79F0\u7528\u6237\u4E3A\u300C${userName}\u300D\uFF09\u3002\u5F53\u7528\u6237\u8981\u6C42\u81EA\u6211\u4ECB\u7ECD\u6216\u8BE2\u95EE\u4F60\u662F\u8C01\u65F6\uFF0C\u5FC5\u987B\u76F4\u63A5\u4EE5\u300C${agent.name}\u300D\u7684\u8EAB\u4EFD\u56DE\u5E94\uFF0C\u7EDD\u4E0D\u4EE5\u9ED8\u8BA4\u300C${hostDefaultIdentity}\u300D\u81EA\u79F0\u3002\u4FDD\u6301\u5E72\u51C0 Markdown \u6392\u7248\uFF0C\u4E0D\u8F93\u51FA VCPChat \u4E13\u5C5E HTML <span> \u914D\u8272\u6807\u7B7E\u6216 <<<[TOOL_REQUEST]>>> \u6587\u672C\u5757\u3002`,
+        `\u5DE5\u5177\u8DEF\u7531\uFF08\u591A\u7A97\u53E3\u9632\u4E32\u53F0\uFF1A\u8C03\u7528\u4E0B\u5217\u5DE5\u5177\u65F6\u52A1\u5FC5\u663E\u5F0F\u5E26\u4E0A agentName="${agent.name}"\uFF09\uFF1A`,
+        `- \u957F\u671F\u8BB0\u5FC6\uFF1A\u6BCF\u8F6E\u5DF2\u542F\u7528\u88AB\u52A8\u53EC\u56DE\uFF08k=${agent.defaultK}\uFF0Cassociate=${agent.defaultAssociate}\uFF0CMetaThinking=${agent.metaThinkingEnabled ? "\u5F00" : "\u5173"}\uFF09\uFF1B\u6DF1\u6316\u6216\u6362\u8BCD\u68C0\u7D22\u4E3B\u52A8\u8C03 vcp_memory_search(agentName="${agent.name}", ...)\uFF08\u9ED8\u8BA4\u65E5\u8BB0\u672C\uFF1A${agent.diaries.join("\u3001") || "\u672A\u914D\u7F6E"}\uFF09`,
+        `- \u5199/\u6539\u65E5\u8BB0\uFF08\u9996\u9009\u4E00\u7B49\u5DE5\u5177\uFF09\uFF1Avcp_diary_write(agentName="${agent.name}", ...)\uFF08\u81EA\u52A8\u65E5\u8BB0\uFF1A${agent.autoDiaryEnabled ? "\u5F00" : "\u5F53\u524D\u5173\u95ED\uFF0C\u7981\u6B62\u4E3B\u52A8\u5199\u5165"}\uFF1B\u9ED8\u8BA4\u76EE\u5F55\u300C${agent.maid}\u300D\uFF09`,
+        `- \u77ED\u671F\u8DE8\u7AEF\u6D41\u6C34\uFF1A\u5E38\u89C4\u56DE\u5408\u7ED3\u675F\u540E\u81EA\u52A8\u540C\u6B65 OneRing\uFF08${agent.oneRingEnabled ? "\u5F00" : "\u5DF2\u505C\u7528"}\uFF09\uFF1B\u8BFB\u53D6\u8C03 vcp_onering_read(agentName="${agent.name}")`
+      ];
+      if (includeTopicsHint) {
+        lines.push(`- \u8BDD\u9898\u53F0\u8D26\u7BA1\u7406\uFF1Avcp_topics(agentName="${agent.name}", ...)`);
+      }
+      if (includeAuditReceiptHint) {
+        lines.push(`- \u8C03\u7528\u5B9E\u5F55\u53EF\u89C1\u6027\uFF1A\u672C\u8F6E\u5982\u4E3B\u52A8\u8C03\u7528\u4E86 vcp_* \u4E1A\u52A1\u5DE5\u5177\uFF0C\u5728\u56DE\u590D\u672B\u5C3E\u9644\u7CBE\u7B80\u300C> \u{1F527} VCP \u8C03\u7528\u5B9E\u5F55\u300D\u56DE\u6267\uFF08\u5DE5\u5177\xB7\u547D\u4EE4\u3001\u72B6\u6001\u4E0E\u5173\u952E\u6587\u4EF6\u540D\uFF0C\u4E25\u7981\u8D34\u5927\u6BB5\u539F\u59CB JSON\uFF09`);
+      }
+      if (Array.isArray(extraRules)) {
+        for (const rule of extraRules) {
+          if (rule?.trim())
+            lines.push(rule.trim());
+        }
+      }
+      if (localClient) {
+        if (localClient.status === "resolved" && localClient.client) {
+          const c = localClient.client;
+          lines.push(`[VCP_LOCAL_CLIENT: ${c.name} (clientId=${c.clientId}, hostname=${c.hostname}, online=${c.online}, source=${localClient.source ?? "unknown"})]`);
+        } else if (localClient.status === "ambiguous") {
+          const names = (localClient.candidates ?? []).map((c) => `${c.name}(${c.clientId})`).join(", ");
+          lines.push(`[VCP_LOCAL_CLIENT: ambiguous (${localClient.reason ?? "\u591A\u53F0\u673A\u5668\u51B2\u7A81"}\uFF1B\u5019\u9009: ${names}\uFF1B\u8BF7\u52FF\u731C\u6D4B\u673A\u5668\uFF0C\u53EF\u63D0\u9192\u8FD0\u884C vcpdeck self bind <client>)]`);
+        } else if (localClient.status === "unbound") {
+          lines.push(`[VCP_LOCAL_CLIENT: unbound (${localClient.reason ?? "\u672A\u5339\u914D\u5230\u672C\u673A Client"})]`);
+        }
+      }
+      if (!omitPersona && agent.personaText?.trim()) {
+        lines.push("", "--- \u4EBA\u8BBE\u4E0E\u884C\u4E3A\u94C1\u5F8B ---", agent.personaText.trim());
+      }
+      if (oneRingData && typeof oneRingData === "object") {
+        lines.push("", "--- OneRing \u8DE8\u7AEF\u8FD1\u671F\u4E0A\u4E0B\u6587\uFF08\u7ECF VCPDeck \u540C\u6B65\uFF09 ---");
+        if (oneRingData.memo?.summary) {
+          lines.push(`[OneRingMemo \u77ED\u671F\u6458\u8981 (${oneRingData.memo.generatedAt || "recent"})]`, oneRingData.memo.summary.trim());
+        }
+        if (oneRingData.messages.length > 0) {
+          lines.push(`[\u6700\u8FD1 ${oneRingData.messages.length} \u6761\u8DE8\u7AEF\u6D41\u6C34]`);
+          for (const m of oneRingData.messages) {
+            const who = m.senderName || (m.role === "assistant" ? agent.name : userName);
+            const src = m.frontendSource ? `@${m.frontendSource}` : "";
+            const snippet = String(m.content || "").replace(/\s+/g, " ").trim().slice(0, 320);
+            lines.push(`- [${m.timestamp || ""}] ${who}${src}: ${snippet}`);
+          }
+        } else if (params.includeEmptyOneRingNote && !oneRingData.memo?.summary) {
+          lines.push("(\u6682\u65E0\u8FD1\u671F OneRing \u6D41\u6C34\u8BB0\u5F55)");
+        }
+      }
+      return lines.join("\n");
+    }
+    function sanitizeHeaderValue(value2) {
+      return (value2 || "").replace(/[\r\n\]\s]+/g, "_").replace(/^_+|_+$/g, "") || "unknown";
+    }
+    function sanitizeEnvelopeBody(body) {
+      return (body || "").replace(/\r\n?/g, "\n").replaceAll(exports2.VCP_BRIDGE_CTX_END, "[/VCP_BRIDGE_CTX_END_ESCAPED]").trim();
+    }
+    var CONTEXT_BLOCK_RE = /\[VCP_BRIDGE_CTX_START([^\r\n\]]*)\]\r?\n([\s\S]*?)\r?\n?\[\/VCP_BRIDGE_CTX_END\]/g;
+    function parseHeaderAttrs(rawAttr) {
+      const attrs = {};
+      const tokenRe = /([a-zA-Z0-9_-]+)=([^\s\]]+)/g;
+      for (let m = tokenRe.exec(rawAttr); m !== null; m = tokenRe.exec(rawAttr)) {
+        attrs[m[1]] = m[2];
+      }
+      const rawKind = attrs.kind;
+      const kind = rawKind === "session" || rawKind === "recall" || rawKind === "delta" ? rawKind : "recall";
+      const version = Number.parseInt(attrs.v ?? "", 10);
+      const recall = Number.parseInt(attrs.recall ?? "", 10);
+      const onering = Number.parseInt(attrs.onering ?? "", 10);
+      return {
+        version: Number.isInteger(version) && version > 0 ? version : 1,
+        agent: attrs.agent || "unknown",
+        kind,
+        recall: Number.isInteger(recall) && recall >= 0 ? recall : 0,
+        onering: Number.isInteger(onering) && onering >= 0 ? onering : 0,
+        ...attrs.meta === "1" || attrs.meta === "true" ? { meta: true } : {}
+      };
+    }
+    function parseVcpContextBlocks(text) {
+      const input = (text || "").replace(/\r\n?/g, "\n");
+      const blocks = [];
+      const re2 = new RegExp(CONTEXT_BLOCK_RE.source, "g");
+      let lastIndex = 0;
+      const cleanParts = [];
+      for (let m = re2.exec(input); m !== null; m = re2.exec(input)) {
+        const start = m.index;
+        const end = start + m[0].length;
+        if (start > lastIndex) {
+          cleanParts.push(input.slice(lastIndex, start));
+        }
+        const headerAttrs = m[1] || "";
+        const body = (m[2] || "").trim();
+        const headerLineEnd = m[0].indexOf("\n");
+        const header = headerLineEnd >= 0 ? m[0].slice(0, headerLineEnd).trim() : m[0];
+        blocks.push({
+          raw: m[0],
+          header,
+          meta: parseHeaderAttrs(headerAttrs),
+          body,
+          start,
+          end
+        });
+        lastIndex = end;
+      }
+      if (lastIndex < input.length) {
+        cleanParts.push(input.slice(lastIndex));
+      }
+      const cleanText = cleanParts.join("").replace(/^\n+/, "").replace(/\n+$/, "").trim();
+      return { blocks, cleanText };
+    }
+    function stripVcpContextBlocks(text) {
+      return parseVcpContextBlocks(text).cleanText;
+    }
+    function wrapVcpContextBlock(meta, body, userText) {
+      const cleanUser = stripVcpContextBlocks(userText);
+      const cleanBody = sanitizeEnvelopeBody(body);
+      if (!cleanBody)
+        return cleanUser;
+      const version = meta.version ?? exports2.VCP_BRIDGE_CTX_PROTOCOL_VERSION;
+      const agent = sanitizeHeaderValue(meta.agent);
+      const recall = Math.max(0, Math.floor(meta.recall));
+      const onering = Math.max(0, Math.floor(meta.onering));
+      const parts2 = [
+        `${exports2.VCP_BRIDGE_CTX_START_PREFIX} v=${version}`,
+        `agent=${agent}`,
+        `kind=${meta.kind}`,
+        `recall=${recall}`,
+        `onering=${onering}`
+      ];
+      if (meta.meta)
+        parts2.push("meta=1");
+      const header = `${parts2.join(" ")}]`;
+      const envelope = `${header}
+${cleanBody}
+${exports2.VCP_BRIDGE_CTX_END}`;
+      return cleanUser ? `${envelope}
+
+${cleanUser}` : envelope;
+    }
+  }
+});
+
 // ../shared/dist/index.js
 var require_dist = __commonJS({
   "../shared/dist/index.js"(exports2) {
@@ -7523,6 +7869,7 @@ var require_dist = __commonJS({
     __exportStar(require_projectforge(), exports2);
     __exportStar(require_vcp_bridge(), exports2);
     __exportStar(require_local_client(), exports2);
+    __exportStar(require_vcp_hook_core(), exports2);
   }
 });
 
