@@ -4,6 +4,30 @@
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-09
+
+### Added
+
+- **Gemini Web 三段 Hook 浏览器扩展 `@vcpdeck/browser-bridge`（[ADR-0079](docs/adr/0079-browser-hook-extension-for-gemini-web.md)）**：
+  - 新增 [`packages/browser-bridge`](packages/browser-bridge/package.json)（Chrome MV3 + TypeScript + esbuild，见 [`browser-hook-extension.md`](docs/design/browser-hook-extension.md)），构建产出可直接「加载已解压」的 `dist/unpacked` 与分发用 `dist/vcpdeck-browser-bridge.zip`，**不纳入 universal Release 构件**；
+  - Stage 1/2 [`PreSendController`](packages/browser-bridge/src/content/pre-send.ts)：拦截发送点击 / Enter（`Shift+Enter` 与 IME `isComposing` / `keyCode229` 一律放行），防双发，3.5 秒（首轮 4.5 秒）Fail-Open 看门狗，注入失败回退原草稿，`Esc` 或胶囊按钮可中止本次注入；
+  - 上下文以 `[VCP_BRIDGE_CTX_START]…[/VCP_BRIDGE_CTX_END]` 定界块注入，[`ContextFoldRenderer`](packages/browser-bridge/src/content/context-folder.ts) 折叠为单行徽章（`data-vcp-folded` 幂等），[`FloatingPill`](packages/browser-bridge/src/content/floating-pill.ts) 以 Shadow DOM 胶囊展示灰 / 绿 / 黄 / 红与脉冲状态；
+  - Stage 4 [`TurnEndObserver`](packages/browser-bridge/src/content/turn-end.ts)：历史页基线锁防重放、1200ms 稳定防抖跨越原生 MCP 工具多步停顿、剥离定界块防回声、脱水回写 OneRing 并推进 `lastSeenOneRingId`；
+  - `/app → /app/<convId>` 会话迁移（250ms 轮询 + 15 秒窗口）同步绑定与水位，会话记录 200 条 LRU；
+  - Service Worker 独占静态 Bearer，content script 不接触令牌；Popup 校验 Server Origin 并按域申请 `optional_host_permissions`。
+
+### Changed
+
+- **提取跨宿主 Hook 纯内核 [`packages/shared/src/vcp-hook-core.ts`](packages/shared/src/vcp-hook-core.ts)**：
+  - 零 `node:` 依赖，同一份实现可运行于 Chrome MV3 Service Worker 与 Node；
+  - 提供 `fnv1aHex`、`clampText`、`isTrivialShortInput`、`summarizeForOneRing`、5 轮滑窗去重、`computeNextOneRingWatermark` / `formatOneRingDelta` 水位式增量推送；
+  - [`@vcpdeck/agy-plugin`](packages/agy-plugin/package.json) 的 [`context-builder`](packages/agy-plugin/src/core/context-builder.ts) / [`transcript-parser`](packages/agy-plugin/src/core/transcript-parser.ts) / [`pre-invocation-hook`](packages/agy-plugin/src/hooks/pre-invocation-hook.ts) 改为委托该内核，导出签名不变，单测零回归。
+
+### Fixed
+
+- **放行 MCP OAuth2 令牌调用 VCP Bridge 业务工具**：
+  - 移除 [`VcpBridgeService`](packages/server/src/vcp-bridge/vcp-bridge.service.ts) 六个业务方法（`listAgents` / `getAgent` / `searchMemory` / `writeDiary` / `readOneRing` / `recordOneRing`）上的 `assertNotOAuthRestricted`，使 Gemini 自定义应用经 `/api/mcp/:profile` 使用 OAuth2 令牌调用 `vcp_*` 与静态 Bearer 同权；
+  - `getConfig` 读取限制与全部管理/配置接口的 `requireAdmin` 门禁保持不变；[`McpCatalogService.invokeResolvedTool`](packages/server/src/mcp/mcp-catalog.service.ts) 补 `oauthProfileSlug` 透传。
 ## [0.37.1] - 2026-12-08
 
 ### Fixed
