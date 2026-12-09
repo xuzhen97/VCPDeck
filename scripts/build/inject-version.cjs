@@ -18,7 +18,7 @@ if (!version || !/^\d+\.\d+\.\d+$/.test(version)) {
 }
 
 try {
-	const packageNames = ["shared", "sdk", "cli", "vcp-plugin", "agy-plugin"];
+	const packageNames = ["shared", "sdk", "cli", "vcp-plugin", "agy-plugin", "browser-bridge"];
 	for (const name of packageNames) {
 		const target = path.resolve(__dirname, `../../packages/${name}/package.json`);
 		const manifest = JSON.parse(fs.readFileSync(target, "utf8"));

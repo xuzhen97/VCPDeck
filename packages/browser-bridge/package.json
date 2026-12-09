@@ -1,6 +1,6 @@
 {
   "name": "@vcpdeck/browser-bridge",
-  "version": "0.37.1",
+  "version": "0.38.0",
   "private": true,
   "type": "module",
   "description": "面向 Gemini Web 原生 MCP 的极薄 VCPDeck 浏览器 Hook 扩展（ADR-0079）",
