@@ -1,7 +1,13 @@
 #!/usr/bin/env node
 /** VCPDeck Client 一键卸载器：只清理本机 Client，不触碰 Server 数据。 */
 const { execFileSync, spawnSync } = require("node:child_process");
-const { existsSync, readFileSync, rmSync } = require("node:fs");
+const {
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} = require("node:fs");
 const { homedir, platform, userInfo } = require("node:os");
 const { dirname, join, parse, resolve } = require("node:path");
 const { stdin, stdout } = require("node:process");
@@ -218,14 +224,19 @@ const WIN_PUBLIC_POINTER_PATH = "C:\\ProgramData\\VCPDeck\\public-client.json";
  * adapter 可注入（dryRun 不真实落盘/执行），供测试验证顺序与 fail closed。
  */
 function uninstallSystemClient(adapter) {
-	const statePath = join(WIN_SYSTEM_ROOT, "Client", "install-state.json");
+	const systemRoot = adapter.systemRoot || WIN_SYSTEM_ROOT;
+	const clientIdPath = adapter.systemRoot ? join(systemRoot, "client-id") : WIN_CLIENT_ID_PATH;
+	const publicPointerPath = adapter.systemRoot
+		? join(systemRoot, "public-client.json")
+		: WIN_PUBLIC_POINTER_PATH;
+	const statePath = join(systemRoot, "Client", "install-state.json");
 	const state = adapter.readJson(statePath);
 	if (!state || typeof state !== "object") throw new Error(`未找到系统级 Client 安装状态: ${statePath}`);
 	if (state.version !== STATE_VERSION) throw new Error("Client 安装状态版本不受支持");
 	const appDir = typeof state.appDir === "string" ? resolve(state.appDir) : null;
 	const root = require("node:path").parse(appDir || "").root;
 	const normalizedAppDir = (appDir || "").replace(/\\/g, "/").toLowerCase();
-	const normalizedRoot = WIN_SYSTEM_ROOT.replace(/\\/g, "/").toLowerCase();
+	const normalizedRoot = systemRoot.replace(/\\/g, "/").toLowerCase();
 	if (!appDir || appDir === root || !normalizedAppDir.startsWith(`${normalizedRoot}/`)) {
 		throw new Error(`拒绝卸载危险 appDir: ${appDir || "未知"}`);
 	}
@@ -248,18 +259,18 @@ function uninstallSystemClient(adapter) {
 	adapter.spawn("schtasks.exe", ["/Delete", "/TN", WIN_SYSTEM_TASK, "/F"]);
 	// Client ID 原子保留到 ProgramData 固定路径，身份权威不随运行目录删除。
 	if (!adapter.dryRun) {
-		mkdirSync(WIN_SYSTEM_ROOT, { recursive: true });
-		writeFileSync(WIN_CLIENT_ID_PATH, state.clientId.trim(), { mode: 0o600 });
+		mkdirSync(systemRoot, { recursive: true });
+		writeFileSync(clientIdPath, state.clientId.trim(), { mode: 0o600 });
 	} else {
-		adapter.writeFile(state.clientId, WIN_CLIENT_ID_PATH);
+		adapter.writeFile(state.clientId, clientIdPath);
 	}
-	adapter.icacls(WIN_CLIENT_ID_PATH);
+	adapter.icacls(clientIdPath);
 	adapter.rm(appDir);
-	adapter.rm(WIN_PUBLIC_POINTER_PATH);
+	adapter.rm(publicPointerPath);
 	return {
 		removed: true,
 		appDir,
-		clientIdPreservedAt: WIN_CLIENT_ID_PATH,
+		clientIdPreservedAt: clientIdPath,
 	};
 }
 

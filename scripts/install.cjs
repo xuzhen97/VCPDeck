@@ -275,8 +275,13 @@ function resolveContainedPath(root, child, label) {
 	return target;
 }
 
-/** 从 zip staging 安装 Launcher；已有 Launcher 不覆盖。 */
-function installLauncherFromStaging(stagingDir, appDir, manifest) {
+/** 从 zip staging 安装 Launcher；默认保留已有 Launcher，universal 或 --force 时覆盖更新。 */
+function installLauncherFromStaging(
+	stagingDir,
+	appDir,
+	manifest,
+	{ overwrite = false } = {},
+) {
 	const launcherDir = resolveContainedPath(
 		stagingDir,
 		manifest.launcher.dir,
@@ -298,7 +303,12 @@ function installLauncherFromStaging(stagingDir, appDir, manifest) {
 	);
 	mkdirSync(dirname(target), { recursive: true });
 	if (existsSync(target)) {
-		console.log(`[install] Launcher 已存在，保留: ${target}`);
+		if (!overwrite) {
+			console.log(`[install] Launcher 已存在，保留: ${target}`);
+			return target;
+		}
+		cpSync(source, target, { force: true });
+		console.log(`[install] Launcher 已更新到 ${target}`);
 		return target;
 	}
 	cpSync(source, target, { force: false, errorOnExist: true });
@@ -334,7 +344,9 @@ function installFromStaging(stagingDir, { artifact, version, appDir, force }) {
 	if (!existsSync(join(artifactDir, "dist"))) {
 		fail(`zip 中缺少 ${artifact}/dist，构件不完整`);
 	}
-	installLauncherFromStaging(stagingDir, appDir, manifest);
+	installLauncherFromStaging(stagingDir, appDir, manifest, {
+		overwrite: Boolean(force || manifest.layout === "universal"),
+	});
 	const target = join(appDir, "apps", version);
 	if (existsSync(target) && !force) {
 		fail(`目标版本目录已存在: ${target}\n  如需覆盖请加 --force`);

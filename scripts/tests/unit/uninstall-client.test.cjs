@@ -8,7 +8,7 @@ const {
 	writeFileSync,
 	rmSync,
 } = require("node:fs");
-const { tmpdir } = require("node:os");
+const { homedir, tmpdir } = require("node:os");
 const { join } = require("node:path");
 const uninstall = require("../../uninstall-client.cjs");
 
@@ -211,8 +211,9 @@ test("非 Client 安装目录拒绝卸载", () => {
 });
 
 test("状态和 appDir 无效时拒绝删除危险路径", () => {
+	const home = homedir();
 	assert.throws(
-		() => uninstall.validateState({ version: 1, appDir: process.env.HOME }),
+		() => uninstall.validateState({ version: 1, appDir: home }),
 		/危险|appDir/,
 	);
 	assert.throws(
@@ -223,7 +224,7 @@ test("状态和 appDir 无效时拒绝删除危险路径", () => {
 		() =>
 			uninstall.validateState({
 				version: 1,
-				appDir: join(process.env.HOME, ".vcpdeck"),
+				appDir: join(home, ".vcpdeck"),
 			}),
 		/危险/,
 	);
@@ -233,4 +234,43 @@ test("公开卸载脚本不携带 Server Origin、PSK 或固定用户路径", ()
 	const source = readFileSync(join(__dirname, "../..", "uninstall-client.cjs"), "utf8");
 	assert.doesNotMatch(source, /VCPDECK_PSK|api\/client-installer|VCPDECK_SERVER/);
 	assert.doesNotMatch(source, /C:\\\\Users\\\\/);
+});
+
+test("Windows 系统级卸载（非 dryRun）真实创建目录并保留 client-id", () => {
+	const root = tempDir("vcpdeck-sys-uninstall-");
+	const appDir = join(root, "Client");
+	const clientId = "11111111-2222-3333-4444-555555555555";
+	try {
+		mkdirSync(appDir, { recursive: true });
+		writeFileSync(
+			join(appDir, "launcher.env"),
+			`VCPDECK_APP_DIR=${appDir}\nVCPDECK_ARTIFACT=client\n`,
+		);
+		writeFileSync(
+			join(appDir, "install-state.json"),
+			JSON.stringify({ version: 1, appDir, clientId }),
+		);
+		const removed = [];
+		const icaclsCalls = [];
+		const result = uninstall.uninstallSystemClient({
+			dryRun: false,
+			systemRoot: root,
+			readJson: (p) => JSON.parse(readFileSync(p, "utf8")),
+			readEnv: (p) => uninstall.readEnv(p),
+			spawn: () => ({ status: 0 }),
+			icacls: (p) => icaclsCalls.push(p),
+			rm: (p) => removed.push(p),
+			writeFile: () => {
+				throw new Error("非 dryRun 不应走 adapter.writeFile");
+			},
+		});
+		const preservedPath = join(root, "client-id");
+		assert.equal(result.removed, true);
+		assert.equal(result.clientIdPreservedAt, preservedPath);
+		assert.equal(readFileSync(preservedPath, "utf8"), clientId);
+		assert.deepEqual(icaclsCalls, [preservedPath]);
+		assert.deepEqual(removed, [appDir, join(root, "public-client.json")]);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
 });

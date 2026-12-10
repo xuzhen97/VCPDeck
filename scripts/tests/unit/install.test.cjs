@@ -467,6 +467,47 @@ test("installFromStaging 保留已有 Launcher", () => {
 	}
 });
 
+test("installFromStaging --force 或 universal 发布包会更新旧 Launcher 并执行新版 materialize", () => {
+	const dir = mkdtempSync(join(tmpdir(), "install-test-"));
+	try {
+		const staging = join(dir, "staging");
+		makeStaging(staging);
+		const appDir = join(dir, "app");
+		mkdirSync(join(appDir, "dist"), { recursive: true });
+		// 模拟不支持 materialize 的旧 Launcher（若未被覆盖就会直接抛错）
+		writeFileSync(
+			join(appDir, "dist", "main.js"),
+			'throw new Error("VCPDECK_ARTIFACT 必须为 server 或 client");\n',
+		);
+		// 新 Launcher 支持 materialize，记录收到参数后退出 0
+		const marker = join(dir, "materialized.json");
+		writeFileSync(
+			join(staging, "launcher", "dist", "main.js"),
+			`const fs = require("node:fs");\nif (process.argv[2] !== "materialize") process.exit(2);\nfs.writeFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(2)));\n`,
+		);
+		const manifestPath = join(staging, "manifest.json");
+		const manifest = JSON.parse(readFileSync(manifestPath, "utf-8"));
+		manifest.layout = "universal";
+		writeFileSync(manifestPath, JSON.stringify(manifest));
+
+		install.installFromStaging(staging, {
+			artifact: "client",
+			version: "1.2.3",
+			appDir,
+			force: false,
+		});
+
+		assert.equal(existsSync(marker), true);
+		const argv = JSON.parse(readFileSync(marker, "utf-8"));
+		assert.equal(argv[0], "materialize");
+		assert.ok(argv.includes("--artifact=client"));
+		assert.ok(argv.includes("--version=1.2.3"));
+		assert.match(readFileSync(join(appDir, "dist", "main.js"), "utf-8"), /materialize/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test("collectEnvArgs TTY 分支：回车用随机/默认值", async () => {
 	const { PassThrough } = require("node:stream");
 	const input = new PassThrough();
