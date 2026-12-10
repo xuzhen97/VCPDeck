@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-11
+
 ### Added
 
 - **统一领域事件总线（[ADR-0080](docs/adr/0080-domain-event-bus.md)）**：
