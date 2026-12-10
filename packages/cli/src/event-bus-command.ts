@@ -1,0 +1,624 @@
+import { readFile } from "node:fs/promises";
+import type {
+	CreateEventSubscriptionInput,
+	EventCondition,
+	EventDeliveryStatus,
+	EventSeverity,
+	EventTargetConfig,
+	EventTargetType,
+	PublishEventInput,
+	UpdateEventSubscriptionInput,
+} from "@vcpdeck/shared";
+import type { VcpDeckClient } from "@vcpdeck/sdk";
+import { parseCommandArgs, stringOption } from "./arguments.js";
+import { createAuthenticatedClient } from "./authenticated-client.js";
+import type { ConfigPaths } from "./config.js";
+import { resolveEnvironment } from "./environment.js";
+import { formatTable } from "./table.js";
+
+export interface EventBusCommandContext {
+	paths?: ConfigPaths;
+	processEnv?: NodeJS.ProcessEnv;
+	log?: (message: string) => void;
+}
+
+function hasHelp(argv: string[]): boolean {
+	return argv.includes("--help") || argv.includes("-h");
+}
+
+function eventUsage(): string {
+	return [
+		"领域事件总线（ADR-0080）:",
+		"  vcpdeck event emit <type> [--domain=<d>] [--source=<src>] [--severity=info|warn|critical]",
+		"      [--subject=<subj>] [--dedupe-key=<k>] [--idempotency-key=<k>] [--correlation-id=<id>]",
+		"      [--causation-id=<id>] [--hop=<n>] [--payload=<json> | --payload-file=<path>] [--env=<name>] [--json]",
+		"  vcpdeck event list [--domain=<d>] [--type=<t>] [--source=<src>] [--subject=<subj>]",
+		"      [--severity=info|warn|critical] [--since=<ISO>] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
+		"  vcpdeck event get <eventId> [--env=<name>] [--json]",
+		"  vcpdeck event sub list [--domain=<d>] [--target-type=a2a_agent|pull_queue|webhook] [--enabled|--disabled] [--env=<name>] [--json]",
+		"  vcpdeck event sub get <idOrName> [--env=<name>] [--json]",
+		"  vcpdeck event sub create <name> --topics=<a,b> --target-type=a2a_agent|pull_queue|webhook",
+		"      [--domain=<d>] [--condition=<json>] [--cooldown=<sec>] [--consecutive=<n>] [--ordered] [--max-attempts=<n>] [--disabled]",
+		"      [--agent-id=<id>] [--agent-placement-id=<id>] [--prompt=<tpl> | --prompt-file=<path>]",
+		"      [--lease=<sec>] [--url=<url>] [--secret=<sec>] [--headers=<json>] [--timeout-ms=<ms>] [--env=<name>] [--json]",
+		"  vcpdeck event sub update <idOrName> [--name=<new>] [--domain=<d>] [--topics=<a,b>] [--condition=<json>]",
+		"      [--cooldown=<sec>] [--consecutive=<n>] [--ordered|--unordered] [--max-attempts=<n>] [--enable|--disable]",
+		"      [--target-config=<json>] [--env=<name>] [--json]",
+		"  vcpdeck event sub delete <idOrName> [--env=<name>] [--json]",
+		"  vcpdeck event deliveries [--event-id=<id>] [--sub-id=<id>] [--status=<st>] [--target-type=<t>] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
+		"  vcpdeck event pull <queue> [--limit=<n>] [--lease=<sec>] [--consumer=<name>] [--env=<name>] [--json]",
+		"  vcpdeck event ack <deliveryId> [--summary=<text>] [--env=<name>] [--json]",
+		"  vcpdeck event nack <deliveryId> [--error=<text>] [--retry-after=<sec>] [--dead] [--env=<name>] [--json]",
+		"  vcpdeck event replay <deliveryId> [--env=<name>] [--json]",
+	].join("\n");
+}
+
+function parseIntOption(
+	options: Record<string, string | true>,
+	name: string,
+	allowZero = false,
+): number | undefined {
+	const raw = stringOption(options, name);
+	if (!raw) return undefined;
+	const n = Number.parseInt(raw, 10);
+	const min = allowZero ? 0 : 1;
+	if (!Number.isInteger(n) || n < min) {
+		throw new Error(`--${name} 必须是${allowZero ? "非负" : "正"}整数`);
+	}
+	return n;
+}
+
+function splitCsv(raw: string | undefined): string[] | undefined {
+	if (!raw) return undefined;
+	return raw
+		.split(/[,，]/)
+		.map((s) => s.trim())
+		.filter(Boolean);
+}
+
+async function parseJsonObjectOption(
+	options: Record<string, string | true>,
+	inlineKey: string,
+	fileKey?: string,
+): Promise<Record<string, unknown> | undefined> {
+	const rawInline = stringOption(options, inlineKey);
+	const filePath = fileKey ? stringOption(options, fileKey) : undefined;
+	if (rawInline && filePath) {
+		throw new Error(`--${inlineKey} 与 --${fileKey} 不能同时指定`);
+	}
+	const rawText = filePath
+		? await readFile(filePath, "utf8")
+		: rawInline;
+	if (!rawText) return undefined;
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(rawText);
+	} catch (err) {
+		throw new Error(
+			`--${filePath ? fileKey : inlineKey} 不是合法 JSON: ${(err as Error).message}`,
+		);
+	}
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+		throw new Error(`--${filePath ? fileKey : inlineKey} 必须是 JSON 对象`);
+	}
+	return parsed as Record<string, unknown>;
+}
+
+async function connectClient(
+	options: Record<string, string | true>,
+	context: EventBusCommandContext,
+): Promise<VcpDeckClient> {
+	const env = await resolveEnvironment({
+		environment:
+			stringOption(options, "env") ?? stringOption(options, "environment"),
+		server: stringOption(options, "server"),
+		username: stringOption(options, "username"),
+		password: stringOption(options, "password"),
+		paths: context.paths,
+		processEnv: context.processEnv,
+	});
+	return createAuthenticatedClient(env);
+}
+
+const SUB_OPTION_SCHEMA = {
+	value: [
+		"env",
+		"environment",
+		"server",
+		"auth",
+		"username",
+		"password",
+		"name",
+		"domain",
+		"topics",
+		"target-type",
+		"condition",
+		"cooldown",
+		"consecutive",
+		"max-attempts",
+		"target-config",
+		"agent-id",
+		"agent-placement-id",
+		"prompt",
+		"prompt-file",
+		"lease",
+		"url",
+		"secret",
+		"headers",
+		"timeout-ms",
+	],
+	boolean: [
+		"json",
+		"enabled",
+		"disabled",
+		"enable",
+		"disable",
+		"ordered",
+		"unordered",
+	],
+} as const;
+
+const EVENT_OPTION_SCHEMA = {
+	value: [
+		"env",
+		"environment",
+		"server",
+		"auth",
+		"username",
+		"password",
+		"domain",
+		"type",
+		"source",
+		"severity",
+		"subject",
+		"dedupe-key",
+		"idempotency-key",
+		"correlation-id",
+		"causation-id",
+		"hop",
+		"payload",
+		"payload-file",
+		"since",
+		"page",
+		"page-size",
+		"event-id",
+		"sub-id",
+		"status",
+		"target-type",
+		"limit",
+		"lease",
+		"consumer",
+		"summary",
+		"error",
+		"retry-after",
+	],
+	boolean: ["json", "dead"],
+} as const;
+
+async function runSubCommand(
+	action: string | undefined,
+	argv: string[],
+	context: EventBusCommandContext,
+	log: (msg: string) => void,
+): Promise<void> {
+	if (!action || action === "--help" || action === "-h" || hasHelp(argv)) {
+		log(eventUsage());
+		return;
+	}
+	const parsed = parseCommandArgs(argv, SUB_OPTION_SCHEMA);
+	const asJson = Boolean(parsed.options.json);
+	const client = await connectClient(parsed.options, context);
+
+	if (action === "list" || action === "ls") {
+		const enabled = parsed.options.enabled
+			? true
+			: parsed.options.disabled
+				? false
+				: undefined;
+		const subs = await client.eventBus.listSubscriptions({
+			domain: stringOption(parsed.options, "domain"),
+			targetType: stringOption(parsed.options, "target-type") as
+				| EventTargetType
+				| undefined,
+			enabled,
+		});
+		if (asJson) {
+			log(JSON.stringify(subs, null, 2));
+			return;
+		}
+		if (subs.length === 0) {
+			log("暂无事件订阅规则。");
+			return;
+		}
+		log(
+			formatTable(
+				subs.map((s) => ({
+					name: s.name,
+					status: s.enabled ? "enabled" : "disabled",
+					domain: s.domain,
+					topics: s.topicPatterns.join(", "),
+					target: s.targetType,
+					debounce: `${s.cooldownSec}s / ${s.consecutiveHits}x`,
+					ordered: s.orderedBySubject ? "yes" : "no",
+				})),
+				["name", "status", "domain", "topics", "target", "debounce", "ordered"],
+			),
+		);
+		return;
+	}
+
+	if (action === "get") {
+		const idOrName = parsed.positionals[0];
+		if (!idOrName) throw new Error("用法: vcpdeck event sub get <idOrName>");
+		const sub = await client.eventBus.getSubscription(idOrName);
+		log(JSON.stringify(sub, null, 2));
+		return;
+	}
+
+	if (action === "create" || action === "add") {
+		const name = parsed.positionals[0] ?? stringOption(parsed.options, "name");
+		if (!name) {
+			throw new Error("缺少订阅名称：vcpdeck event sub create <name> --topics=... --target-type=...");
+		}
+		const topicPatterns = splitCsv(stringOption(parsed.options, "topics"));
+		if (!topicPatterns || topicPatterns.length === 0) {
+			throw new Error("缺少 --topics=<a,b>");
+		}
+		const targetType = stringOption(parsed.options, "target-type") as
+			| EventTargetType
+			| undefined;
+		if (!targetType) {
+			throw new Error("缺少 --target-type=a2a_agent|pull_queue|webhook");
+		}
+
+		const condition = (await parseJsonObjectOption(
+			parsed.options,
+			"condition",
+		)) as EventCondition | undefined;
+		const explicitTargetConfig = await parseJsonObjectOption(
+			parsed.options,
+			"target-config",
+		);
+
+		let targetConfig: EventTargetConfig;
+		if (explicitTargetConfig) {
+			targetConfig = explicitTargetConfig as unknown as EventTargetConfig;
+		} else if (targetType === "a2a_agent") {
+			const promptFile = stringOption(parsed.options, "prompt-file");
+			const promptTemplate = promptFile
+				? await readFile(promptFile, "utf8")
+				: stringOption(parsed.options, "prompt");
+			if (!promptTemplate) {
+				throw new Error("a2a_agent 订阅必须提供 --prompt=<tpl> 或 --prompt-file=<path>");
+			}
+			targetConfig = {
+				agentId: stringOption(parsed.options, "agent-id"),
+				agentPlacementId: stringOption(parsed.options, "agent-placement-id"),
+				promptTemplate,
+			};
+		} else if (targetType === "pull_queue") {
+			targetConfig = {
+				leaseSec: parseIntOption(parsed.options, "lease"),
+			};
+		} else if (targetType === "webhook") {
+			const url = stringOption(parsed.options, "url");
+			if (!url) throw new Error("webhook 订阅必须提供 --url=<url>");
+			const headers = (await parseJsonObjectOption(
+				parsed.options,
+				"headers",
+			)) as Record<string, string> | undefined;
+			targetConfig = {
+				url,
+				secret: stringOption(parsed.options, "secret"),
+				headers,
+				timeoutMs: parseIntOption(parsed.options, "timeout-ms"),
+			};
+		} else {
+			throw new Error(`不支持的 targetType: ${String(targetType)}`);
+		}
+
+		const input: CreateEventSubscriptionInput = {
+			name,
+			enabled: parsed.options.disabled ? false : true,
+			domain: stringOption(parsed.options, "domain"),
+			topicPatterns,
+			condition,
+			cooldownSec: parseIntOption(parsed.options, "cooldown", true),
+			consecutiveHits: parseIntOption(parsed.options, "consecutive"),
+			orderedBySubject: Boolean(parsed.options.ordered),
+			targetType,
+			targetConfig,
+			maxAttempts: parseIntOption(parsed.options, "max-attempts"),
+		};
+		const created = await client.eventBus.createSubscription(input);
+		if (asJson) {
+			log(JSON.stringify(created, null, 2));
+			return;
+		}
+		log(`已创建订阅 ${created.name} (${created.id}) -> ${created.targetType} [${created.domain}]`);
+		return;
+	}
+
+	if (action === "update" || action === "enable" || action === "disable") {
+		const idOrName = parsed.positionals[0];
+		if (!idOrName) {
+			throw new Error(`用法: vcpdeck event sub ${action} <idOrName>`);
+		}
+		const input: UpdateEventSubscriptionInput = {};
+		if (action === "enable" || parsed.options.enable) input.enabled = true;
+		if (action === "disable" || parsed.options.disable) input.enabled = false;
+		const newName = stringOption(parsed.options, "name");
+		if (newName) input.name = newName;
+		const domain = stringOption(parsed.options, "domain");
+		if (domain) input.domain = domain;
+		const topics = splitCsv(stringOption(parsed.options, "topics"));
+		if (topics && topics.length > 0) input.topicPatterns = topics;
+		const condition = (await parseJsonObjectOption(
+			parsed.options,
+			"condition",
+		)) as EventCondition | undefined;
+		if (condition) input.condition = condition;
+		const cooldownSec = parseIntOption(parsed.options, "cooldown", true);
+		if (cooldownSec !== undefined) input.cooldownSec = cooldownSec;
+		const consecutiveHits = parseIntOption(parsed.options, "consecutive");
+		if (consecutiveHits !== undefined) input.consecutiveHits = consecutiveHits;
+		if (parsed.options.ordered) input.orderedBySubject = true;
+		if (parsed.options.unordered) input.orderedBySubject = false;
+		const maxAttempts = parseIntOption(parsed.options, "max-attempts");
+		if (maxAttempts !== undefined) input.maxAttempts = maxAttempts;
+		const targetConfig = await parseJsonObjectOption(
+			parsed.options,
+			"target-config",
+		);
+		if (targetConfig) {
+			input.targetConfig = targetConfig as unknown as EventTargetConfig;
+		}
+
+		const updated = await client.eventBus.updateSubscription(idOrName, input);
+		if (asJson) {
+			log(JSON.stringify(updated, null, 2));
+			return;
+		}
+		log(`已更新订阅 ${updated.name} (${updated.enabled ? "启用" : "停用"})`);
+		return;
+	}
+
+	if (action === "delete" || action === "rm") {
+		const idOrName = parsed.positionals[0];
+		if (!idOrName) throw new Error("用法: vcpdeck event sub delete <idOrName>");
+		const result = await client.eventBus.deleteSubscription(idOrName);
+		if (asJson) {
+			log(JSON.stringify(result, null, 2));
+			return;
+		}
+		log(`已删除订阅 ${idOrName} (${result.id})`);
+		return;
+	}
+
+	throw new Error(`未知 event sub 子命令: ${action}\n\n${eventUsage()}`);
+}
+
+export async function runEventBusCommand(
+	subcommand: string | undefined,
+	argv: string[],
+	context: EventBusCommandContext = {},
+): Promise<void> {
+	const log = context.log ?? console.log;
+	if (!subcommand || subcommand === "--help" || subcommand === "-h" || hasHelp(argv)) {
+		log(eventUsage());
+		return;
+	}
+
+	if (subcommand === "sub" || subcommand === "subs" || subcommand === "subscription") {
+		const [action, ...rest] = argv;
+		await runSubCommand(action, rest, context, log);
+		return;
+	}
+
+	const parsed = parseCommandArgs(argv, EVENT_OPTION_SCHEMA);
+	const asJson = Boolean(parsed.options.json);
+	const client = await connectClient(parsed.options, context);
+
+	if (subcommand === "emit" || subcommand === "publish") {
+		const type = parsed.positionals[0] ?? stringOption(parsed.options, "type");
+		if (!type) {
+			throw new Error("用法: vcpdeck event emit <type> [--domain=<d>] [--payload=<json>]");
+		}
+		const payload = await parseJsonObjectOption(
+			parsed.options,
+			"payload",
+			"payload-file",
+		);
+		const input: PublishEventInput = {
+			domain: stringOption(parsed.options, "domain"),
+			type,
+			source: stringOption(parsed.options, "source") ?? "cli",
+			severity: stringOption(parsed.options, "severity") as
+				| EventSeverity
+				| undefined,
+			subject: stringOption(parsed.options, "subject"),
+			dedupeKey: stringOption(parsed.options, "dedupe-key"),
+			idempotencyKey: stringOption(parsed.options, "idempotency-key"),
+			correlationId: stringOption(parsed.options, "correlation-id"),
+			causationId: stringOption(parsed.options, "causation-id"),
+			hopCount: parseIntOption(parsed.options, "hop", true),
+			payload,
+		};
+		const result = await client.eventBus.publish(input);
+		if (asJson) {
+			log(JSON.stringify(result, null, 2));
+			return;
+		}
+		log(
+			`事件已发布: ${result.event.id} [${result.event.domain}/${result.event.type}]` +
+				(result.deduplicated
+					? " (幂等复用)"
+					: ` · 命中订阅 ${result.matchedSubscriptions} · 生成投递 ${result.createdDeliveries}`),
+		);
+		return;
+	}
+
+	if (subcommand === "list" || subcommand === "ls") {
+		const res = await client.eventBus.listEvents({
+			domain: stringOption(parsed.options, "domain"),
+			type: stringOption(parsed.options, "type"),
+			source: stringOption(parsed.options, "source"),
+			subject: stringOption(parsed.options, "subject"),
+			severity: stringOption(parsed.options, "severity") as
+				| EventSeverity
+				| undefined,
+			since: stringOption(parsed.options, "since"),
+			page: parseIntOption(parsed.options, "page"),
+			pageSize: parseIntOption(parsed.options, "page-size"),
+		});
+		if (asJson) {
+			log(JSON.stringify(res, null, 2));
+			return;
+		}
+		if (res.data.length === 0) {
+			log("暂无匹配事件。");
+			return;
+		}
+		log(
+			formatTable(
+				res.data.map((e) => ({
+					id: e.id,
+					time: e.occurredAt,
+					domain: e.domain,
+					type: e.type,
+					severity: e.severity,
+					subject: e.subject ?? "-",
+					source: e.source,
+				})),
+				["id", "time", "domain", "type", "severity", "subject", "source"],
+			),
+		);
+		return;
+	}
+
+	if (subcommand === "get") {
+		const eventId = parsed.positionals[0];
+		if (!eventId) throw new Error("用法: vcpdeck event get <eventId>");
+		const ev = await client.eventBus.getEvent(eventId);
+		log(JSON.stringify(ev, null, 2));
+		return;
+	}
+
+	if (subcommand === "deliveries") {
+		const res = await client.eventBus.listDeliveries({
+			eventId: stringOption(parsed.options, "event-id"),
+			subscriptionId: stringOption(parsed.options, "sub-id"),
+			status: stringOption(parsed.options, "status") as
+				| EventDeliveryStatus
+				| undefined,
+			targetType: stringOption(parsed.options, "target-type") as
+				| EventTargetType
+				| undefined,
+			page: parseIntOption(parsed.options, "page"),
+			pageSize: parseIntOption(parsed.options, "page-size"),
+		});
+		if (asJson) {
+			log(JSON.stringify(res, null, 2));
+			return;
+		}
+		if (res.data.length === 0) {
+			log("暂无投递记录。");
+			return;
+		}
+		log(
+			formatTable(
+				res.data.map((d) => ({
+					deliveryId: d.id,
+					sub: d.subscriptionName ?? d.subscriptionId,
+					target: d.targetType,
+					status: d.status,
+					attempts: String(d.attempts),
+					eventId: d.eventId,
+					error: d.lastError ?? "-",
+				})),
+				["deliveryId", "sub", "target", "status", "attempts", "eventId", "error"],
+			),
+		);
+		return;
+	}
+
+	if (subcommand === "pull") {
+		const queue = parsed.positionals[0];
+		if (!queue) {
+			throw new Error("用法: vcpdeck event pull <queue> [--limit=<n>] [--lease=<sec>] [--consumer=<name>]");
+		}
+		const res = await client.eventBus.pull(queue, {
+			limit: parseIntOption(parsed.options, "limit"),
+			leaseSec: parseIntOption(parsed.options, "lease"),
+			consumer: stringOption(parsed.options, "consumer"),
+		});
+		if (asJson) {
+			log(JSON.stringify(res, null, 2));
+			return;
+		}
+		if (res.deliveries.length === 0) {
+			log(`队列 ${res.queue} 当前无待消费事件。`);
+			return;
+		}
+		log(
+			formatTable(
+				res.deliveries.map((d) => ({
+					deliveryId: d.deliveryId,
+					type: d.event.type,
+					domain: d.event.domain,
+					subject: d.event.subject ?? "-",
+					attempts: String(d.attempts),
+					leaseExpires: d.leaseExpiresAt,
+				})),
+				["deliveryId", "type", "domain", "subject", "attempts", "leaseExpires"],
+			),
+		);
+		return;
+	}
+
+	if (subcommand === "ack") {
+		const deliveryId = parsed.positionals[0];
+		if (!deliveryId) throw new Error("用法: vcpdeck event ack <deliveryId> [--summary=<text>]");
+		const res = await client.eventBus.ack(deliveryId, {
+			summary: stringOption(parsed.options, "summary"),
+		});
+		if (asJson) {
+			log(JSON.stringify(res, null, 2));
+			return;
+		}
+		log(`已 ACK 投递 ${res.id} (status=${res.status})`);
+		return;
+	}
+
+	if (subcommand === "nack") {
+		const deliveryId = parsed.positionals[0];
+		if (!deliveryId) {
+			throw new Error("用法: vcpdeck event nack <deliveryId> [--error=<text>] [--retry-after=<sec>] [--dead]");
+		}
+		const res = await client.eventBus.nack(deliveryId, {
+			error: stringOption(parsed.options, "error"),
+			retryAfterSec: parseIntOption(parsed.options, "retry-after", true),
+			dead: Boolean(parsed.options.dead),
+		});
+		if (asJson) {
+			log(JSON.stringify(res, null, 2));
+			return;
+		}
+		log(`已 NACK 投递 ${res.id} (status=${res.status}${res.nextRetryAt ? `, nextRetryAt=${res.nextRetryAt}` : ""})`);
+		return;
+	}
+
+	if (subcommand === "replay") {
+		const deliveryId = parsed.positionals[0];
+		if (!deliveryId) throw new Error("用法: vcpdeck event replay <deliveryId>");
+		const res = await client.eventBus.replay(deliveryId);
+		if (asJson) {
+			log(JSON.stringify(res, null, 2));
+			return;
+		}
+		log(`已重放投递 ${res.id} (status=${res.status})`);
+		return;
+	}
+
+	throw new Error(`未知 event 子命令: ${subcommand}\n\n${eventUsage()}`);
+}

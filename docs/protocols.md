@@ -572,7 +572,35 @@ DELETE /api/frp/mappings/:id
 
 完整数据权威、安全和恢复边界见 [`design/frp.md`](./design/frp.md)。
 
-## 8. 协议变更流程
+## 8. 领域事件总线（ADR-0080）
+
+### 8.1 REST API（`/api/event-bus/*`，复用全局 `AuthGuard` / CLI Key）
+
+```text
+POST   /api/event-bus/events                     # 发布不可变领域事件（支持 Idempotency-Key 头或体字段幂等）
+GET    /api/event-bus/events                     # 按 domain / type / source / subject / severity / since 分页查询
+GET    /api/event-bus/events/:id                 # 读取单条领域事件详情
+GET    /api/event-bus/subscriptions              # 列出订阅规则（domain / targetType / enabled 过滤）
+GET    /api/event-bus/subscriptions/:idOrName    # 获取订阅详情
+POST   /api/event-bus/subscriptions              # 创建订阅（a2a_agent / pull_queue / webhook）
+PATCH  /api/event-bus/subscriptions/:idOrName    # 更新或启停订阅
+DELETE /api/event-bus/subscriptions/:idOrName    # 删除订阅及关联投递
+GET    /api/event-bus/deliveries                 # 分页查询投递与死信状态
+POST   /api/event-bus/queues/:name/pull          # Pull 队列批量拉取并授予租约（leaseSec）
+POST   /api/event-bus/deliveries/:id/ack         # 确认消费并终结租约
+POST   /api/event-bus/deliveries/:id/nack        # 拒绝消费，按退避重入队或 dead=true 进死信
+POST   /api/event-bus/deliveries/:id/replay      # 重放死信/失败投递（重置为 pending、attempts=0）
+```
+
+### 8.2 实时推送、Webhook 签名与内建 MCP
+
+- **Socket.IO `/app`**：事件入库后通过 `Events.EVENTBUS_EVENT`（`"eventbus:event"`）向已认证浏览器广播 `{ event, matchedSubscriptions, createdDeliveries }`；
+- **Webhook 推送**：携带 `X-VCPDeck-Delivery-Id`、`X-VCPDeck-Event-Id`、`X-VCPDeck-Event-Domain`、`X-VCPDeck-Event-Type`，配置 `secret` 时附加 `X-VCPDeck-Signature: sha256=<hmac>`；
+- **A2A 防环熔断**：`a2a_agent` 订阅在 `event.hopCount >= 3` 时拒绝派发并标记失败，避免 Agent 自激死循环；
+- **内置系统探针**：`EventProbesService` 将 Client 上下线与心跳 CPU/内存过载转为 `system` 域事件，指标回落正常值时归零对应 `dedupeKey` 的连续命中计数；
+- **内建 MCP 工具**：`builtin://vcpdeck` 暴露 `emit_event`、`pull_events`、`ack_event`、`nack_event`、`list_events` 五个工具（内置总数 `78` → `83`）。完整架构决策见 [ADR-0080](./adr/0080-domain-event-bus.md)。
+
+## 9. 协议变更流程
 
 1. 判断是否为兼容扩展、行为变化或破坏性变化；
 2. 重大变化写 ADR；

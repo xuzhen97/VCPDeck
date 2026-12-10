@@ -38,6 +38,7 @@ import {
 } from "./mcp-builtin-types.js";
 import { buildProjectForgeBuiltinSpecs } from "./mcp-projectforge-ops.js";
 import { buildVcpBridgeBuiltinSpecs } from "./mcp-vcp-bridge-ops.js";
+import { buildEventBusBuiltinSpecs } from "./mcp-event-bus-ops.js";
 
 function toPublicShareUrl(
 	baseUrl: string | undefined,
@@ -1660,5 +1661,6 @@ export function buildExtendedBuiltinSpecs(
 		},
 		...buildProjectForgeBuiltinSpecs(ctx),
 		...buildVcpBridgeBuiltinSpecs(ctx),
+		...buildEventBusBuiltinSpecs(ctx),
 	];
 }

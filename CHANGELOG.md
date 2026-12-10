@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- **统一领域事件总线（[ADR-0080](docs/adr/0080-domain-event-bus.md)）**：
+  - `@vcpdeck/shared`（[`event-bus.ts`](packages/shared/src/event-bus.ts)、[`index.ts`](packages/shared/src/index.ts)）新增 `DomainEvent` / `EventSubscription` / `EventDelivery` / Pull / ACK / NACK / Replay 契约、严格校验 parser 与 `Events.EVENTBUS_EVENT`（`eventbus:event`）常量；
+  - `@vcpdeck/server`（[`schema.prisma`](packages/server/prisma/schema.prisma)、`packages/server/src/event-bus/`）新增 `DomainEvent`、`EventSubscription`、`EventDelivery`、`EventRuleState` 四张 SQLite 持久表、零依赖单调 ULID 生成器、`domain` 隔离 + 分层主题通配符 + JSON 条件求值器、`EventBusService`（幂等键防重、冷却防抖、连击计数与 Pull/ACK/NACK/Replay 事务）、`EventDeliveryWorker`（即时唤醒、5s 退避重试/死信/租约回收、`orderedBySubject` 同主体串行保序与 TTL 清理）、`A2aDispatcher`（`hopCount >= 3` 防环熔断）、`WebhookDispatcher`（超时 + HMAC-SHA256 签名）及 `EventProbesService` 内置系统探针（Client 上下线与心跳 CPU/内存阈值检测及正常值连击归零）；
+  - `AppGateway` 绑定 `/app` 命名空间 `eventbus:event` 实时广播；`EventBusController` 暴露 `/api/event-bus/*`（复用全局 `AuthGuard` / CLI Key）；`builtin://vcpdeck` 新增 `emit_event`、`pull_events`、`ack_event`、`nack_event`、`list_events` 五个内置 MCP 工具（内置总数 `78` → `83`）；
+  - `@vcpdeck/sdk`（[`event-bus.ts`](packages/sdk/src/event-bus.ts)）与 `@vcpdeck/cli`（[`event-bus-command.ts`](packages/cli/src/event-bus-command.ts)）新增 `client.eventBus` 与 `vcpdeck event emit/list/get/sub/deliveries/pull/ack/nack/replay`；
+  - `@vcpdeck/frontend`（[`event-bus-page.tsx`](packages/frontend/src/pages/event-bus-page.tsx)）新增「事件总线」一级导航与 `/event-bus` 控制台（按业务区筛选的实时事件流、快速发布事件、订阅规则 CRUD/启停、投递明细与死信一键重放），并补齐服务端、CLI 与前端单元测试。
+
 ## [0.38.0] - 2026-12-09
 
 ### Added

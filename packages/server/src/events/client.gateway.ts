@@ -59,6 +59,7 @@ import { TaskDispatchService } from "../task/task-dispatch.service.js";
 import { TailnetService } from "../tailnet/tailnet.service.js";
 import { ProjectForgeBroker } from "../projectforge/projectforge-broker.js";
 import { ProjectForgeService } from "../projectforge/projectforge.service.js";
+import { EventProbesService } from "../event-bus/event-probes.service.js";
 
 const CLIENT_LIVENESS_SWEEP_INTERVAL_MS = 5_000;
 /** 心跳租约对账的节流间隔：每次都要读全量在线 Client 与其 running Job，不必 5 秒一次。 */
@@ -127,6 +128,10 @@ export class ClientGateway implements OnModuleInit, OnModuleDestroy {
     @Optional()
     @Inject(ProjectForgeService)
     private readonly projectForge?: ProjectForgeService,
+    // 统一领域事件总线系统探针（ADR-0080）；旧测试构造可省略
+    @Optional()
+    @Inject(EventProbesService)
+    private readonly eventProbes?: EventProbesService,
   ) {}
 
   onModuleInit() {
@@ -195,6 +200,7 @@ export class ClientGateway implements OnModuleInit, OnModuleDestroy {
       // 确认无存活连接（Client 真的离线）后才收敛业务状态：
       // 重复/残留 socket 断开不得把在跑的 Job 与 FRP 映射判死。
       await this.convergeOfflineClient(clientId);
+      void this.eventProbes?.onClientOffline({ clientId, reason: "disconnect" });
     } else {
       // 未完成 REGISTER 的 socket 也可能持有 broker pending request。
       this.terminalBroker.disconnect(client.id);
@@ -231,6 +237,10 @@ export class ClientGateway implements OnModuleInit, OnModuleDestroy {
       if (client.socketId) await this.cleanupClientConnection(client.clientId, client.socketId);
       // 心跳超时已由 expireStaleClients 原子置为离线，可安全收敛。
       await this.convergeOfflineClient(client.clientId);
+      void this.eventProbes?.onClientOffline({
+        clientId: client.clientId,
+        reason: "heartbeat_timeout",
+      });
       console.log(`[ws] heartbeat timeout: ${client.clientId}`);
     }
     await this.reconcileOrphanedJobs();
@@ -319,6 +329,12 @@ export class ClientGateway implements OnModuleInit, OnModuleDestroy {
       register.capabilityDetails?.gitSsh,
     );
     console.log(`[ws] registered: ${register.clientId} (${register.hostname})`);
+    void this.eventProbes?.onClientOnline({
+      clientId: register.clientId,
+      hostname: register.hostname,
+      os: register.os,
+      clientVersion: register.clientVersion,
+    });
     return { ok: true };
   }
 
@@ -418,6 +434,7 @@ export class ClientGateway implements OnModuleInit, OnModuleDestroy {
   @SubscribeMessage(Events.HEARTBEAT)
   async handleHeartbeat(@MessageBody() data: Heartbeat) {
     await this.clientService.heartbeat(data);
+    void this.eventProbes?.onHeartbeat(data);
   }
 
   // ── 终端事件（复用现有 PSK 连接；身份来自 socket 绑定） ──

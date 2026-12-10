@@ -281,6 +281,8 @@ export const Events = {
 	PF_REQUEST: "pf:request",
 	PF_RESPONSE: "pf:response",
 	PF_PROJECTS_SYNC: "pf:projects-sync",
+	/** Server → /app 浏览器：领域事件总线实时推送（ADR-0080） */
+	EVENTBUS_EVENT: "eventbus:event",
 } as const;
 
 // ── Job type ──
@@ -1330,5 +1332,8 @@ export * from "./local-client.js";
 
 // ── VCP Hook 跨宿主纯逻辑内核（ADR-0077 / ADR-0079） ──
 export * from "./vcp-hook-core.js";
+
+// ── 统一领域事件总线契约（ADR-0080） ──
+export * from "./event-bus.js";
 
 

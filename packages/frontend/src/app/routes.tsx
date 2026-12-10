@@ -22,6 +22,7 @@ import { ReleasesPage } from "@/pages/releases-page";
 import { ProjectForgePage } from "@/pages/projectforge-page";
 import { SettingsPage } from "@/pages/settings-page";
 import { VcpMemoryPage } from "@/pages/vcp-memory-page";
+import { EventBusPage } from "@/pages/event-bus-page";
 
 /** 应用认证路由。 */
 export function AppRoutes() {
@@ -62,6 +63,7 @@ export function AppRoutes() {
 				<Route path="/frp" element={<FrpPage />} />
 				<Route path="/features" element={<FeaturesPage />} />
 				<Route path="/mcp" element={<McpPage />} />
+				<Route path="/event-bus" element={<EventBusPage />} />
 				<Route path="/releases" element={<ReleasesPage />} />
 				{/* 兼容旧入口：存储已并入设置模块 */}
 				<Route

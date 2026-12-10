@@ -17,6 +17,7 @@ import { McpModule } from "./mcp/mcp.module.js";
 import { ProxyModule } from "./proxy/proxy.module.js";
 import { ProjectForgeModule } from "./projectforge/projectforge.module.js";
 import { VcpBridgeModule } from "./vcp-bridge/vcp-bridge.module.js";
+import { EventBusModule } from "./event-bus/event-bus.module.js";
 
 @Module({
 	imports: [
@@ -38,6 +39,7 @@ import { VcpBridgeModule } from "./vcp-bridge/vcp-bridge.module.js";
 		McpModule,
 		ProjectForgeModule,
 		VcpBridgeModule,
+		EventBusModule,
 	],
 })
 export class AppModule {}

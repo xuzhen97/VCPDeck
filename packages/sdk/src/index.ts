@@ -19,3 +19,4 @@ export * from "./mcp.js";
 export * from "./projectforge.js";
 export * from "./proxies.js";
 export * from "./vcp-bridge.js";
+export * from "./event-bus.js";

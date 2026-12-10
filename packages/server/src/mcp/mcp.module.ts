@@ -13,6 +13,7 @@ import { ProxyModule } from "../proxy/proxy.module.js";
 import { ProxyService } from "../proxy/proxy.service.js";
 import { ProjectForgeModule } from "../projectforge/projectforge.module.js";
 import { VcpBridgeModule } from "../vcp-bridge/vcp-bridge.module.js";
+import { EventBusModule } from "../event-bus/event-bus.module.js";
 import { ReleaseModule } from "../release/release.module.js";
 import { StorageModule } from "../storage/storage.module.js";
 import { TailnetModule } from "../tailnet/tailnet.module.js";
@@ -51,6 +52,7 @@ import { McpOAuthService } from "./oauth/mcp-oauth.service.js";
 		ProxyModule,
 		ProjectForgeModule,
 		VcpBridgeModule,
+		EventBusModule,
 	],
 	controllers: [
 		McpProtocolController,

@@ -1,0 +1,421 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PrismaLibSql } from "@prisma/adapter-libsql";
+import type { ActorContext, A2aJsonRpcResponse, DomainEventInfo } from "@vcpdeck/shared";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { PrismaClient } from "../../generated/client/index.js";
+import type { A2aService } from "../a2a/a2a.service.js";
+import { buildEventBusBuiltinSpecs } from "../mcp/mcp-event-bus-ops.js";
+import type { BuiltinOpsContext } from "../mcp/mcp-builtin-types.js";
+import { A2aDispatcher } from "./dispatchers/a2a.dispatcher.js";
+import { WebhookDispatcher, signWebhookBody } from "./dispatchers/webhook.dispatcher.js";
+import { EventBusService } from "./event-bus.service.js";
+import { EventDeliveryWorker } from "./event-delivery.worker.js";
+import {
+	matchAnyTopic,
+	matchCondition,
+	matchDomain,
+	renderPromptTemplate,
+} from "./event-matcher.js";
+import { EventProbesService } from "./event-probes.service.js";
+
+const SERVER_ROOT = process.cwd();
+const PRISMA_CLI = join(SERVER_ROOT, "node_modules", "prisma", "build", "index.js");
+const SCHEMA_PATH = join(SERVER_ROOT, "prisma", "schema.prisma");
+
+const ADMIN_ACTOR: ActorContext = {
+	identityId: "id-admin",
+	displayName: "Kerr",
+	isAdmin: true,
+	credentialId: "cred-admin",
+	sessionId: null,
+	source: "cli",
+	requestId: "req-admin",
+};
+
+function toUrl(filePath: string): string {
+	return `file:${filePath.replace(/\\/g, "/")}`;
+}
+
+describe("event-matcher", () => {
+	it("isolates domains and supports wildcard topic matching", () => {
+		expect(matchDomain("system", "system")).toBe(true);
+		expect(matchDomain("system", "dev")).toBe(false);
+		expect(matchDomain("*", "dev")).toBe(true);
+
+		expect(matchAnyTopic(["client.*"], "client.offline")).toBe(true);
+		expect(matchAnyTopic(["client.*"], "client.cpu.high")).toBe(false);
+		expect(matchAnyTopic(["client.**"], "client.cpu.high")).toBe(true);
+		expect(matchAnyTopic(["**"], "repo.update_available")).toBe(true);
+	});
+
+	it("evaluates nested JSON conditions and renders prompt templates", () => {
+		const ev: DomainEventInfo = {
+			id: "01TEST",
+			domain: "system",
+			type: "client.cpu.high",
+			source: "vcpdeck:heartbeat",
+			severity: "critical",
+			subject: "client:wujie14",
+			dedupeKey: "system:client.cpu.high:wujie14",
+			idempotencyKey: null,
+			correlationId: "01TEST",
+			causationId: null,
+			hopCount: 0,
+			payload: { cpuPercent: 96, tags: ["prod", "win"], host: { name: "wujie14" } },
+			actorId: null,
+			occurredAt: "2026-12-10T10:00:00.000Z",
+			createdAt: "2026-12-10T10:00:00.000Z",
+		};
+
+		expect(
+			matchCondition(
+				{
+					severity: ["warn", "critical"],
+					"payload.cpuPercent": { gte: 90, lt: 100 },
+					"payload.host.name": { contains: "wujie" },
+					"payload.missing": { exists: false },
+				},
+				ev,
+			),
+		).toBe(true);
+
+		expect(
+			matchCondition({ "payload.cpuPercent": { gt: 98 } }, ev),
+		).toBe(false);
+
+		const rendered = renderPromptTemplate(
+			"Host {{event.payload.host.name}} CPU={{event.payload.cpuPercent}}% ({{event.domain}}/{{event.type}})",
+			ev,
+		);
+		expect(rendered).toBe("Host wujie14 CPU=96% (system/client.cpu.high)");
+	});
+});
+
+describe("EventBusService & Dispatchers", () => {
+	let dir: string;
+	let prisma: PrismaClient;
+	let bus: EventBusService;
+
+	beforeAll(() => {
+		dir = mkdtempSync(join(tmpdir(), "event-bus-server-"));
+		const dbUrl = toUrl(join(dir, "test.db"));
+		execFileSync(
+			process.execPath,
+			[PRISMA_CLI, "db", "push", "--schema", SCHEMA_PATH, "--url", dbUrl],
+			{ cwd: SERVER_ROOT, stdio: "pipe" },
+		);
+		prisma = new PrismaClient({ adapter: new PrismaLibSql({ url: dbUrl }, {}) });
+		bus = new EventBusService(prisma as never);
+	}, 30_000);
+
+	afterAll(async () => {
+		await prisma.$disconnect();
+		if (dir) {
+			try {
+				rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+			} catch {
+				// Windows libsql file handle fallback
+			}
+		}
+	});
+
+	beforeEach(async () => {
+		await prisma.eventDelivery.deleteMany();
+		await prisma.eventRuleState.deleteMany();
+		await prisma.eventSubscription.deleteMany();
+		await prisma.domainEvent.deleteMany();
+	});
+
+	it("deduplicates by idempotencyKey and fans out only once", async () => {
+		await bus.createSubscription({
+			name: "dev-pull",
+			domain: "dev",
+			topicPatterns: ["repo.*"],
+			targetType: "pull_queue",
+			targetConfig: { leaseSec: 60 },
+		});
+
+		const first = await bus.publish(
+			{
+				domain: "dev",
+				type: "repo.updated",
+				source: "watcher",
+				idempotencyKey: "idem-001",
+				payload: { repo: "VCPDeck" },
+			},
+			ADMIN_ACTOR,
+		);
+		expect(first.deduplicated).toBe(false);
+		expect(first.createdDeliveries).toBe(1);
+
+		const second = await bus.publish(
+			{
+				domain: "dev",
+				type: "repo.updated",
+				source: "watcher",
+				idempotencyKey: "idem-001",
+				payload: { repo: "VCPDeck" },
+			},
+			ADMIN_ACTOR,
+		);
+		expect(second.deduplicated).toBe(true);
+		expect(second.event.id).toBe(first.event.id);
+		expect(second.createdDeliveries).toBe(0);
+	});
+
+	it("enforces cooldownSec and consecutiveHits with resetConsecutiveState on normal heartbeat", async () => {
+		await bus.createSubscription({
+			name: "cpu-alert",
+			domain: "system",
+			topicPatterns: ["client.cpu.high"],
+			cooldownSec: 120,
+			consecutiveHits: 3,
+			targetType: "pull_queue",
+			targetConfig: { leaseSec: 60 },
+		});
+
+		const probes = new EventProbesService(bus);
+		const hb = (cpuPercent: number, memPercent: number, runningJobs: string[] = []) => ({
+			clientId: "c1",
+			cpuPercent,
+			memPercent,
+			disks: [],
+			uptime: 100,
+			runningJobs,
+		});
+		// 2 high spikes, then 1 normal heartbeat resets streak
+		await probes.onHeartbeat(hb(92, 50, ["job-1"]));
+		await probes.onHeartbeat(hb(93, 50, ["job-1"]));
+		let deliveries = await bus.listDeliveries({});
+		expect(deliveries.total).toBe(0);
+
+		// Normal value resets consecutive count to 0
+		await probes.onHeartbeat(hb(30, 50));
+
+		// Need 3 consecutive high heartbeats again
+		await probes.onHeartbeat(hb(91, 40));
+		await probes.onHeartbeat(hb(92, 40));
+		deliveries = await bus.listDeliveries({});
+		expect(deliveries.total).toBe(0);
+
+		await probes.onHeartbeat(hb(96, 40));
+		deliveries = await bus.listDeliveries({});
+		expect(deliveries.total).toBe(1);
+
+		// Immediate 4th hit suppressed by cooldownSec=120
+		await probes.onHeartbeat(hb(97, 40));
+		deliveries = await bus.listDeliveries({});
+		expect(deliveries.total).toBe(1);
+	});
+
+	it("enforces orderedBySubject, Pull lease expiration reclaim, NACK dead-letter and Replay", async () => {
+		await bus.createSubscription({
+			name: "ordered-q",
+			domain: "system",
+			topicPatterns: ["client.*"],
+			orderedBySubject: true,
+			maxAttempts: 2,
+			targetType: "pull_queue",
+			targetConfig: { leaseSec: 10 },
+		});
+
+		const t0 = new Date("2026-12-10T10:00:00.000Z");
+		await bus.publish(
+			{ domain: "system", type: "client.offline", source: "gw", subject: "c1" },
+			ADMIN_ACTOR,
+			t0,
+		);
+		await bus.publish(
+			{ domain: "system", type: "client.online", source: "gw", subject: "c1" },
+			ADMIN_ACTOR,
+			new Date(t0.getTime() + 1000),
+		);
+		await bus.publish(
+			{ domain: "system", type: "client.offline", source: "gw", subject: "c2" },
+			ADMIN_ACTOR,
+			new Date(t0.getTime() + 2000),
+		);
+
+		// First pull: should get c1#1 and c2#1, but NOT c1#2 (orderedBySubject blocks c1)
+		const pull1 = await bus.pullQueue("ordered-q", { limit: 10, leaseSec: 10 }, ADMIN_ACTOR, t0);
+		expect(pull1.deliveries).toHaveLength(2);
+		expect(pull1.deliveries.map((d) => `${d.event.subject}:${d.event.type}`)).toEqual([
+			"c1:client.offline",
+			"c2:client.offline",
+		]);
+
+		// ACK c1#1 unlocks c1#2
+		await bus.ackDelivery(pull1.deliveries[0].deliveryId, { summary: "handled" }, t0);
+		const pull2 = await bus.pullQueue("ordered-q", { limit: 10, leaseSec: 10 }, ADMIN_ACTOR, t0);
+		expect(pull2.deliveries).toHaveLength(1);
+		expect(pull2.deliveries[0].event.type).toBe("client.online");
+
+		// Let c2#1 lease expire (t0 + 15s) -> reclaim should put it back to pending
+		const tExpired = new Date(t0.getTime() + 15_000);
+		const reclaimed = await bus.reclaimExpiredLeases(tExpired);
+		expect(reclaimed).toBeGreaterThanOrEqual(1);
+
+		// Pull c2#1 again (attempt 2), then NACK -> hits maxAttempts=2 -> dead
+		const pull3 = await bus.pullQueue(
+			"ordered-q",
+			{ limit: 10, leaseSec: 10 },
+			ADMIN_ACTOR,
+			tExpired,
+		);
+		const c2Again = pull3.deliveries.find((d) => d.event.subject === "c2");
+		expect(c2Again).toBeDefined();
+		expect(c2Again!.attempts).toBe(2);
+
+		const deadDelivery = await bus.nackDelivery(
+			c2Again!.deliveryId,
+			{ error: "downstream failed" },
+			tExpired,
+		);
+		expect(deadDelivery.status).toBe("dead");
+
+		// Replay dead delivery -> resets to pending, attempts=0
+		const replayed = await bus.replayDelivery(deadDelivery.id);
+		expect(replayed.status).toBe("pending");
+		expect(replayed.attempts).toBe(0);
+	});
+
+	it("guards A2A loop via hopCount>=3 and dispatches valid event with taskId", async () => {
+		const rpcMock = vi.fn<
+			(req: unknown, actor: ActorContext) => Promise<A2aJsonRpcResponse>
+		>(async () => ({
+			jsonrpc: "2.0",
+			id: "ev_1",
+			result: {
+				id: "task-abc",
+				contextId: "eventbus:corr",
+				status: { state: "submitted", timestamp: new Date().toISOString() },
+			},
+		}));
+		const a2aDispatcher = new A2aDispatcher({ rpc: rpcMock } as unknown as A2aService);
+
+		const baseEvent: DomainEventInfo = {
+			id: "01EV",
+			domain: "system",
+			type: "client.offline",
+			source: "gw",
+			severity: "warn",
+			subject: "client:wujie14",
+			dedupeKey: null,
+			idempotencyKey: null,
+			correlationId: "corr-1",
+			causationId: null,
+			hopCount: 3,
+			payload: { clientId: "wujie14" },
+			actorId: null,
+			occurredAt: new Date().toISOString(),
+			createdAt: new Date().toISOString(),
+		};
+
+		const blocked = await a2aDispatcher.dispatch("del-1", "sub-a2a", baseEvent, {
+			agentId: "agent-ops",
+			promptTemplate: "Check {{subject}}",
+		});
+		expect(blocked.ok).toBe(false);
+		expect(blocked.error).toContain("loop guard");
+		expect(rpcMock).not.toHaveBeenCalled();
+
+		const okRes = await a2aDispatcher.dispatch(
+			"del-2",
+			"sub-a2a",
+			{ ...baseEvent, hopCount: 1 },
+			{ agentId: "agent-ops", promptTemplate: "Check {{subject}}" },
+		);
+		expect(okRes.ok).toBe(true);
+		expect(okRes.taskId).toBe("task-abc");
+		expect(rpcMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("signs Webhook requests with HMAC-SHA256 and transitions failed deliveries to dead via worker", async () => {
+		let capturedHeaders: Record<string, string> = {};
+		let capturedBody = "";
+		const mockFetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+			capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
+			capturedBody = String(init?.body ?? "");
+			return new Response("server error", { status: 500 });
+		}) as unknown as typeof fetch;
+
+		const webhookDispatcher = new WebhookDispatcher(mockFetch);
+		const a2aDispatcher = new A2aDispatcher(undefined);
+		const worker = new EventDeliveryWorker(
+			prisma as never,
+			bus,
+			a2aDispatcher,
+			webhookDispatcher,
+		);
+
+		await bus.createSubscription({
+			name: "wh-fail",
+			domain: "dev",
+			topicPatterns: ["build.*"],
+			maxAttempts: 1,
+			targetType: "webhook",
+			targetConfig: {
+				url: "https://example.invalid/hook",
+				secret: "top-secret",
+			},
+		});
+
+		await bus.publish(
+			{ domain: "dev", type: "build.failed", source: "ci", payload: { id: 42 } },
+			ADMIN_ACTOR,
+		);
+
+		await worker.drainPushDeliveries();
+
+		expect(mockFetch).toHaveBeenCalledTimes(1);
+		expect(capturedHeaders["X-VCPDeck-Signature"]).toBe(
+			signWebhookBody("top-secret", capturedBody),
+		);
+
+		const deliveries = await bus.listDeliveries({});
+		expect(deliveries.data[0].status).toBe("dead");
+		expect(deliveries.data[0].lastError).toContain("HTTP 500");
+	});
+
+	it("supports emit_event / pull_events / ack_event / nack_event / list_events via built-in MCP specs", async () => {
+		await bus.createSubscription({
+			name: "mcp-q",
+			domain: "todo",
+			topicPatterns: ["task.*"],
+			targetType: "pull_queue",
+			targetConfig: { leaseSec: 60 },
+		});
+
+		const specs = buildEventBusBuiltinSpecs({
+			eventBus: bus,
+		} as unknown as BuiltinOpsContext);
+		const byName = new Map(specs.map((s) => [s.rawName, s]));
+
+		const emitted = (await byName.get("emit_event")!.handler(
+			{ domain: "todo", type: "task.due", payload: { title: "ship" } },
+			ADMIN_ACTOR,
+		)) as { event: DomainEventInfo; createdDeliveries: number };
+		expect(emitted.createdDeliveries).toBe(1);
+
+		const listed = (await byName.get("list_events")!.handler(
+			{ domain: "todo" },
+			ADMIN_ACTOR,
+		)) as { total: number };
+		expect(listed.total).toBe(1);
+
+		const pulled = (await byName.get("pull_events")!.handler(
+			{ queue: "mcp-q", limit: 5 },
+			ADMIN_ACTOR,
+		)) as { deliveries: Array<{ deliveryId: string }> };
+		expect(pulled.deliveries).toHaveLength(1);
+
+		const acked = (await byName.get("ack_event")!.handler(
+			{ deliveryId: pulled.deliveries[0].deliveryId, summary: "done via mcp" },
+			ADMIN_ACTOR,
+		)) as { status: string };
+		expect(acked.status).toBe("acked");
+	});
+});

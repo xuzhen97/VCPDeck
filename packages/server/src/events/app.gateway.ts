@@ -1,4 +1,4 @@
-import { Inject } from "@nestjs/common";
+import { Inject, Optional } from "@nestjs/common";
 import {
 	ConnectedSocket,
 	MessageBody,
@@ -9,6 +9,7 @@ import {
 import type { Server, Socket } from "socket.io";
 import { PrismaService } from "../prisma/prisma.service.js";
 import { TerminalService } from "../terminal/terminal.service.js";
+import { EventBusService } from "../event-bus/event-bus.service.js";
 import { createHash } from "node:crypto";
 import { Events } from "@vcpdeck/shared";
 import type {
@@ -64,11 +65,15 @@ export class AppGateway {
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(TerminalService) private readonly terminalService: TerminalService,
+    @Inject(EventBusService) private readonly eventBus: EventBusService,
   ) {}
 
   afterInit() {
     this.terminalService.bindBrowserEmitter((socketId, event, payload) => {
       this.server.to(socketId).emit(event, payload);
+    });
+    this.eventBus.bindBroadcast((payload) => {
+      this.server.emit(Events.EVENTBUS_EVENT, payload);
     });
   }
 

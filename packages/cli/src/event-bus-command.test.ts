@@ -1,0 +1,236 @@
+import {
+	createServer,
+	type IncomingMessage,
+	type Server,
+	type ServerResponse,
+} from "node:http";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { saveCliConfig, type ConfigPaths } from "./config.js";
+import { runEventBusCommand } from "./event-bus-command.js";
+
+const tempDirs: string[] = [];
+const servers: Server[] = [];
+
+async function fixture(port: number): Promise<{
+	paths: ConfigPaths;
+	processEnv: NodeJS.ProcessEnv;
+}> {
+	const root = await mkdtemp(join(tmpdir(), "vcpdeck-event-cli-"));
+	tempDirs.push(root);
+	const paths = { globalConfigPath: join(root, "config.json"), cwd: root };
+	await saveCliConfig(paths.globalConfigPath, {
+		version: 1,
+		defaultEnvironment: "test",
+		environments: {
+			test: {
+				server: `http://127.0.0.1:${port}`,
+				auth: { type: "bearer", token: "vcp_test_token" },
+			},
+		},
+	});
+	return { paths, processEnv: {} };
+}
+
+async function listen(
+	handler: (req: IncomingMessage, res: ServerResponse) => void,
+): Promise<{ port: number }> {
+	const server = createServer(handler);
+	servers.push(server);
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const addr = server.address();
+	if (!addr || typeof addr === "string") throw new Error("server not listening");
+	return { port: addr.port };
+}
+
+afterEach(async () => {
+	await Promise.all(
+		servers.splice(0).map((s) => new Promise<void>((r) => s.close(() => r()))),
+	);
+	await Promise.all(
+		tempDirs.splice(0).map((d) => rm(d, { recursive: true, force: true })),
+	);
+});
+
+describe("vcpdeck event CLI command", () => {
+	it("emits events, manages subscriptions, and runs pull/ack/nack/replay", async () => {
+		const calls: Array<{ method: string; url: string; body: unknown }> = [];
+		const { port } = await listen(async (req, res) => {
+			let bodyStr = "";
+			for await (const chunk of req) bodyStr += chunk;
+			const body = bodyStr ? JSON.parse(bodyStr) : undefined;
+			calls.push({ method: req.method ?? "", url: req.url ?? "", body });
+			res.setHeader("content-type", "application/json");
+
+			if (req.method === "POST" && req.url === "/api/event-bus/events") {
+				res.end(
+					JSON.stringify({
+						event: {
+							id: "01EV1",
+							domain: "dev",
+							type: "repo.updated",
+							source: "cli",
+							severity: "info",
+							subject: "vcpdeck",
+							dedupeKey: null,
+							idempotencyKey: null,
+							correlationId: "01EV1",
+							causationId: null,
+							hopCount: 0,
+							payload: { branch: "main" },
+							actorId: null,
+							occurredAt: "2026-12-10T10:00:00.000Z",
+							createdAt: "2026-12-10T10:00:00.000Z",
+						},
+						deduplicated: false,
+						matchedSubscriptions: 1,
+						createdDeliveries: 1,
+					}),
+				);
+				return;
+			}
+			if (req.method === "POST" && req.url === "/api/event-bus/subscriptions") {
+				res.end(
+					JSON.stringify({
+						id: "sub-1",
+						name: "dev-q",
+						enabled: true,
+						domain: "dev",
+						topicPatterns: ["repo.*"],
+						condition: {},
+						cooldownSec: 0,
+						consecutiveHits: 1,
+						orderedBySubject: true,
+						targetType: "pull_queue",
+						targetConfig: { leaseSec: 30 },
+						maxAttempts: 5,
+						createdAt: "2026-12-10T10:00:00.000Z",
+						updatedAt: "2026-12-10T10:00:00.000Z",
+					}),
+				);
+				return;
+			}
+			if (req.method === "POST" && req.url === "/api/event-bus/queues/dev-q/pull") {
+				res.end(
+					JSON.stringify({
+						queue: "dev-q",
+						deliveries: [
+							{
+								deliveryId: "del-1",
+								subscriptionId: "sub-1",
+								subscriptionName: "dev-q",
+								attempts: 1,
+								leaseOwner: "worker-1",
+								leaseExpiresAt: "2026-12-10T10:01:00.000Z",
+								event: {
+									id: "01EV1",
+									domain: "dev",
+									type: "repo.updated",
+									source: "cli",
+									severity: "info",
+									subject: "vcpdeck",
+									dedupeKey: null,
+									idempotencyKey: null,
+									correlationId: "01EV1",
+									causationId: null,
+									hopCount: 0,
+									payload: {},
+									actorId: null,
+									occurredAt: "2026-12-10T10:00:00.000Z",
+									createdAt: "2026-12-10T10:00:00.000Z",
+								},
+							},
+						],
+					}),
+				);
+				return;
+			}
+			if (
+				req.method === "POST" &&
+				(req.url === "/api/event-bus/deliveries/del-1/ack" ||
+					req.url === "/api/event-bus/deliveries/del-1/nack" ||
+					req.url === "/api/event-bus/deliveries/del-1/replay")
+			) {
+				const status = req.url.endsWith("/ack")
+					? "acked"
+					: req.url.endsWith("/nack")
+						? "dead"
+						: "pending";
+				res.end(
+					JSON.stringify({
+						id: "del-1",
+						eventId: "01EV1",
+						subscriptionId: "sub-1",
+						targetType: "pull_queue",
+						status,
+						attempts: 1,
+						nextRetryAt: null,
+						leaseOwner: null,
+						leaseExpiresAt: null,
+						taskId: null,
+						responseSummary: null,
+						lastError: null,
+						ackedAt: null,
+						createdAt: "2026-12-10T10:00:00.000Z",
+						updatedAt: "2026-12-10T10:00:00.000Z",
+					}),
+				);
+				return;
+			}
+			res.statusCode = 404;
+			res.end(JSON.stringify({ message: "not found" }));
+		});
+
+		const ctx = await fixture(port);
+		const logs: string[] = [];
+		const log = (msg: string) => logs.push(msg);
+
+		await runEventBusCommand(
+			"emit",
+			["repo.updated", "--domain=dev", "--subject=vcpdeck", '--payload={"branch":"main"}'],
+			{ ...ctx, log },
+		);
+		expect(logs.at(-1)).toContain("01EV1");
+
+		await runEventBusCommand(
+			"sub",
+			[
+				"create",
+				"dev-q",
+				"--domain=dev",
+				"--topics=repo.*",
+				"--target-type=pull_queue",
+				"--lease=30",
+				"--ordered",
+			],
+			{ ...ctx, log },
+		);
+		expect(logs.at(-1)).toContain("dev-q");
+
+		await runEventBusCommand("pull", ["dev-q", "--limit=5", "--consumer=worker-1"], {
+			...ctx,
+			log,
+		});
+		expect(logs.at(-1)).toContain("del-1");
+
+		await runEventBusCommand("ack", ["del-1", "--summary=ok"], { ...ctx, log });
+		expect(logs.at(-1)).toContain("status=acked");
+
+		await runEventBusCommand("nack", ["del-1", "--error=boom", "--dead"], { ...ctx, log });
+		expect(logs.at(-1)).toContain("status=dead");
+
+		await runEventBusCommand("replay", ["del-1"], { ...ctx, log });
+		expect(logs.at(-1)).toContain("status=pending");
+
+		expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+			"POST /api/event-bus/events",
+			"POST /api/event-bus/subscriptions",
+			"POST /api/event-bus/queues/dev-q/pull",
+			"POST /api/event-bus/deliveries/del-1/ack",
+			"POST /api/event-bus/deliveries/del-1/nack",
+			"POST /api/event-bus/deliveries/del-1/replay",
+		]);
+	});
+});

@@ -7249,6 +7249,353 @@ ${cleanUser}` : envelope;
   }
 });
 
+// ../shared/dist/event-bus.js
+var require_event_bus = __commonJS({
+  "../shared/dist/event-bus.js"(exports2) {
+    "use strict";
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.EventBusProtocolError = exports2.EVENT_BUS_ERROR_CODES = exports2.EVENT_BUS_LIMITS = exports2.EVENT_DELIVERY_STATUSES = exports2.EVENT_TARGET_TYPES = exports2.EVENT_SEVERITIES = void 0;
+    exports2.isEventSeverity = isEventSeverity;
+    exports2.isEventTargetType = isEventTargetType;
+    exports2.isEventDeliveryStatus = isEventDeliveryStatus;
+    exports2.parsePublishEventInput = parsePublishEventInput;
+    exports2.parseTargetConfig = parseTargetConfig;
+    exports2.parseCreateEventSubscriptionInput = parseCreateEventSubscriptionInput;
+    exports2.parseUpdateEventSubscriptionInput = parseUpdateEventSubscriptionInput;
+    exports2.parsePullEventsInput = parsePullEventsInput;
+    exports2.parseAckDeliveryInput = parseAckDeliveryInput;
+    exports2.parseNackDeliveryInput = parseNackDeliveryInput;
+    exports2.EVENT_SEVERITIES = ["info", "warn", "critical"];
+    exports2.EVENT_TARGET_TYPES = [
+      "a2a_agent",
+      "pull_queue",
+      "webhook"
+    ];
+    exports2.EVENT_DELIVERY_STATUSES = [
+      "pending",
+      "leased",
+      "running",
+      "acked",
+      "failed",
+      "dead"
+    ];
+    exports2.EVENT_BUS_LIMITS = {
+      DOMAIN_MAX_LENGTH: 64,
+      TYPE_MAX_LENGTH: 128,
+      SOURCE_MAX_LENGTH: 128,
+      SUBJECT_MAX_LENGTH: 256,
+      DEDUPE_KEY_MAX_LENGTH: 256,
+      IDEMPOTENCY_KEY_MAX_LENGTH: 128,
+      SUBSCRIPTION_NAME_MAX_LENGTH: 64,
+      TOPIC_PATTERNS_MAX: 32,
+      PAYLOAD_MAX_BYTES: 64 * 1024,
+      MAX_HOP_COUNT: 3,
+      PULL_LIMIT_DEFAULT: 10,
+      PULL_LIMIT_MAX: 50,
+      LEASE_SEC_DEFAULT: 60,
+      LEASE_SEC_MIN: 5,
+      LEASE_SEC_MAX: 3600,
+      COOLDOWN_SEC_MAX: 86400 * 7,
+      CONSECUTIVE_HITS_MAX: 100,
+      MAX_ATTEMPTS_MIN: 1,
+      MAX_ATTEMPTS_MAX: 20,
+      WEBHOOK_TIMEOUT_MS_DEFAULT: 1e4,
+      WEBHOOK_TIMEOUT_MS_MIN: 1e3,
+      WEBHOOK_TIMEOUT_MS_MAX: 6e4
+    };
+    exports2.EVENT_BUS_ERROR_CODES = [
+      "EVENT_BUS_INVALID_INPUT",
+      "EVENT_SUBSCRIPTION_NOT_FOUND",
+      "EVENT_SUBSCRIPTION_CONFLICT",
+      "EVENT_SUBSCRIPTION_TYPE_MISMATCH",
+      "EVENT_DELIVERY_NOT_FOUND",
+      "EVENT_DELIVERY_STATE_INVALID",
+      "EVENT_NOT_FOUND"
+    ];
+    var EventBusProtocolError = class extends Error {
+      code;
+      constructor(message, code = "EVENT_BUS_INVALID_INPUT") {
+        super(message);
+        this.name = "EventBusProtocolError";
+        this.code = code;
+      }
+    };
+    exports2.EventBusProtocolError = EventBusProtocolError;
+    var DOMAIN_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+    var SUBSCRIPTION_DOMAIN_RE = /^(\*|[a-z0-9][a-z0-9._-]{0,63})$/;
+    var TYPE_RE = /^[a-z0-9][a-z0-9._:-]{0,127}$/;
+    var TOPIC_PATTERN_RE = /^[a-z0-9*][a-z0-9._:*-]{0,127}$/;
+    var SUB_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+    function assertPlainObject(value2, label) {
+      if (!value2 || typeof value2 !== "object" || Array.isArray(value2)) {
+        throw new EventBusProtocolError(`${label} \u5FC5\u987B\u662F JSON \u5BF9\u8C61`);
+      }
+      return value2;
+    }
+    function reqString(value2, field, maxLength, pattern) {
+      if (typeof value2 !== "string") {
+        throw new EventBusProtocolError(`${field} \u5FC5\u987B\u662F\u975E\u7A7A\u5B57\u7B26\u4E32`);
+      }
+      const trimmed = value2.trim();
+      if (trimmed.length < 1 || trimmed.length > maxLength) {
+        throw new EventBusProtocolError(`${field} \u957F\u5EA6\u5FC5\u987B\u5728 1\u2013${maxLength} \u4E4B\u95F4`);
+      }
+      if (pattern && !pattern.test(trimmed)) {
+        throw new EventBusProtocolError(`${field} \u683C\u5F0F\u65E0\u6548: ${trimmed}`);
+      }
+      return trimmed;
+    }
+    function optString(value2, field, maxLength, pattern) {
+      if (value2 === void 0 || value2 === null || value2 === "")
+        return void 0;
+      return reqString(value2, field, maxLength, pattern);
+    }
+    function optInt(value2, field, min, max) {
+      if (value2 === void 0 || value2 === null)
+        return void 0;
+      if (typeof value2 !== "number" || !Number.isInteger(value2) || value2 < min || value2 > max) {
+        throw new EventBusProtocolError(`${field} \u5FC5\u987B\u662F ${min}\u2013${max} \u7684\u6574\u6570`);
+      }
+      return value2;
+    }
+    function isEventSeverity(value2) {
+      return typeof value2 === "string" && exports2.EVENT_SEVERITIES.includes(value2);
+    }
+    function isEventTargetType(value2) {
+      return typeof value2 === "string" && exports2.EVENT_TARGET_TYPES.includes(value2);
+    }
+    function isEventDeliveryStatus(value2) {
+      return typeof value2 === "string" && exports2.EVENT_DELIVERY_STATUSES.includes(value2);
+    }
+    function parsePublishEventInput(value2) {
+      const input = assertPlainObject(value2, "\u4E8B\u4EF6\u53D1\u5E03\u8BF7\u6C42");
+      const domain = optString(input.domain, "domain", exports2.EVENT_BUS_LIMITS.DOMAIN_MAX_LENGTH, DOMAIN_RE) ?? "default";
+      const type = reqString(input.type, "type", exports2.EVENT_BUS_LIMITS.TYPE_MAX_LENGTH, TYPE_RE);
+      const source = reqString(input.source, "source", exports2.EVENT_BUS_LIMITS.SOURCE_MAX_LENGTH);
+      let severity = "info";
+      if (input.severity !== void 0) {
+        if (!isEventSeverity(input.severity)) {
+          throw new EventBusProtocolError(`severity \u5FC5\u987B\u662F ${exports2.EVENT_SEVERITIES.join(" / ")}`);
+        }
+        severity = input.severity;
+      }
+      const subject = optString(input.subject, "subject", exports2.EVENT_BUS_LIMITS.SUBJECT_MAX_LENGTH);
+      const dedupeKey = optString(input.dedupeKey, "dedupeKey", exports2.EVENT_BUS_LIMITS.DEDUPE_KEY_MAX_LENGTH);
+      const idempotencyKey = optString(input.idempotencyKey, "idempotencyKey", exports2.EVENT_BUS_LIMITS.IDEMPOTENCY_KEY_MAX_LENGTH);
+      const correlationId = optString(input.correlationId, "correlationId", 128);
+      const causationId = optString(input.causationId, "causationId", 128);
+      const hopCount = optInt(input.hopCount, "hopCount", 0, 16) ?? 0;
+      let payload = {};
+      if (input.payload !== void 0) {
+        payload = assertPlainObject(input.payload, "payload");
+        const serialized = JSON.stringify(payload);
+        if (serialized.length > exports2.EVENT_BUS_LIMITS.PAYLOAD_MAX_BYTES) {
+          throw new EventBusProtocolError(`payload \u4F53\u79EF\u8D85\u8FC7\u4E0A\u9650 ${exports2.EVENT_BUS_LIMITS.PAYLOAD_MAX_BYTES} \u5B57\u8282`);
+        }
+      }
+      let occurredAt;
+      if (input.occurredAt !== void 0 && input.occurredAt !== null) {
+        if (typeof input.occurredAt !== "string") {
+          throw new EventBusProtocolError("occurredAt \u5FC5\u987B\u662F ISO \u65F6\u95F4\u5B57\u7B26\u4E32");
+        }
+        const ts = Date.parse(input.occurredAt);
+        if (Number.isNaN(ts)) {
+          throw new EventBusProtocolError("occurredAt \u4E0D\u662F\u5408\u6CD5\u7684\u65F6\u95F4\u5B57\u7B26\u4E32");
+        }
+        occurredAt = new Date(ts).toISOString();
+      }
+      return {
+        domain,
+        type,
+        source,
+        severity,
+        ...subject !== void 0 ? { subject } : {},
+        ...dedupeKey !== void 0 ? { dedupeKey } : {},
+        ...idempotencyKey !== void 0 ? { idempotencyKey } : {},
+        ...correlationId !== void 0 ? { correlationId } : {},
+        ...causationId !== void 0 ? { causationId } : {},
+        hopCount,
+        payload,
+        ...occurredAt !== void 0 ? { occurredAt } : {}
+      };
+    }
+    function parseTopicPatterns(value2) {
+      if (!Array.isArray(value2) || value2.length === 0) {
+        throw new EventBusProtocolError("topicPatterns \u5FC5\u987B\u662F\u975E\u7A7A\u5B57\u7B26\u4E32\u6570\u7EC4");
+      }
+      if (value2.length > exports2.EVENT_BUS_LIMITS.TOPIC_PATTERNS_MAX) {
+        throw new EventBusProtocolError(`topicPatterns \u6570\u91CF\u4E0D\u5F97\u8D85\u8FC7 ${exports2.EVENT_BUS_LIMITS.TOPIC_PATTERNS_MAX}`);
+      }
+      const out = [];
+      const seen = /* @__PURE__ */ new Set();
+      for (const item of value2) {
+        const p = reqString(item, "topicPatterns[]", exports2.EVENT_BUS_LIMITS.TYPE_MAX_LENGTH, TOPIC_PATTERN_RE);
+        if (!seen.has(p)) {
+          seen.add(p);
+          out.push(p);
+        }
+      }
+      return out;
+    }
+    function parseCondition(value2) {
+      if (value2 === void 0 || value2 === null)
+        return {};
+      const obj = assertPlainObject(value2, "condition");
+      const serialized = JSON.stringify(obj);
+      if (serialized.length > 8192) {
+        throw new EventBusProtocolError("condition \u4F53\u79EF\u8D85\u8FC7 8192 \u5B57\u8282\u4E0A\u9650");
+      }
+      return obj;
+    }
+    function parseTargetConfig(targetType, value2) {
+      const cfg = assertPlainObject(value2 ?? {}, "targetConfig");
+      if (targetType === "a2a_agent") {
+        const agentId = optString(cfg.agentId, "targetConfig.agentId", 128);
+        const agentPlacementId = optString(cfg.agentPlacementId, "targetConfig.agentPlacementId", 128);
+        if (!agentId && !agentPlacementId) {
+          throw new EventBusProtocolError("a2a_agent \u8BA2\u9605\u5FC5\u987B\u6307\u5B9A agentId \u6216 agentPlacementId");
+        }
+        const promptTemplate = reqString(cfg.promptTemplate, "targetConfig.promptTemplate", 8192);
+        return {
+          ...agentId ? { agentId } : {},
+          ...agentPlacementId ? { agentPlacementId } : {},
+          promptTemplate
+        };
+      }
+      if (targetType === "pull_queue") {
+        const leaseSec = optInt(cfg.leaseSec, "targetConfig.leaseSec", exports2.EVENT_BUS_LIMITS.LEASE_SEC_MIN, exports2.EVENT_BUS_LIMITS.LEASE_SEC_MAX);
+        return { ...leaseSec !== void 0 ? { leaseSec } : {} };
+      }
+      const url2 = reqString(cfg.url, "targetConfig.url", 2048);
+      let parsedUrl;
+      try {
+        parsedUrl = new URL(url2);
+      } catch {
+        throw new EventBusProtocolError("targetConfig.url \u4E0D\u662F\u5408\u6CD5 URL");
+      }
+      if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+        throw new EventBusProtocolError("targetConfig.url \u4EC5\u652F\u6301 http/https");
+      }
+      const secret = optString(cfg.secret, "targetConfig.secret", 256);
+      const timeoutMs = optInt(cfg.timeoutMs, "targetConfig.timeoutMs", exports2.EVENT_BUS_LIMITS.WEBHOOK_TIMEOUT_MS_MIN, exports2.EVENT_BUS_LIMITS.WEBHOOK_TIMEOUT_MS_MAX);
+      let headers;
+      if (cfg.headers !== void 0) {
+        const raw = assertPlainObject(cfg.headers, "targetConfig.headers");
+        headers = {};
+        for (const [k, v] of Object.entries(raw)) {
+          if (typeof v !== "string") {
+            throw new EventBusProtocolError(`targetConfig.headers.${k} \u5FC5\u987B\u662F\u5B57\u7B26\u4E32`);
+          }
+          headers[k] = v;
+        }
+      }
+      return {
+        url: url2,
+        ...secret ? { secret } : {},
+        ...headers ? { headers } : {},
+        ...timeoutMs !== void 0 ? { timeoutMs } : {}
+      };
+    }
+    function parseCreateEventSubscriptionInput(value2) {
+      const input = assertPlainObject(value2, "\u521B\u5EFA\u8BA2\u9605\u8BF7\u6C42");
+      const name = reqString(input.name, "name", exports2.EVENT_BUS_LIMITS.SUBSCRIPTION_NAME_MAX_LENGTH, SUB_NAME_RE);
+      if (!isEventTargetType(input.targetType)) {
+        throw new EventBusProtocolError(`targetType \u5FC5\u987B\u662F ${exports2.EVENT_TARGET_TYPES.join(" / ")}`);
+      }
+      const domain = optString(input.domain, "domain", exports2.EVENT_BUS_LIMITS.DOMAIN_MAX_LENGTH, SUBSCRIPTION_DOMAIN_RE) ?? "*";
+      const topicPatterns = parseTopicPatterns(input.topicPatterns);
+      const condition = parseCondition(input.condition);
+      const cooldownSec = optInt(input.cooldownSec, "cooldownSec", 0, exports2.EVENT_BUS_LIMITS.COOLDOWN_SEC_MAX) ?? 0;
+      const consecutiveHits = optInt(input.consecutiveHits, "consecutiveHits", 1, exports2.EVENT_BUS_LIMITS.CONSECUTIVE_HITS_MAX) ?? 1;
+      const maxAttempts = optInt(input.maxAttempts, "maxAttempts", exports2.EVENT_BUS_LIMITS.MAX_ATTEMPTS_MIN, exports2.EVENT_BUS_LIMITS.MAX_ATTEMPTS_MAX) ?? 5;
+      const enabled = input.enabled === void 0 ? true : Boolean(input.enabled);
+      const orderedBySubject = input.orderedBySubject === void 0 ? false : Boolean(input.orderedBySubject);
+      const targetConfig = parseTargetConfig(input.targetType, input.targetConfig);
+      return {
+        name,
+        enabled,
+        domain,
+        topicPatterns,
+        condition,
+        cooldownSec,
+        consecutiveHits,
+        orderedBySubject,
+        targetType: input.targetType,
+        targetConfig,
+        maxAttempts
+      };
+    }
+    function parseUpdateEventSubscriptionInput(value2, existingTargetType) {
+      const input = assertPlainObject(value2, "\u66F4\u65B0\u8BA2\u9605\u8BF7\u6C42");
+      const out = {};
+      if (input.name !== void 0) {
+        out.name = reqString(input.name, "name", exports2.EVENT_BUS_LIMITS.SUBSCRIPTION_NAME_MAX_LENGTH, SUB_NAME_RE);
+      }
+      if (input.enabled !== void 0) {
+        out.enabled = Boolean(input.enabled);
+      }
+      if (input.domain !== void 0) {
+        out.domain = reqString(input.domain, "domain", exports2.EVENT_BUS_LIMITS.DOMAIN_MAX_LENGTH, SUBSCRIPTION_DOMAIN_RE);
+      }
+      if (input.topicPatterns !== void 0) {
+        out.topicPatterns = parseTopicPatterns(input.topicPatterns);
+      }
+      if (input.condition !== void 0) {
+        out.condition = parseCondition(input.condition);
+      }
+      if (input.cooldownSec !== void 0) {
+        out.cooldownSec = optInt(input.cooldownSec, "cooldownSec", 0, exports2.EVENT_BUS_LIMITS.COOLDOWN_SEC_MAX);
+      }
+      if (input.consecutiveHits !== void 0) {
+        out.consecutiveHits = optInt(input.consecutiveHits, "consecutiveHits", 1, exports2.EVENT_BUS_LIMITS.CONSECUTIVE_HITS_MAX);
+      }
+      if (input.orderedBySubject !== void 0) {
+        out.orderedBySubject = Boolean(input.orderedBySubject);
+      }
+      if (input.maxAttempts !== void 0) {
+        out.maxAttempts = optInt(input.maxAttempts, "maxAttempts", exports2.EVENT_BUS_LIMITS.MAX_ATTEMPTS_MIN, exports2.EVENT_BUS_LIMITS.MAX_ATTEMPTS_MAX);
+      }
+      if (input.targetConfig !== void 0) {
+        out.targetConfig = parseTargetConfig(existingTargetType, input.targetConfig);
+      }
+      return out;
+    }
+    function parsePullEventsInput(value2) {
+      if (value2 === void 0 || value2 === null)
+        return {};
+      const input = assertPlainObject(value2, "\u62C9\u53D6\u4E8B\u4EF6\u8BF7\u6C42");
+      const limit = optInt(input.limit, "limit", 1, exports2.EVENT_BUS_LIMITS.PULL_LIMIT_MAX);
+      const leaseSec = optInt(input.leaseSec, "leaseSec", exports2.EVENT_BUS_LIMITS.LEASE_SEC_MIN, exports2.EVENT_BUS_LIMITS.LEASE_SEC_MAX);
+      const consumer = optString(input.consumer, "consumer", 128);
+      return {
+        ...limit !== void 0 ? { limit } : {},
+        ...leaseSec !== void 0 ? { leaseSec } : {},
+        ...consumer !== void 0 ? { consumer } : {}
+      };
+    }
+    function parseAckDeliveryInput(value2) {
+      if (value2 === void 0 || value2 === null)
+        return {};
+      const input = assertPlainObject(value2, "ACK \u8BF7\u6C42");
+      const summary = optString(input.summary, "summary", 2e3);
+      return { ...summary !== void 0 ? { summary } : {} };
+    }
+    function parseNackDeliveryInput(value2) {
+      if (value2 === void 0 || value2 === null)
+        return {};
+      const input = assertPlainObject(value2, "NACK \u8BF7\u6C42");
+      const error = optString(input.error, "error", 2e3);
+      const retryAfterSec = optInt(input.retryAfterSec, "retryAfterSec", 0, 86400);
+      const dead = input.dead === void 0 ? void 0 : Boolean(input.dead);
+      return {
+        ...error !== void 0 ? { error } : {},
+        ...retryAfterSec !== void 0 ? { retryAfterSec } : {},
+        ...dead !== void 0 ? { dead } : {}
+      };
+    }
+  }
+});
+
 // ../shared/dist/index.js
 var require_dist = __commonJS({
   "../shared/dist/index.js"(exports2) {
@@ -7562,7 +7909,9 @@ var require_dist = __commonJS({
       /** Server ⇄ Client：分布式 ProjectForge 专线（ADR-0076） */
       PF_REQUEST: "pf:request",
       PF_RESPONSE: "pf:response",
-      PF_PROJECTS_SYNC: "pf:projects-sync"
+      PF_PROJECTS_SYNC: "pf:projects-sync",
+      /** Server → /app 浏览器：领域事件总线实时推送（ADR-0080） */
+      EVENTBUS_EVENT: "eventbus:event"
     };
     var JobType;
     (function(JobType2) {
@@ -7870,6 +8219,7 @@ var require_dist = __commonJS({
     __exportStar(require_vcp_bridge(), exports2);
     __exportStar(require_local_client(), exports2);
     __exportStar(require_vcp_hook_core(), exports2);
+    __exportStar(require_event_bus(), exports2);
   }
 });
 
@@ -8838,6 +9188,80 @@ var init_vcp_bridge = __esm({
   }
 });
 
+// ../sdk/dist/event-bus.js
+function createEventBusApi(client) {
+  return {
+    publish: (input, signal) => client.request("POST", "/api/event-bus/events", input, signal),
+    listEvents: (options = {}, signal) => {
+      const params = new URLSearchParams();
+      if (options.domain)
+        params.set("domain", options.domain);
+      if (options.type)
+        params.set("type", options.type);
+      if (options.source)
+        params.set("source", options.source);
+      if (options.subject)
+        params.set("subject", options.subject);
+      if (options.severity)
+        params.set("severity", options.severity);
+      if (options.since)
+        params.set("since", options.since);
+      if (options.page !== void 0)
+        params.set("page", String(options.page));
+      if (options.pageSize !== void 0) {
+        params.set("pageSize", String(options.pageSize));
+      }
+      const qs = params.toString();
+      return client.request("GET", `/api/event-bus/events${qs ? `?${qs}` : ""}`, void 0, signal);
+    },
+    getEvent: (eventId, signal) => client.request("GET", `/api/event-bus/events/${encodeURIComponent(eventId)}`, void 0, signal),
+    listSubscriptions: (options = {}, signal) => {
+      const params = new URLSearchParams();
+      if (options.domain)
+        params.set("domain", options.domain);
+      if (options.targetType)
+        params.set("targetType", options.targetType);
+      if (options.enabled !== void 0) {
+        params.set("enabled", String(options.enabled));
+      }
+      const qs = params.toString();
+      return client.request("GET", `/api/event-bus/subscriptions${qs ? `?${qs}` : ""}`, void 0, signal);
+    },
+    getSubscription: (idOrName, signal) => client.request("GET", `/api/event-bus/subscriptions/${encodeURIComponent(idOrName)}`, void 0, signal),
+    createSubscription: (input, signal) => client.request("POST", "/api/event-bus/subscriptions", input, signal),
+    updateSubscription: (idOrName, input, signal) => client.request("PATCH", `/api/event-bus/subscriptions/${encodeURIComponent(idOrName)}`, input, signal),
+    deleteSubscription: (idOrName, signal) => client.request("DELETE", `/api/event-bus/subscriptions/${encodeURIComponent(idOrName)}`, void 0, signal),
+    listDeliveries: (options = {}, signal) => {
+      const params = new URLSearchParams();
+      if (options.eventId)
+        params.set("eventId", options.eventId);
+      if (options.subscriptionId) {
+        params.set("subscriptionId", options.subscriptionId);
+      }
+      if (options.status)
+        params.set("status", options.status);
+      if (options.targetType)
+        params.set("targetType", options.targetType);
+      if (options.page !== void 0)
+        params.set("page", String(options.page));
+      if (options.pageSize !== void 0) {
+        params.set("pageSize", String(options.pageSize));
+      }
+      const qs = params.toString();
+      return client.request("GET", `/api/event-bus/deliveries${qs ? `?${qs}` : ""}`, void 0, signal);
+    },
+    pull: (queue, input = {}, signal) => client.request("POST", `/api/event-bus/queues/${encodeURIComponent(queue)}/pull`, input, signal),
+    ack: (deliveryId, input = {}, signal) => client.request("POST", `/api/event-bus/deliveries/${encodeURIComponent(deliveryId)}/ack`, input, signal),
+    nack: (deliveryId, input = {}, signal) => client.request("POST", `/api/event-bus/deliveries/${encodeURIComponent(deliveryId)}/nack`, input, signal),
+    replay: (deliveryId, signal) => client.request("POST", `/api/event-bus/deliveries/${encodeURIComponent(deliveryId)}/replay`, void 0, signal)
+  };
+}
+var init_event_bus = __esm({
+  "../sdk/dist/event-bus.js"() {
+    "use strict";
+  }
+});
+
 // ../sdk/dist/client.js
 function throwNormalizedApiError(response, parsed) {
   const details = isRecord2(parsed) ? parsed : void 0;
@@ -8879,6 +9303,7 @@ var init_client = __esm({
     init_projectforge();
     init_proxies();
     init_vcp_bridge();
+    init_event_bus();
     VcpDeckApiError = class extends Error {
       status;
       code;
@@ -8925,6 +9350,8 @@ var init_client = __esm({
       projectforge;
       /** VCPToolBox 记忆与 OneRing 桥接（ADR-0077）。 */
       vcpBridge;
+      /** 领域事件总线（ADR-0080）。 */
+      eventBus;
       /** Remote Dev Session（ADR-0058）。 */
       health = {
         get: (signal) => this.request("GET", "/api/health", void 0, signal)
@@ -8954,6 +9381,7 @@ var init_client = __esm({
         this.proxies = createProxiesApi(this);
         this.projectforge = createProjectForgeApi(this);
         this.vcpBridge = createVcpBridgeApi(this);
+        this.eventBus = createEventBusApi(this);
       }
       /** 当前客户端绑定的 VCPDeck Server Origin（规范化无尾斜杠）。 */
       get serverOrigin() {
@@ -9040,6 +9468,7 @@ var init_dist = __esm({
     init_projectforge();
     init_proxies();
     init_vcp_bridge();
+    init_event_bus();
   }
 });
 
@@ -22599,6 +23028,527 @@ var init_vcp_bridge_command = __esm({
   }
 });
 
+// dist/event-bus-command.js
+var event_bus_command_exports = {};
+__export(event_bus_command_exports, {
+  runEventBusCommand: () => runEventBusCommand
+});
+function hasHelp10(argv) {
+  return argv.includes("--help") || argv.includes("-h");
+}
+function eventUsage() {
+  return [
+    "\u9886\u57DF\u4E8B\u4EF6\u603B\u7EBF\uFF08ADR-0080\uFF09:",
+    "  vcpdeck event emit <type> [--domain=<d>] [--source=<src>] [--severity=info|warn|critical]",
+    "      [--subject=<subj>] [--dedupe-key=<k>] [--idempotency-key=<k>] [--correlation-id=<id>]",
+    "      [--causation-id=<id>] [--hop=<n>] [--payload=<json> | --payload-file=<path>] [--env=<name>] [--json]",
+    "  vcpdeck event list [--domain=<d>] [--type=<t>] [--source=<src>] [--subject=<subj>]",
+    "      [--severity=info|warn|critical] [--since=<ISO>] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
+    "  vcpdeck event get <eventId> [--env=<name>] [--json]",
+    "  vcpdeck event sub list [--domain=<d>] [--target-type=a2a_agent|pull_queue|webhook] [--enabled|--disabled] [--env=<name>] [--json]",
+    "  vcpdeck event sub get <idOrName> [--env=<name>] [--json]",
+    "  vcpdeck event sub create <name> --topics=<a,b> --target-type=a2a_agent|pull_queue|webhook",
+    "      [--domain=<d>] [--condition=<json>] [--cooldown=<sec>] [--consecutive=<n>] [--ordered] [--max-attempts=<n>] [--disabled]",
+    "      [--agent-id=<id>] [--agent-placement-id=<id>] [--prompt=<tpl> | --prompt-file=<path>]",
+    "      [--lease=<sec>] [--url=<url>] [--secret=<sec>] [--headers=<json>] [--timeout-ms=<ms>] [--env=<name>] [--json]",
+    "  vcpdeck event sub update <idOrName> [--name=<new>] [--domain=<d>] [--topics=<a,b>] [--condition=<json>]",
+    "      [--cooldown=<sec>] [--consecutive=<n>] [--ordered|--unordered] [--max-attempts=<n>] [--enable|--disable]",
+    "      [--target-config=<json>] [--env=<name>] [--json]",
+    "  vcpdeck event sub delete <idOrName> [--env=<name>] [--json]",
+    "  vcpdeck event deliveries [--event-id=<id>] [--sub-id=<id>] [--status=<st>] [--target-type=<t>] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
+    "  vcpdeck event pull <queue> [--limit=<n>] [--lease=<sec>] [--consumer=<name>] [--env=<name>] [--json]",
+    "  vcpdeck event ack <deliveryId> [--summary=<text>] [--env=<name>] [--json]",
+    "  vcpdeck event nack <deliveryId> [--error=<text>] [--retry-after=<sec>] [--dead] [--env=<name>] [--json]",
+    "  vcpdeck event replay <deliveryId> [--env=<name>] [--json]"
+  ].join("\n");
+}
+function parseIntOption2(options, name, allowZero = false) {
+  const raw = stringOption(options, name);
+  if (!raw)
+    return void 0;
+  const n = Number.parseInt(raw, 10);
+  const min = allowZero ? 0 : 1;
+  if (!Number.isInteger(n) || n < min) {
+    throw new Error(`--${name} \u5FC5\u987B\u662F${allowZero ? "\u975E\u8D1F" : "\u6B63"}\u6574\u6570`);
+  }
+  return n;
+}
+function splitCsv2(raw) {
+  if (!raw)
+    return void 0;
+  return raw.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+}
+async function parseJsonObjectOption(options, inlineKey, fileKey) {
+  const rawInline = stringOption(options, inlineKey);
+  const filePath = fileKey ? stringOption(options, fileKey) : void 0;
+  if (rawInline && filePath) {
+    throw new Error(`--${inlineKey} \u4E0E --${fileKey} \u4E0D\u80FD\u540C\u65F6\u6307\u5B9A`);
+  }
+  const rawText = filePath ? await (0, import_promises11.readFile)(filePath, "utf8") : rawInline;
+  if (!rawText)
+    return void 0;
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (err) {
+    throw new Error(`--${filePath ? fileKey : inlineKey} \u4E0D\u662F\u5408\u6CD5 JSON: ${err.message}`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`--${filePath ? fileKey : inlineKey} \u5FC5\u987B\u662F JSON \u5BF9\u8C61`);
+  }
+  return parsed;
+}
+async function connectClient3(options, context) {
+  const env = await resolveEnvironment({
+    environment: stringOption(options, "env") ?? stringOption(options, "environment"),
+    server: stringOption(options, "server"),
+    username: stringOption(options, "username"),
+    password: stringOption(options, "password"),
+    paths: context.paths,
+    processEnv: context.processEnv
+  });
+  return createAuthenticatedClient(env);
+}
+async function runSubCommand(action, argv, context, log) {
+  if (!action || action === "--help" || action === "-h" || hasHelp10(argv)) {
+    log(eventUsage());
+    return;
+  }
+  const parsed = parseCommandArgs(argv, SUB_OPTION_SCHEMA);
+  const asJson = Boolean(parsed.options.json);
+  const client = await connectClient3(parsed.options, context);
+  if (action === "list" || action === "ls") {
+    const enabled = parsed.options.enabled ? true : parsed.options.disabled ? false : void 0;
+    const subs = await client.eventBus.listSubscriptions({
+      domain: stringOption(parsed.options, "domain"),
+      targetType: stringOption(parsed.options, "target-type"),
+      enabled
+    });
+    if (asJson) {
+      log(JSON.stringify(subs, null, 2));
+      return;
+    }
+    if (subs.length === 0) {
+      log("\u6682\u65E0\u4E8B\u4EF6\u8BA2\u9605\u89C4\u5219\u3002");
+      return;
+    }
+    log(formatTable3(subs.map((s) => ({
+      name: s.name,
+      status: s.enabled ? "enabled" : "disabled",
+      domain: s.domain,
+      topics: s.topicPatterns.join(", "),
+      target: s.targetType,
+      debounce: `${s.cooldownSec}s / ${s.consecutiveHits}x`,
+      ordered: s.orderedBySubject ? "yes" : "no"
+    })), ["name", "status", "domain", "topics", "target", "debounce", "ordered"]));
+    return;
+  }
+  if (action === "get") {
+    const idOrName = parsed.positionals[0];
+    if (!idOrName)
+      throw new Error("\u7528\u6CD5: vcpdeck event sub get <idOrName>");
+    const sub = await client.eventBus.getSubscription(idOrName);
+    log(JSON.stringify(sub, null, 2));
+    return;
+  }
+  if (action === "create" || action === "add") {
+    const name = parsed.positionals[0] ?? stringOption(parsed.options, "name");
+    if (!name) {
+      throw new Error("\u7F3A\u5C11\u8BA2\u9605\u540D\u79F0\uFF1Avcpdeck event sub create <name> --topics=... --target-type=...");
+    }
+    const topicPatterns = splitCsv2(stringOption(parsed.options, "topics"));
+    if (!topicPatterns || topicPatterns.length === 0) {
+      throw new Error("\u7F3A\u5C11 --topics=<a,b>");
+    }
+    const targetType = stringOption(parsed.options, "target-type");
+    if (!targetType) {
+      throw new Error("\u7F3A\u5C11 --target-type=a2a_agent|pull_queue|webhook");
+    }
+    const condition = await parseJsonObjectOption(parsed.options, "condition");
+    const explicitTargetConfig = await parseJsonObjectOption(parsed.options, "target-config");
+    let targetConfig;
+    if (explicitTargetConfig) {
+      targetConfig = explicitTargetConfig;
+    } else if (targetType === "a2a_agent") {
+      const promptFile = stringOption(parsed.options, "prompt-file");
+      const promptTemplate = promptFile ? await (0, import_promises11.readFile)(promptFile, "utf8") : stringOption(parsed.options, "prompt");
+      if (!promptTemplate) {
+        throw new Error("a2a_agent \u8BA2\u9605\u5FC5\u987B\u63D0\u4F9B --prompt=<tpl> \u6216 --prompt-file=<path>");
+      }
+      targetConfig = {
+        agentId: stringOption(parsed.options, "agent-id"),
+        agentPlacementId: stringOption(parsed.options, "agent-placement-id"),
+        promptTemplate
+      };
+    } else if (targetType === "pull_queue") {
+      targetConfig = {
+        leaseSec: parseIntOption2(parsed.options, "lease")
+      };
+    } else if (targetType === "webhook") {
+      const url2 = stringOption(parsed.options, "url");
+      if (!url2)
+        throw new Error("webhook \u8BA2\u9605\u5FC5\u987B\u63D0\u4F9B --url=<url>");
+      const headers = await parseJsonObjectOption(parsed.options, "headers");
+      targetConfig = {
+        url: url2,
+        secret: stringOption(parsed.options, "secret"),
+        headers,
+        timeoutMs: parseIntOption2(parsed.options, "timeout-ms")
+      };
+    } else {
+      throw new Error(`\u4E0D\u652F\u6301\u7684 targetType: ${String(targetType)}`);
+    }
+    const input = {
+      name,
+      enabled: parsed.options.disabled ? false : true,
+      domain: stringOption(parsed.options, "domain"),
+      topicPatterns,
+      condition,
+      cooldownSec: parseIntOption2(parsed.options, "cooldown", true),
+      consecutiveHits: parseIntOption2(parsed.options, "consecutive"),
+      orderedBySubject: Boolean(parsed.options.ordered),
+      targetType,
+      targetConfig,
+      maxAttempts: parseIntOption2(parsed.options, "max-attempts")
+    };
+    const created = await client.eventBus.createSubscription(input);
+    if (asJson) {
+      log(JSON.stringify(created, null, 2));
+      return;
+    }
+    log(`\u5DF2\u521B\u5EFA\u8BA2\u9605 ${created.name} (${created.id}) -> ${created.targetType} [${created.domain}]`);
+    return;
+  }
+  if (action === "update" || action === "enable" || action === "disable") {
+    const idOrName = parsed.positionals[0];
+    if (!idOrName) {
+      throw new Error(`\u7528\u6CD5: vcpdeck event sub ${action} <idOrName>`);
+    }
+    const input = {};
+    if (action === "enable" || parsed.options.enable)
+      input.enabled = true;
+    if (action === "disable" || parsed.options.disable)
+      input.enabled = false;
+    const newName = stringOption(parsed.options, "name");
+    if (newName)
+      input.name = newName;
+    const domain = stringOption(parsed.options, "domain");
+    if (domain)
+      input.domain = domain;
+    const topics = splitCsv2(stringOption(parsed.options, "topics"));
+    if (topics && topics.length > 0)
+      input.topicPatterns = topics;
+    const condition = await parseJsonObjectOption(parsed.options, "condition");
+    if (condition)
+      input.condition = condition;
+    const cooldownSec = parseIntOption2(parsed.options, "cooldown", true);
+    if (cooldownSec !== void 0)
+      input.cooldownSec = cooldownSec;
+    const consecutiveHits = parseIntOption2(parsed.options, "consecutive");
+    if (consecutiveHits !== void 0)
+      input.consecutiveHits = consecutiveHits;
+    if (parsed.options.ordered)
+      input.orderedBySubject = true;
+    if (parsed.options.unordered)
+      input.orderedBySubject = false;
+    const maxAttempts = parseIntOption2(parsed.options, "max-attempts");
+    if (maxAttempts !== void 0)
+      input.maxAttempts = maxAttempts;
+    const targetConfig = await parseJsonObjectOption(parsed.options, "target-config");
+    if (targetConfig) {
+      input.targetConfig = targetConfig;
+    }
+    const updated = await client.eventBus.updateSubscription(idOrName, input);
+    if (asJson) {
+      log(JSON.stringify(updated, null, 2));
+      return;
+    }
+    log(`\u5DF2\u66F4\u65B0\u8BA2\u9605 ${updated.name} (${updated.enabled ? "\u542F\u7528" : "\u505C\u7528"})`);
+    return;
+  }
+  if (action === "delete" || action === "rm") {
+    const idOrName = parsed.positionals[0];
+    if (!idOrName)
+      throw new Error("\u7528\u6CD5: vcpdeck event sub delete <idOrName>");
+    const result = await client.eventBus.deleteSubscription(idOrName);
+    if (asJson) {
+      log(JSON.stringify(result, null, 2));
+      return;
+    }
+    log(`\u5DF2\u5220\u9664\u8BA2\u9605 ${idOrName} (${result.id})`);
+    return;
+  }
+  throw new Error(`\u672A\u77E5 event sub \u5B50\u547D\u4EE4: ${action}
+
+${eventUsage()}`);
+}
+async function runEventBusCommand(subcommand, argv, context = {}) {
+  const log = context.log ?? console.log;
+  if (!subcommand || subcommand === "--help" || subcommand === "-h" || hasHelp10(argv)) {
+    log(eventUsage());
+    return;
+  }
+  if (subcommand === "sub" || subcommand === "subs" || subcommand === "subscription") {
+    const [action, ...rest] = argv;
+    await runSubCommand(action, rest, context, log);
+    return;
+  }
+  const parsed = parseCommandArgs(argv, EVENT_OPTION_SCHEMA);
+  const asJson = Boolean(parsed.options.json);
+  const client = await connectClient3(parsed.options, context);
+  if (subcommand === "emit" || subcommand === "publish") {
+    const type = parsed.positionals[0] ?? stringOption(parsed.options, "type");
+    if (!type) {
+      throw new Error("\u7528\u6CD5: vcpdeck event emit <type> [--domain=<d>] [--payload=<json>]");
+    }
+    const payload = await parseJsonObjectOption(parsed.options, "payload", "payload-file");
+    const input = {
+      domain: stringOption(parsed.options, "domain"),
+      type,
+      source: stringOption(parsed.options, "source") ?? "cli",
+      severity: stringOption(parsed.options, "severity"),
+      subject: stringOption(parsed.options, "subject"),
+      dedupeKey: stringOption(parsed.options, "dedupe-key"),
+      idempotencyKey: stringOption(parsed.options, "idempotency-key"),
+      correlationId: stringOption(parsed.options, "correlation-id"),
+      causationId: stringOption(parsed.options, "causation-id"),
+      hopCount: parseIntOption2(parsed.options, "hop", true),
+      payload
+    };
+    const result = await client.eventBus.publish(input);
+    if (asJson) {
+      log(JSON.stringify(result, null, 2));
+      return;
+    }
+    log(`\u4E8B\u4EF6\u5DF2\u53D1\u5E03: ${result.event.id} [${result.event.domain}/${result.event.type}]` + (result.deduplicated ? " (\u5E42\u7B49\u590D\u7528)" : ` \xB7 \u547D\u4E2D\u8BA2\u9605 ${result.matchedSubscriptions} \xB7 \u751F\u6210\u6295\u9012 ${result.createdDeliveries}`));
+    return;
+  }
+  if (subcommand === "list" || subcommand === "ls") {
+    const res = await client.eventBus.listEvents({
+      domain: stringOption(parsed.options, "domain"),
+      type: stringOption(parsed.options, "type"),
+      source: stringOption(parsed.options, "source"),
+      subject: stringOption(parsed.options, "subject"),
+      severity: stringOption(parsed.options, "severity"),
+      since: stringOption(parsed.options, "since"),
+      page: parseIntOption2(parsed.options, "page"),
+      pageSize: parseIntOption2(parsed.options, "page-size")
+    });
+    if (asJson) {
+      log(JSON.stringify(res, null, 2));
+      return;
+    }
+    if (res.data.length === 0) {
+      log("\u6682\u65E0\u5339\u914D\u4E8B\u4EF6\u3002");
+      return;
+    }
+    log(formatTable3(res.data.map((e) => ({
+      id: e.id,
+      time: e.occurredAt,
+      domain: e.domain,
+      type: e.type,
+      severity: e.severity,
+      subject: e.subject ?? "-",
+      source: e.source
+    })), ["id", "time", "domain", "type", "severity", "subject", "source"]));
+    return;
+  }
+  if (subcommand === "get") {
+    const eventId = parsed.positionals[0];
+    if (!eventId)
+      throw new Error("\u7528\u6CD5: vcpdeck event get <eventId>");
+    const ev = await client.eventBus.getEvent(eventId);
+    log(JSON.stringify(ev, null, 2));
+    return;
+  }
+  if (subcommand === "deliveries") {
+    const res = await client.eventBus.listDeliveries({
+      eventId: stringOption(parsed.options, "event-id"),
+      subscriptionId: stringOption(parsed.options, "sub-id"),
+      status: stringOption(parsed.options, "status"),
+      targetType: stringOption(parsed.options, "target-type"),
+      page: parseIntOption2(parsed.options, "page"),
+      pageSize: parseIntOption2(parsed.options, "page-size")
+    });
+    if (asJson) {
+      log(JSON.stringify(res, null, 2));
+      return;
+    }
+    if (res.data.length === 0) {
+      log("\u6682\u65E0\u6295\u9012\u8BB0\u5F55\u3002");
+      return;
+    }
+    log(formatTable3(res.data.map((d) => ({
+      deliveryId: d.id,
+      sub: d.subscriptionName ?? d.subscriptionId,
+      target: d.targetType,
+      status: d.status,
+      attempts: String(d.attempts),
+      eventId: d.eventId,
+      error: d.lastError ?? "-"
+    })), ["deliveryId", "sub", "target", "status", "attempts", "eventId", "error"]));
+    return;
+  }
+  if (subcommand === "pull") {
+    const queue = parsed.positionals[0];
+    if (!queue) {
+      throw new Error("\u7528\u6CD5: vcpdeck event pull <queue> [--limit=<n>] [--lease=<sec>] [--consumer=<name>]");
+    }
+    const res = await client.eventBus.pull(queue, {
+      limit: parseIntOption2(parsed.options, "limit"),
+      leaseSec: parseIntOption2(parsed.options, "lease"),
+      consumer: stringOption(parsed.options, "consumer")
+    });
+    if (asJson) {
+      log(JSON.stringify(res, null, 2));
+      return;
+    }
+    if (res.deliveries.length === 0) {
+      log(`\u961F\u5217 ${res.queue} \u5F53\u524D\u65E0\u5F85\u6D88\u8D39\u4E8B\u4EF6\u3002`);
+      return;
+    }
+    log(formatTable3(res.deliveries.map((d) => ({
+      deliveryId: d.deliveryId,
+      type: d.event.type,
+      domain: d.event.domain,
+      subject: d.event.subject ?? "-",
+      attempts: String(d.attempts),
+      leaseExpires: d.leaseExpiresAt
+    })), ["deliveryId", "type", "domain", "subject", "attempts", "leaseExpires"]));
+    return;
+  }
+  if (subcommand === "ack") {
+    const deliveryId = parsed.positionals[0];
+    if (!deliveryId)
+      throw new Error("\u7528\u6CD5: vcpdeck event ack <deliveryId> [--summary=<text>]");
+    const res = await client.eventBus.ack(deliveryId, {
+      summary: stringOption(parsed.options, "summary")
+    });
+    if (asJson) {
+      log(JSON.stringify(res, null, 2));
+      return;
+    }
+    log(`\u5DF2 ACK \u6295\u9012 ${res.id} (status=${res.status})`);
+    return;
+  }
+  if (subcommand === "nack") {
+    const deliveryId = parsed.positionals[0];
+    if (!deliveryId) {
+      throw new Error("\u7528\u6CD5: vcpdeck event nack <deliveryId> [--error=<text>] [--retry-after=<sec>] [--dead]");
+    }
+    const res = await client.eventBus.nack(deliveryId, {
+      error: stringOption(parsed.options, "error"),
+      retryAfterSec: parseIntOption2(parsed.options, "retry-after", true),
+      dead: Boolean(parsed.options.dead)
+    });
+    if (asJson) {
+      log(JSON.stringify(res, null, 2));
+      return;
+    }
+    log(`\u5DF2 NACK \u6295\u9012 ${res.id} (status=${res.status}${res.nextRetryAt ? `, nextRetryAt=${res.nextRetryAt}` : ""})`);
+    return;
+  }
+  if (subcommand === "replay") {
+    const deliveryId = parsed.positionals[0];
+    if (!deliveryId)
+      throw new Error("\u7528\u6CD5: vcpdeck event replay <deliveryId>");
+    const res = await client.eventBus.replay(deliveryId);
+    if (asJson) {
+      log(JSON.stringify(res, null, 2));
+      return;
+    }
+    log(`\u5DF2\u91CD\u653E\u6295\u9012 ${res.id} (status=${res.status})`);
+    return;
+  }
+  throw new Error(`\u672A\u77E5 event \u5B50\u547D\u4EE4: ${subcommand}
+
+${eventUsage()}`);
+}
+var import_promises11, SUB_OPTION_SCHEMA, EVENT_OPTION_SCHEMA;
+var init_event_bus_command = __esm({
+  "dist/event-bus-command.js"() {
+    "use strict";
+    import_promises11 = require("node:fs/promises");
+    init_arguments();
+    init_authenticated_client();
+    init_environment();
+    init_table();
+    SUB_OPTION_SCHEMA = {
+      value: [
+        "env",
+        "environment",
+        "server",
+        "auth",
+        "username",
+        "password",
+        "name",
+        "domain",
+        "topics",
+        "target-type",
+        "condition",
+        "cooldown",
+        "consecutive",
+        "max-attempts",
+        "target-config",
+        "agent-id",
+        "agent-placement-id",
+        "prompt",
+        "prompt-file",
+        "lease",
+        "url",
+        "secret",
+        "headers",
+        "timeout-ms"
+      ],
+      boolean: [
+        "json",
+        "enabled",
+        "disabled",
+        "enable",
+        "disable",
+        "ordered",
+        "unordered"
+      ]
+    };
+    EVENT_OPTION_SCHEMA = {
+      value: [
+        "env",
+        "environment",
+        "server",
+        "auth",
+        "username",
+        "password",
+        "domain",
+        "type",
+        "source",
+        "severity",
+        "subject",
+        "dedupe-key",
+        "idempotency-key",
+        "correlation-id",
+        "causation-id",
+        "hop",
+        "payload",
+        "payload-file",
+        "since",
+        "page",
+        "page-size",
+        "event-id",
+        "sub-id",
+        "status",
+        "target-type",
+        "limit",
+        "lease",
+        "consumer",
+        "summary",
+        "error",
+        "retry-after"
+      ],
+      boolean: ["json", "dead"]
+    };
+  }
+});
+
 // dist/index.js
 var index_exports = {};
 __export(index_exports, {
@@ -25426,6 +26376,11 @@ async function run(argv, context = {}) {
       await runVcpBridgeCommand2(subcommand, rest, { log });
       return 0;
     }
+    if (command === "event" || command === "events") {
+      const { runEventBusCommand: runEventBusCommand2 } = await Promise.resolve().then(() => (init_event_bus_command(), event_bus_command_exports));
+      await runEventBusCommand2(subcommand, rest, { log });
+      return 0;
+    }
     if (command === "release") {
       await runReleaseCommand(subcommand, rest, { log });
       return 0;
@@ -25549,6 +26504,14 @@ function helpText() {
     "  vcpdeck vcp memory <query> [--agent=<name>] [--diaries=<a,b>] [--k=<n>] [--associate] [--env=<name>] [--json]",
     "  vcpdeck vcp diary <agentName> (--content=<text> --tags=<a,b> | --update --target=<old> --replace=<new>) [--env=<name>] [--json]",
     "  vcpdeck vcp onering read|sync <agentName> [...] [--env=<name>] [--json]",
+    "",
+    "\u9886\u57DF\u4E8B\u4EF6\u603B\u7EBF\uFF08ADR-0080\uFF09:",
+    "  vcpdeck event emit <type> [--domain=<d>] [--source=<src>] [--severity=info|warn|critical] [--subject=<s>] [--payload=<json>] [--env=<name>] [--json]",
+    "  vcpdeck event list [--domain=<d>] [--type=<t>] [--severity=<sev>] [--page=<n>] [--env=<name>] [--json]",
+    "  vcpdeck event sub list|get|create|update|enable|disable|delete [...] [--env=<name>] [--json]",
+    "  vcpdeck event deliveries [--event-id=<id>] [--sub-id=<id>] [--status=<st>] [--env=<name>] [--json]",
+    "  vcpdeck event pull <queue> [--limit=<n>] [--lease=<sec>] [--consumer=<name>] [--env=<name>] [--json]",
+    "  vcpdeck event ack|nack|replay <deliveryId> [...] [--env=<name>] [--json]",
     "",
     "Terminal:",
     "  vcpdeck terminal new <client> [--shell=<id>] [--cols=<n>] [--rows=<n>] [--env=<name>] [--json]",

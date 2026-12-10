@@ -18,6 +18,7 @@ import { createMcpApi } from "./mcp.js";
 import { createProjectForgeApi } from "./projectforge.js";
 import { createProxiesApi } from "./proxies.js";
 import { createVcpBridgeApi } from "./vcp-bridge.js";
+import { createEventBusApi } from "./event-bus.js";
 
 /** SDK 认证模式；显式 cookie 仅用于不会自动维护 Cookie 的 Node.js 调用方。 */
 export type AuthMode =
@@ -93,6 +94,8 @@ export class VcpDeckClient {
 	readonly projectforge;
 	/** VCPToolBox 记忆与 OneRing 桥接（ADR-0077）。 */
 	readonly vcpBridge;
+	/** 领域事件总线（ADR-0080）。 */
+	readonly eventBus;
 	/** Remote Dev Session（ADR-0058）。 */
 	readonly health = {
 		get: (signal?: AbortSignal) =>
@@ -123,6 +126,7 @@ export class VcpDeckClient {
 		this.proxies = createProxiesApi(this);
 		this.projectforge = createProjectForgeApi(this);
 		this.vcpBridge = createVcpBridgeApi(this);
+		this.eventBus = createEventBusApi(this);
 	}
 
 	/** 当前客户端绑定的 VCPDeck Server Origin（规范化无尾斜杠）。 */

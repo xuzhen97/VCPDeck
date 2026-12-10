@@ -15,6 +15,7 @@ import { TaskModule } from "../task/task.module.js";
 import { TailnetModule } from "../tailnet/tailnet.module.js";
 import { TailnetController } from "../tailnet/tailnet.controller.js";
 import { ProjectForgeModule } from "../projectforge/projectforge.module.js";
+import { EventBusModule } from "../event-bus/event-bus.module.js";
 
 @Module({
 	imports: [
@@ -30,6 +31,7 @@ import { ProjectForgeModule } from "../projectforge/projectforge.module.js";
 		TaskModule,
 		TailnetModule,
 		ProjectForgeModule,
+		EventBusModule,
 	],
 	providers: [ClientGateway, AppGateway],
 	exports: [ClientGateway],

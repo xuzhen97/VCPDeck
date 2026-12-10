@@ -30,6 +30,7 @@ import type { TaskService } from "../task/task.service.js";
 import type { TerminalService } from "../terminal/terminal.service.js";
 import type { ProjectForgeService } from "../projectforge/projectforge.service.js";
 import type { VcpBridgeService } from "../vcp-bridge/vcp-bridge.service.js";
+import type { EventBusService } from "../event-bus/event-bus.service.js";
 import { mcpServiceError } from "./mcp-crypto.js";
 import type { UpstreamToolItem } from "./mcp-upstream-client.js";
 
@@ -147,6 +148,7 @@ export interface BuiltinOpsContext {
 	prisma?: PrismaService;
 	projectForge?: ProjectForgeService;
 	vcpBridge?: VcpBridgeService;
+	eventBus?: EventBusService;
 	getMcpAdmin?: () => BuiltinMcpAdminOps | undefined;
 }
 

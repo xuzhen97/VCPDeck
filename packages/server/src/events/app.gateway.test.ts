@@ -36,9 +36,13 @@ function makeGateway() {
 		browserResync: vi.fn(),
 		bindBrowserEmitter: vi.fn(),
 	};
+	const eventBus = {
+		bindBroadcast: vi.fn(),
+	};
 	const gateway = new AppGateway(
 		prisma as never,
 		terminalService as never,
+		eventBus as never,
 	);
 	const emit = vi.fn();
 	const to = vi.fn(() => ({ emit }));

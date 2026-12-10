@@ -39,6 +39,7 @@ import { TaskService } from "../task/task.service.js";
 import { TerminalService } from "../terminal/terminal.service.js";
 import { ProjectForgeService } from "../projectforge/projectforge.service.js";
 import { VcpBridgeService } from "../vcp-bridge/vcp-bridge.service.js";
+import { EventBusService } from "../event-bus/event-bus.service.js";
 import { buildExtendedBuiltinSpecs } from "./mcp-builtin-ops.js";
 import {
 	asOptionalInt,
@@ -140,6 +141,9 @@ export class McpBuiltinProvider {
 		@Optional()
 		@Inject(VcpBridgeService)
 		private readonly vcpBridge?: VcpBridgeService,
+		@Optional()
+		@Inject(EventBusService)
+		private readonly eventBus?: EventBusService,
 	) {
 		this.specs = this.buildSpecs();
 		for (const spec of this.specs) {
@@ -875,6 +879,7 @@ export class McpBuiltinProvider {
 				prisma: this.prisma,
 				projectForge: this.projectForge,
 				vcpBridge: this.vcpBridge,
+				eventBus: this.eventBus,
 				getMcpAdmin: () => this.mcpAdmin,
 			}),
 		];

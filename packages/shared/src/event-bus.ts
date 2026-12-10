@@ -1,0 +1,715 @@
+// ── 领域事件总线协议契约（ADR-0080） ──
+
+export const EVENT_SEVERITIES = ["info", "warn", "critical"] as const;
+export type EventSeverity = (typeof EVENT_SEVERITIES)[number];
+
+export const EVENT_TARGET_TYPES = [
+	"a2a_agent",
+	"pull_queue",
+	"webhook",
+] as const;
+export type EventTargetType = (typeof EVENT_TARGET_TYPES)[number];
+
+export const EVENT_DELIVERY_STATUSES = [
+	"pending",
+	"leased",
+	"running",
+	"acked",
+	"failed",
+	"dead",
+] as const;
+export type EventDeliveryStatus = (typeof EVENT_DELIVERY_STATUSES)[number];
+
+export const EVENT_BUS_LIMITS = {
+	DOMAIN_MAX_LENGTH: 64,
+	TYPE_MAX_LENGTH: 128,
+	SOURCE_MAX_LENGTH: 128,
+	SUBJECT_MAX_LENGTH: 256,
+	DEDUPE_KEY_MAX_LENGTH: 256,
+	IDEMPOTENCY_KEY_MAX_LENGTH: 128,
+	SUBSCRIPTION_NAME_MAX_LENGTH: 64,
+	TOPIC_PATTERNS_MAX: 32,
+	PAYLOAD_MAX_BYTES: 64 * 1024,
+	MAX_HOP_COUNT: 3,
+	PULL_LIMIT_DEFAULT: 10,
+	PULL_LIMIT_MAX: 50,
+	LEASE_SEC_DEFAULT: 60,
+	LEASE_SEC_MIN: 5,
+	LEASE_SEC_MAX: 3600,
+	COOLDOWN_SEC_MAX: 86400 * 7,
+	CONSECUTIVE_HITS_MAX: 100,
+	MAX_ATTEMPTS_MIN: 1,
+	MAX_ATTEMPTS_MAX: 20,
+	WEBHOOK_TIMEOUT_MS_DEFAULT: 10_000,
+	WEBHOOK_TIMEOUT_MS_MIN: 1_000,
+	WEBHOOK_TIMEOUT_MS_MAX: 60_000,
+} as const;
+
+export const EVENT_BUS_ERROR_CODES = [
+	"EVENT_BUS_INVALID_INPUT",
+	"EVENT_SUBSCRIPTION_NOT_FOUND",
+	"EVENT_SUBSCRIPTION_CONFLICT",
+	"EVENT_SUBSCRIPTION_TYPE_MISMATCH",
+	"EVENT_DELIVERY_NOT_FOUND",
+	"EVENT_DELIVERY_STATE_INVALID",
+	"EVENT_NOT_FOUND",
+] as const;
+export type EventBusErrorCode = (typeof EVENT_BUS_ERROR_CODES)[number];
+
+export class EventBusProtocolError extends Error {
+	readonly code: EventBusErrorCode;
+	constructor(
+		message: string,
+		code: EventBusErrorCode = "EVENT_BUS_INVALID_INPUT",
+	) {
+		super(message);
+		this.name = "EventBusProtocolError";
+		this.code = code;
+	}
+}
+
+// ── 条件表达式模型 ──
+
+export interface EventConditionOperators {
+	eq?: unknown;
+	ne?: unknown;
+	gt?: number;
+	gte?: number;
+	lt?: number;
+	lte?: number;
+	in?: unknown[];
+	contains?: string;
+	exists?: boolean;
+}
+
+/**
+ * 订阅条件对象：
+ * - key 可为顶层字段（severity / source / subject / domain / type）或 `payload.xxx.yyy` 路径；
+ * - value 可为标量（等价 eq）、数组（等价 in）或比较操作符对象（gt/gte/lt/lte/eq/ne/in/contains/exists）。
+ */
+export type EventCondition = Record<
+	string,
+	string | number | boolean | null | unknown[] | EventConditionOperators
+>;
+
+// ── Target Config（按 targetType 区分） ──
+
+export interface A2aAgentTargetConfig {
+	agentId?: string;
+	agentPlacementId?: string;
+	promptTemplate: string;
+}
+
+export interface PullQueueTargetConfig {
+	leaseSec?: number;
+}
+
+export interface WebhookTargetConfig {
+	url: string;
+	secret?: string;
+	headers?: Record<string, string>;
+	timeoutMs?: number;
+}
+
+export type EventTargetConfig =
+	| A2aAgentTargetConfig
+	| PullQueueTargetConfig
+	| WebhookTargetConfig;
+
+// ── REST DTO / Read Models ──
+
+export interface DomainEventInfo {
+	id: string;
+	domain: string;
+	type: string;
+	source: string;
+	severity: EventSeverity;
+	subject: string | null;
+	dedupeKey: string | null;
+	idempotencyKey: string | null;
+	correlationId: string;
+	causationId: string | null;
+	hopCount: number;
+	payload: Record<string, unknown>;
+	actorId: string | null;
+	occurredAt: string;
+	createdAt: string;
+}
+
+export interface PublishEventInput {
+	domain?: string;
+	type: string;
+	source: string;
+	severity?: EventSeverity;
+	subject?: string;
+	dedupeKey?: string;
+	idempotencyKey?: string;
+	correlationId?: string;
+	causationId?: string;
+	hopCount?: number;
+	payload?: Record<string, unknown>;
+	occurredAt?: string;
+}
+
+export interface PublishEventResult {
+	event: DomainEventInfo;
+	deduplicated: boolean;
+	matchedSubscriptions: number;
+	createdDeliveries: number;
+}
+
+export interface EventSubscriptionInfo {
+	id: string;
+	name: string;
+	enabled: boolean;
+	domain: string;
+	topicPatterns: string[];
+	condition: EventCondition;
+	cooldownSec: number;
+	consecutiveHits: number;
+	orderedBySubject: boolean;
+	targetType: EventTargetType;
+	targetConfig: EventTargetConfig;
+	maxAttempts: number;
+	createdAt: string;
+	updatedAt: string;
+}
+
+export interface CreateEventSubscriptionInput {
+	name: string;
+	enabled?: boolean;
+	domain?: string;
+	topicPatterns: string[];
+	condition?: EventCondition;
+	cooldownSec?: number;
+	consecutiveHits?: number;
+	orderedBySubject?: boolean;
+	targetType: EventTargetType;
+	targetConfig: EventTargetConfig;
+	maxAttempts?: number;
+}
+
+export interface UpdateEventSubscriptionInput {
+	name?: string;
+	enabled?: boolean;
+	domain?: string;
+	topicPatterns?: string[];
+	condition?: EventCondition;
+	cooldownSec?: number;
+	consecutiveHits?: number;
+	orderedBySubject?: boolean;
+	targetConfig?: EventTargetConfig;
+	maxAttempts?: number;
+}
+
+export interface EventDeliveryInfo {
+	id: string;
+	eventId: string;
+	subscriptionId: string;
+	subscriptionName?: string;
+	targetType: EventTargetType;
+	status: EventDeliveryStatus;
+	attempts: number;
+	nextRetryAt: string | null;
+	leaseOwner: string | null;
+	leaseExpiresAt: string | null;
+	taskId: string | null;
+	responseSummary: string | null;
+	lastError: string | null;
+	ackedAt: string | null;
+	createdAt: string;
+	updatedAt: string;
+	event?: DomainEventInfo;
+}
+
+export interface PullEventsInput {
+	limit?: number;
+	leaseSec?: number;
+	consumer?: string;
+}
+
+export interface PulledDelivery {
+	deliveryId: string;
+	subscriptionId: string;
+	subscriptionName: string;
+	attempts: number;
+	leaseOwner: string;
+	leaseExpiresAt: string;
+	event: DomainEventInfo;
+}
+
+export interface PullEventsResult {
+	queue: string;
+	deliveries: PulledDelivery[];
+}
+
+export interface AckDeliveryInput {
+	summary?: string;
+}
+
+export interface NackDeliveryInput {
+	error?: string;
+	retryAfterSec?: number;
+	dead?: boolean;
+}
+
+export interface EventBusBroadcastPayload {
+	event: DomainEventInfo;
+	matchedSubscriptions: number;
+	createdDeliveries: number;
+}
+
+// ── 严格校验 Parser ──
+
+const DOMAIN_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const SUBSCRIPTION_DOMAIN_RE = /^(\*|[a-z0-9][a-z0-9._-]{0,63})$/;
+const TYPE_RE = /^[a-z0-9][a-z0-9._:-]{0,127}$/;
+const TOPIC_PATTERN_RE = /^[a-z0-9*][a-z0-9._:*-]{0,127}$/;
+const SUB_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+function assertPlainObject(
+	value: unknown,
+	label: string,
+): Record<string, unknown> {
+	if (!value || typeof value !== "object" || Array.isArray(value)) {
+		throw new EventBusProtocolError(`${label} 必须是 JSON 对象`);
+	}
+	return value as Record<string, unknown>;
+}
+
+function reqString(
+	value: unknown,
+	field: string,
+	maxLength: number,
+	pattern?: RegExp,
+): string {
+	if (typeof value !== "string") {
+		throw new EventBusProtocolError(`${field} 必须是非空字符串`);
+	}
+	const trimmed = value.trim();
+	if (trimmed.length < 1 || trimmed.length > maxLength) {
+		throw new EventBusProtocolError(
+			`${field} 长度必须在 1–${maxLength} 之间`,
+		);
+	}
+	if (pattern && !pattern.test(trimmed)) {
+		throw new EventBusProtocolError(`${field} 格式无效: ${trimmed}`);
+	}
+	return trimmed;
+}
+
+function optString(
+	value: unknown,
+	field: string,
+	maxLength: number,
+	pattern?: RegExp,
+): string | undefined {
+	if (value === undefined || value === null || value === "") return undefined;
+	return reqString(value, field, maxLength, pattern);
+}
+
+function optInt(
+	value: unknown,
+	field: string,
+	min: number,
+	max: number,
+): number | undefined {
+	if (value === undefined || value === null) return undefined;
+	if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
+		throw new EventBusProtocolError(`${field} 必须是 ${min}–${max} 的整数`);
+	}
+	return value;
+}
+
+export function isEventSeverity(value: unknown): value is EventSeverity {
+	return (
+		typeof value === "string" &&
+		(EVENT_SEVERITIES as readonly string[]).includes(value)
+	);
+}
+
+export function isEventTargetType(value: unknown): value is EventTargetType {
+	return (
+		typeof value === "string" &&
+		(EVENT_TARGET_TYPES as readonly string[]).includes(value)
+	);
+}
+
+export function isEventDeliveryStatus(
+	value: unknown,
+): value is EventDeliveryStatus {
+	return (
+		typeof value === "string" &&
+		(EVENT_DELIVERY_STATUSES as readonly string[]).includes(value)
+	);
+}
+
+export function parsePublishEventInput(value: unknown): PublishEventInput {
+	const input = assertPlainObject(value, "事件发布请求");
+	const domain =
+		optString(
+			input.domain,
+			"domain",
+			EVENT_BUS_LIMITS.DOMAIN_MAX_LENGTH,
+			DOMAIN_RE,
+		) ?? "default";
+	const type = reqString(
+		input.type,
+		"type",
+		EVENT_BUS_LIMITS.TYPE_MAX_LENGTH,
+		TYPE_RE,
+	);
+	const source = reqString(
+		input.source,
+		"source",
+		EVENT_BUS_LIMITS.SOURCE_MAX_LENGTH,
+	);
+	let severity: EventSeverity = "info";
+	if (input.severity !== undefined) {
+		if (!isEventSeverity(input.severity)) {
+			throw new EventBusProtocolError(
+				`severity 必须是 ${EVENT_SEVERITIES.join(" / ")}`,
+			);
+		}
+		severity = input.severity;
+	}
+	const subject = optString(
+		input.subject,
+		"subject",
+		EVENT_BUS_LIMITS.SUBJECT_MAX_LENGTH,
+	);
+	const dedupeKey = optString(
+		input.dedupeKey,
+		"dedupeKey",
+		EVENT_BUS_LIMITS.DEDUPE_KEY_MAX_LENGTH,
+	);
+	const idempotencyKey = optString(
+		input.idempotencyKey,
+		"idempotencyKey",
+		EVENT_BUS_LIMITS.IDEMPOTENCY_KEY_MAX_LENGTH,
+	);
+	const correlationId = optString(input.correlationId, "correlationId", 128);
+	const causationId = optString(input.causationId, "causationId", 128);
+	const hopCount = optInt(input.hopCount, "hopCount", 0, 16) ?? 0;
+
+	let payload: Record<string, unknown> = {};
+	if (input.payload !== undefined) {
+		payload = assertPlainObject(input.payload, "payload");
+		const serialized = JSON.stringify(payload);
+		if (serialized.length > EVENT_BUS_LIMITS.PAYLOAD_MAX_BYTES) {
+			throw new EventBusProtocolError(
+				`payload 体积超过上限 ${EVENT_BUS_LIMITS.PAYLOAD_MAX_BYTES} 字节`,
+			);
+		}
+	}
+
+	let occurredAt: string | undefined;
+	if (input.occurredAt !== undefined && input.occurredAt !== null) {
+		if (typeof input.occurredAt !== "string") {
+			throw new EventBusProtocolError("occurredAt 必须是 ISO 时间字符串");
+		}
+		const ts = Date.parse(input.occurredAt);
+		if (Number.isNaN(ts)) {
+			throw new EventBusProtocolError("occurredAt 不是合法的时间字符串");
+		}
+		occurredAt = new Date(ts).toISOString();
+	}
+
+	return {
+		domain,
+		type,
+		source,
+		severity,
+		...(subject !== undefined ? { subject } : {}),
+		...(dedupeKey !== undefined ? { dedupeKey } : {}),
+		...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+		...(correlationId !== undefined ? { correlationId } : {}),
+		...(causationId !== undefined ? { causationId } : {}),
+		hopCount,
+		payload,
+		...(occurredAt !== undefined ? { occurredAt } : {}),
+	};
+}
+
+function parseTopicPatterns(value: unknown): string[] {
+	if (!Array.isArray(value) || value.length === 0) {
+		throw new EventBusProtocolError("topicPatterns 必须是非空字符串数组");
+	}
+	if (value.length > EVENT_BUS_LIMITS.TOPIC_PATTERNS_MAX) {
+		throw new EventBusProtocolError(
+			`topicPatterns 数量不得超过 ${EVENT_BUS_LIMITS.TOPIC_PATTERNS_MAX}`,
+		);
+	}
+	const out: string[] = [];
+	const seen = new Set<string>();
+	for (const item of value) {
+		const p = reqString(
+			item,
+			"topicPatterns[]",
+			EVENT_BUS_LIMITS.TYPE_MAX_LENGTH,
+			TOPIC_PATTERN_RE,
+		);
+		if (!seen.has(p)) {
+			seen.add(p);
+			out.push(p);
+		}
+	}
+	return out;
+}
+
+function parseCondition(value: unknown): EventCondition {
+	if (value === undefined || value === null) return {};
+	const obj = assertPlainObject(value, "condition");
+	const serialized = JSON.stringify(obj);
+	if (serialized.length > 8192) {
+		throw new EventBusProtocolError("condition 体积超过 8192 字节上限");
+	}
+	return obj as EventCondition;
+}
+
+export function parseTargetConfig(
+	targetType: EventTargetType,
+	value: unknown,
+): EventTargetConfig {
+	const cfg = assertPlainObject(value ?? {}, "targetConfig");
+	if (targetType === "a2a_agent") {
+		const agentId = optString(cfg.agentId, "targetConfig.agentId", 128);
+		const agentPlacementId = optString(
+			cfg.agentPlacementId,
+			"targetConfig.agentPlacementId",
+			128,
+		);
+		if (!agentId && !agentPlacementId) {
+			throw new EventBusProtocolError(
+				"a2a_agent 订阅必须指定 agentId 或 agentPlacementId",
+			);
+		}
+		const promptTemplate = reqString(
+			cfg.promptTemplate,
+			"targetConfig.promptTemplate",
+			8192,
+		);
+		return {
+			...(agentId ? { agentId } : {}),
+			...(agentPlacementId ? { agentPlacementId } : {}),
+			promptTemplate,
+		};
+	}
+	if (targetType === "pull_queue") {
+		const leaseSec = optInt(
+			cfg.leaseSec,
+			"targetConfig.leaseSec",
+			EVENT_BUS_LIMITS.LEASE_SEC_MIN,
+			EVENT_BUS_LIMITS.LEASE_SEC_MAX,
+		);
+		return { ...(leaseSec !== undefined ? { leaseSec } : {}) };
+	}
+	// webhook
+	const url = reqString(cfg.url, "targetConfig.url", 2048);
+	let parsedUrl: URL;
+	try {
+		parsedUrl = new URL(url);
+	} catch {
+		throw new EventBusProtocolError("targetConfig.url 不是合法 URL");
+	}
+	if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+		throw new EventBusProtocolError("targetConfig.url 仅支持 http/https");
+	}
+	const secret = optString(cfg.secret, "targetConfig.secret", 256);
+	const timeoutMs = optInt(
+		cfg.timeoutMs,
+		"targetConfig.timeoutMs",
+		EVENT_BUS_LIMITS.WEBHOOK_TIMEOUT_MS_MIN,
+		EVENT_BUS_LIMITS.WEBHOOK_TIMEOUT_MS_MAX,
+	);
+	let headers: Record<string, string> | undefined;
+	if (cfg.headers !== undefined) {
+		const raw = assertPlainObject(cfg.headers, "targetConfig.headers");
+		headers = {};
+		for (const [k, v] of Object.entries(raw)) {
+			if (typeof v !== "string") {
+				throw new EventBusProtocolError(
+					`targetConfig.headers.${k} 必须是字符串`,
+				);
+			}
+			headers[k] = v;
+		}
+	}
+	return {
+		url,
+		...(secret ? { secret } : {}),
+		...(headers ? { headers } : {}),
+		...(timeoutMs !== undefined ? { timeoutMs } : {}),
+	};
+}
+
+export function parseCreateEventSubscriptionInput(
+	value: unknown,
+): CreateEventSubscriptionInput {
+	const input = assertPlainObject(value, "创建订阅请求");
+	const name = reqString(
+		input.name,
+		"name",
+		EVENT_BUS_LIMITS.SUBSCRIPTION_NAME_MAX_LENGTH,
+		SUB_NAME_RE,
+	);
+	if (!isEventTargetType(input.targetType)) {
+		throw new EventBusProtocolError(
+			`targetType 必须是 ${EVENT_TARGET_TYPES.join(" / ")}`,
+		);
+	}
+	const domain =
+		optString(
+			input.domain,
+			"domain",
+			EVENT_BUS_LIMITS.DOMAIN_MAX_LENGTH,
+			SUBSCRIPTION_DOMAIN_RE,
+		) ?? "*";
+	const topicPatterns = parseTopicPatterns(input.topicPatterns);
+	const condition = parseCondition(input.condition);
+	const cooldownSec =
+		optInt(input.cooldownSec, "cooldownSec", 0, EVENT_BUS_LIMITS.COOLDOWN_SEC_MAX) ??
+		0;
+	const consecutiveHits =
+		optInt(
+			input.consecutiveHits,
+			"consecutiveHits",
+			1,
+			EVENT_BUS_LIMITS.CONSECUTIVE_HITS_MAX,
+		) ?? 1;
+	const maxAttempts =
+		optInt(
+			input.maxAttempts,
+			"maxAttempts",
+			EVENT_BUS_LIMITS.MAX_ATTEMPTS_MIN,
+			EVENT_BUS_LIMITS.MAX_ATTEMPTS_MAX,
+		) ?? 5;
+	const enabled =
+		input.enabled === undefined ? true : Boolean(input.enabled);
+	const orderedBySubject =
+		input.orderedBySubject === undefined
+			? false
+			: Boolean(input.orderedBySubject);
+	const targetConfig = parseTargetConfig(input.targetType, input.targetConfig);
+
+	return {
+		name,
+		enabled,
+		domain,
+		topicPatterns,
+		condition,
+		cooldownSec,
+		consecutiveHits,
+		orderedBySubject,
+		targetType: input.targetType,
+		targetConfig,
+		maxAttempts,
+	};
+}
+
+export function parseUpdateEventSubscriptionInput(
+	value: unknown,
+	existingTargetType: EventTargetType,
+): UpdateEventSubscriptionInput {
+	const input = assertPlainObject(value, "更新订阅请求");
+	const out: UpdateEventSubscriptionInput = {};
+	if (input.name !== undefined) {
+		out.name = reqString(
+			input.name,
+			"name",
+			EVENT_BUS_LIMITS.SUBSCRIPTION_NAME_MAX_LENGTH,
+			SUB_NAME_RE,
+		);
+	}
+	if (input.enabled !== undefined) {
+		out.enabled = Boolean(input.enabled);
+	}
+	if (input.domain !== undefined) {
+		out.domain = reqString(
+			input.domain,
+			"domain",
+			EVENT_BUS_LIMITS.DOMAIN_MAX_LENGTH,
+			SUBSCRIPTION_DOMAIN_RE,
+		);
+	}
+	if (input.topicPatterns !== undefined) {
+		out.topicPatterns = parseTopicPatterns(input.topicPatterns);
+	}
+	if (input.condition !== undefined) {
+		out.condition = parseCondition(input.condition);
+	}
+	if (input.cooldownSec !== undefined) {
+		out.cooldownSec = optInt(
+			input.cooldownSec,
+			"cooldownSec",
+			0,
+			EVENT_BUS_LIMITS.COOLDOWN_SEC_MAX,
+		);
+	}
+	if (input.consecutiveHits !== undefined) {
+		out.consecutiveHits = optInt(
+			input.consecutiveHits,
+			"consecutiveHits",
+			1,
+			EVENT_BUS_LIMITS.CONSECUTIVE_HITS_MAX,
+		);
+	}
+	if (input.orderedBySubject !== undefined) {
+		out.orderedBySubject = Boolean(input.orderedBySubject);
+	}
+	if (input.maxAttempts !== undefined) {
+		out.maxAttempts = optInt(
+			input.maxAttempts,
+			"maxAttempts",
+			EVENT_BUS_LIMITS.MAX_ATTEMPTS_MIN,
+			EVENT_BUS_LIMITS.MAX_ATTEMPTS_MAX,
+		);
+	}
+	if (input.targetConfig !== undefined) {
+		out.targetConfig = parseTargetConfig(existingTargetType, input.targetConfig);
+	}
+	return out;
+}
+
+export function parsePullEventsInput(value: unknown): PullEventsInput {
+	if (value === undefined || value === null) return {};
+	const input = assertPlainObject(value, "拉取事件请求");
+	const limit = optInt(
+		input.limit,
+		"limit",
+		1,
+		EVENT_BUS_LIMITS.PULL_LIMIT_MAX,
+	);
+	const leaseSec = optInt(
+		input.leaseSec,
+		"leaseSec",
+		EVENT_BUS_LIMITS.LEASE_SEC_MIN,
+		EVENT_BUS_LIMITS.LEASE_SEC_MAX,
+	);
+	const consumer = optString(input.consumer, "consumer", 128);
+	return {
+		...(limit !== undefined ? { limit } : {}),
+		...(leaseSec !== undefined ? { leaseSec } : {}),
+		...(consumer !== undefined ? { consumer } : {}),
+	};
+}
+
+export function parseAckDeliveryInput(value: unknown): AckDeliveryInput {
+	if (value === undefined || value === null) return {};
+	const input = assertPlainObject(value, "ACK 请求");
+	const summary = optString(input.summary, "summary", 2000);
+	return { ...(summary !== undefined ? { summary } : {}) };
+}
+
+export function parseNackDeliveryInput(value: unknown): NackDeliveryInput {
+	if (value === undefined || value === null) return {};
+	const input = assertPlainObject(value, "NACK 请求");
+	const error = optString(input.error, "error", 2000);
+	const retryAfterSec = optInt(input.retryAfterSec, "retryAfterSec", 0, 86400);
+	const dead = input.dead === undefined ? undefined : Boolean(input.dead);
+	return {
+		...(error !== undefined ? { error } : {}),
+		...(retryAfterSec !== undefined ? { retryAfterSec } : {}),
+		...(dead !== undefined ? { dead } : {}),
+	};
+}

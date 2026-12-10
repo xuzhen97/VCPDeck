@@ -13,6 +13,7 @@ import {
 	MonitorCog,
 	Network,
 	Plug,
+	Radio,
 	Rocket,
 	Settings,
 	Sparkles,
@@ -62,6 +63,7 @@ export const MODULES: NavModule[] = [
 	{ id: "frp", path: "/frp", label: "映射", icon: Cable },
 	{ id: "features", path: "/features", label: "功能", icon: Blocks },
 	{ id: "mcp", path: "/mcp", label: "MCP 网关", icon: Plug },
+	{ id: "event-bus", path: "/event-bus", label: "事件总线", icon: Radio },
 	{ id: "releases", path: "/releases", label: "发版", icon: Rocket },
 	{
 		id: "settings",

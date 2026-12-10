@@ -357,7 +357,8 @@ pnpm \
 - `pi models/sessions/new/run/abort` 覆盖 cwdRef 推导、多根 fail closed、运行循环（prompt→轮询→回复提取）、既有会话 open 复用、扩展输入报错和中止；
 - `frp/storage` 覆盖实例/映射表格与过滤、凭据字段脱敏、TCP/HTTP/HTTPS create、完整 Job 等待、delete、timeout、JSON 和后端状态输出；
 - `terminal shells/list/close` 覆盖 shell 探测、会话列表 `--status` 本地过滤和关闭流程（先取详情再删除）；
-- `completions bash/powershell` 覆盖命令树与环境名嵌入、配置缺失降级、未知类型拒绝和用法输出。
+- `completions bash/powershell` 覆盖命令树与环境名嵌入、配置缺失降级、未知类型拒绝和用法输出；
+- `event emit/list/get/sub/deliveries/pull/ack/nack/replay`（[ADR-0080](../adr/0080-domain-event-bus.md)）覆盖领域事件发布、订阅规则 CRUD/启停、Pull 队列拉取、ACK/NACK 与死信重放，复用意图一致的 CLI Key / Bearer 环境鉴权与 `--json` 输出。
 
 补更相关命令的可见性与人工兜底：
 

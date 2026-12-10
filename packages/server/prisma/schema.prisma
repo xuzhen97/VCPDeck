@@ -1042,3 +1042,91 @@ model VcpAgentBinding {
   @@index([enabled, name])
   @@index([maid])
 }
+
+/// 统一领域事件事实表（ADR-0080）：所有内置探针、外部 Agent、监控脚本统一落盘。
+model DomainEvent {
+  id             String   @id
+  domain         String   @default("default")
+  type           String
+  source         String
+  severity       String   @default("info")
+  subject        String?
+  dedupeKey      String?
+  idempotencyKey String?  @unique
+  correlationId  String
+  causationId    String?
+  hopCount       Int      @default(0)
+  payload        String   @default("{}")
+  actorId        String?
+  occurredAt     DateTime @default(now())
+  createdAt      DateTime @default(now())
+
+  deliveries     EventDelivery[]
+
+  @@index([domain, type, createdAt])
+  @@index([type, createdAt])
+  @@index([subject, createdAt])
+  @@index([correlationId])
+  @@index([createdAt])
+}
+
+/// 领域事件订阅与路由规则表（ADR-0080）。
+model EventSubscription {
+  id               String   @id
+  name             String   @unique
+  enabled          Boolean  @default(true)
+  domain           String   @default("*")
+  topicPatterns    String   @default("[]")
+  condition        String   @default("{}")
+  cooldownSec      Int      @default(0)
+  consecutiveHits  Int      @default(1)
+  orderedBySubject Boolean  @default(false)
+  targetType       String   // a2a_agent | pull_queue | webhook
+  targetConfig     String   @default("{}")
+  maxAttempts      Int      @default(5)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  deliveries       EventDelivery[]
+  ruleStates       EventRuleState[]
+
+  @@index([enabled, domain, targetType])
+}
+
+/// 领域事件统一投递与消费状态机表（ADR-0080）：Push 重试与 Pull 租约同表收敛。
+model EventDelivery {
+  id              String            @id
+  eventId         String
+  event           DomainEvent       @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  subscriptionId  String
+  subscription    EventSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  targetType      String
+  status          String            @default("pending") // pending | leased | running | acked | failed | dead
+  attempts        Int               @default(0)
+  nextRetryAt     DateTime?
+  leaseOwner      String?
+  leaseExpiresAt  DateTime?
+  taskId          String?
+  responseSummary String?
+  lastError       String?
+  ackedAt         DateTime?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  @@unique([eventId, subscriptionId])
+  @@index([subscriptionId, status, nextRetryAt])
+  @@index([targetType, status, nextRetryAt])
+  @@index([status, leaseExpiresAt])
+}
+
+/// 领域事件规则防抖与连击计数表（ADR-0080）：按 (subscriptionId, dedupeKey) O(1) 判定。
+model EventRuleState {
+  subscriptionId  String
+  subscription    EventSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  dedupeKey       String
+  consecutive     Int               @default(0)
+  lastEventAt     DateTime
+  lastTriggeredAt DateTime?
+
+  @@id([subscriptionId, dedupeKey])
+}

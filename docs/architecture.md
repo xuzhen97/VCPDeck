@@ -416,7 +416,7 @@ shared  ←  sdk  ←  frontend
 
 前端左侧导航采用 Drill-down 模式，层级**完全由 URL 派生**，一级全局导航与模块二级上下文导航在侧栏**原位互斥、永不并排**：
 
-- 一级导航（`概览 / 机器 / 任务 / Agent 任务 / 映射 / 功能 / MCP 网关 / 发版 / 设置`）与各模块二级项来自 `packages/frontend/src/app/navigation.ts` 的模块注册表，该注册表是导航层级的唯一事实来源；`ConsoleShell` 按当前路径做**段边界前缀匹配**（`/agentxyz` 不属于 `agent`）。
+- 一级导航（`概览 / 机器 / 任务 / Agent 任务 / V工程 / 记忆与流水 / 映射 / 功能 / MCP 网关 / 事件总线 / 发版 / 设置`）与各模块二级项来自 `packages/frontend/src/app/navigation.ts` 的模块注册表，该注册表是导航层级的唯一事实来源；`ConsoleShell` 按当前路径做**段边界前缀匹配**（`/agentxyz` 不属于 `agent`）。
 - 注册表声明了 `sub` 的模块（当前为 `Agent` 与 `设置`）在其路径下渲染二级导航，一级导航整体消失；未声明 `sub` 的模块（如 `/machines/:id/files`）仍显示一级导航并按模块高亮。
 - 一级状态下**不渲染**返回入口（条件渲染而非 `hidden`：`display:flex` 会覆盖 `hidden`）；二级状态下侧栏左下角渲染「返回全局导航」，窄屏横向导航以其为首项。Back 的目标是「最近一个不渲染二级导航的**目标**路径」，冷启动深链缺少该记录时回落 `/dashboard`。
 - 对话视图（`/agent/chat`）是满高、无外层内边距的三栏布局，由注册表以 `fullBleed` 标记，主内容区据此切换滚动与内边距行为。
@@ -432,3 +432,4 @@ shared  ←  sdk  ←  frontend
 - [FRP 设计](./design/frp.md) — FrpsInstance、Mapping、Typed Job、frpc、凭据和恢复边界
 - [Release 与自更新设计](./design/release-and-update.md) — Release 编排、Launcher、更新和回退边界
 - [ADR-0078：本地操作端 Client 感知与零密钥身份指针](./adr/0078-local-client-awareness.md) — 多运行时本地机器识别、歧义 fail closed 与浏览器「设为本机」边界
+- [ADR-0080：统一领域事件总线](./adr/0080-domain-event-bus.md) — SQLite 四表持久事件流、业务区（domain）隔离与分层主题通配、三轨消费（A2A / Pull 队列 / Webhook）、冷却防抖/连击归零、按主体保序与防环熔断

@@ -118,6 +118,11 @@ export async function run(
 			await runVcpBridgeCommand(subcommand, rest, { log });
 			return 0;
 		}
+		if (command === "event" || command === "events") {
+			const { runEventBusCommand } = await import("./event-bus-command.js");
+			await runEventBusCommand(subcommand, rest, { log });
+			return 0;
+		}
 		if (command === "release") {
 			await runReleaseCommand(subcommand, rest, { log });
 			return 0;
@@ -246,6 +251,14 @@ export function helpText(): string {
 		"  vcpdeck vcp memory <query> [--agent=<name>] [--diaries=<a,b>] [--k=<n>] [--associate] [--env=<name>] [--json]",
 		"  vcpdeck vcp diary <agentName> (--content=<text> --tags=<a,b> | --update --target=<old> --replace=<new>) [--env=<name>] [--json]",
 		"  vcpdeck vcp onering read|sync <agentName> [...] [--env=<name>] [--json]",
+		"",
+		"领域事件总线（ADR-0080）:",
+		"  vcpdeck event emit <type> [--domain=<d>] [--source=<src>] [--severity=info|warn|critical] [--subject=<s>] [--payload=<json>] [--env=<name>] [--json]",
+		"  vcpdeck event list [--domain=<d>] [--type=<t>] [--severity=<sev>] [--page=<n>] [--env=<name>] [--json]",
+		"  vcpdeck event sub list|get|create|update|enable|disable|delete [...] [--env=<name>] [--json]",
+		"  vcpdeck event deliveries [--event-id=<id>] [--sub-id=<id>] [--status=<st>] [--env=<name>] [--json]",
+		"  vcpdeck event pull <queue> [--limit=<n>] [--lease=<sec>] [--consumer=<name>] [--env=<name>] [--json]",
+		"  vcpdeck event ack|nack|replay <deliveryId> [...] [--env=<name>] [--json]",
 		"",
 		"Terminal:",
 		"  vcpdeck terminal new <client> [--shell=<id>] [--cols=<n>] [--rows=<n>] [--env=<name>] [--json]",

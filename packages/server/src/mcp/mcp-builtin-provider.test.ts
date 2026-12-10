@@ -338,7 +338,7 @@ describe("McpBuiltinProvider", () => {
 	it("registers 65 unique control-plane tools within schema and 64-char naming bounds", () => {
 		const { provider } = createProviderFixture();
 		const tools = provider.listTools();
-		expect(tools).toHaveLength(78);
+		expect(tools).toHaveLength(83);
 
 		const seen = new Set<string>();
 		for (const tool of tools) {
