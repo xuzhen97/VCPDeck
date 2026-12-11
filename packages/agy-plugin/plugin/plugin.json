@@ -1,7 +1,7 @@
 {
   "name": "vcpdeck-studio",
   "displayName": "VCPDeck Agent Studio",
-  "version": "0.39.1",
+  "version": "0.39.2",
   "description": "基于 VCPDeck 控制面的 Antigravity 多角色与记忆协作插件：复用 VCPDeck 环境与鉴权，提供 VCP Agents 侧栏切换、RiverMemo 被动/主动召回、MetaThinking 推理链、OneRing 水位增量互通、DailyNote 写入、多色话题台账与本地调用实况。",
   "logo": "assets/logo.svg",
   "author": {
