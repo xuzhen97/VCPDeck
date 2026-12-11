@@ -129,6 +129,7 @@ describe("EventBusService & Dispatchers", () => {
 		await prisma.domainEvent.deleteMany();
 		await prisma.eventProbeState.deleteMany();
 		await prisma.eventProbeConfig.deleteMany();
+		await prisma.eventCatalogAnnotation.deleteMany();
 	});
 
 	it("deduplicates by idempotencyKey and fans out only once", async () => {
@@ -554,5 +555,67 @@ describe("EventBusService & Dispatchers", () => {
 			where: { dedupeKey: "system:client.disk.high:disk-host:/data" },
 		});
 		expect(orphanState).toBeNull();
+	});
+
+	it("aggregates catalog across domains/sources/types and persists optional annotations", async () => {
+		const now = new Date("2026-12-11T08:00:00.000Z");
+		await bus.publish({
+			domain: "home",
+			type: "lan.device.online",
+			source: "istoreos:lan-monitor",
+			severity: "info",
+			subject: "mac:aa:bb:cc:dd:ee:01",
+			payload: { ip: "192.168.1.10" },
+			occurredAt: "2026-12-11T07:30:00.000Z",
+		});
+		await bus.publish({
+			domain: "home",
+			type: "lan.device.offline",
+			source: "istoreos:lan-monitor",
+			severity: "warn",
+			subject: "mac:aa:bb:cc:dd:ee:01",
+			payload: { ip: "192.168.1.10" },
+			occurredAt: "2026-12-11T07:45:00.000Z",
+		});
+		await bus.createSubscription({
+			name: "home-lan-watch",
+			domain: "home",
+			topicPatterns: ["lan.*"],
+			targetType: "pull_queue",
+			targetConfig: { leaseSec: 60 },
+		});
+
+		await bus.upsertCatalogAnnotation({
+			targetType: "domain",
+			targetKey: "home",
+			description: "家庭局域网与智能家居事件域",
+		});
+		await bus.upsertCatalogAnnotation({
+			targetType: "source",
+			targetKey: "istoreos:lan-monitor",
+			description: "iStoreOS 路由器局域网设备状态探针",
+		});
+
+		const catalog = await bus.getCatalog(now);
+		expect(catalog.domains).toHaveLength(1);
+		expect(catalog.domains[0]).toMatchObject({
+			domain: "home",
+			eventCount: 2,
+			subscriptionCount: 1,
+			enabledSubscriptionCount: 1,
+			typeCount: 2,
+			sourceCount: 1,
+			types: ["lan.device.offline", "lan.device.online"],
+			sources: ["istoreos:lan-monitor"],
+			description: "家庭局域网与智能家居事件域",
+		});
+		expect(catalog.sources[0]).toMatchObject({
+			source: "istoreos:lan-monitor",
+			eventCount: 2,
+			recent24hCount: 2,
+			domains: ["home"],
+			description: "iStoreOS 路由器局域网设备状态探针",
+		});
+		expect(catalog.types).toHaveLength(2);
 	});
 });

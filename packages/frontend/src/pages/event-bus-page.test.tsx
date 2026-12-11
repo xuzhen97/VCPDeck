@@ -209,6 +209,12 @@ describe("EventBusPage", () => {
 			...input,
 		}));
 		const pruneEvents = vi.fn(async () => ({ deletedCount: 45 }));
+		const upsertCatalogAnnotation = vi.fn(async () => ({
+			targetType: "source" as const,
+			targetKey: "istoreos:lan-monitor",
+			description: "路由器探针",
+			updatedAt: "2026-12-11T08:00:00.000Z",
+		}));
 
 		const sdk = {
 			auth: {
@@ -270,6 +276,47 @@ describe("EventBusPage", () => {
 				})),
 				updateProbeConfig,
 				pruneEvents,
+				getCatalog: vi.fn(async () => ({
+					generatedAt: "2026-12-11T08:00:00.000Z",
+					domains: [
+						{
+							domain: "home",
+							eventCount: 5,
+							subscriptionCount: 0,
+							enabledSubscriptionCount: 0,
+							typeCount: 1,
+							sourceCount: 1,
+							types: ["lan.device.online"],
+							sources: ["istoreos:lan-monitor"],
+							lastEventAt: "2026-12-11T07:50:00.000Z",
+							description: null,
+						},
+					],
+					sources: [
+						{
+							source: "istoreos:lan-monitor",
+							eventCount: 5,
+							recent24hCount: 5,
+							domains: ["home"],
+							types: ["lan.device.online"],
+							lastEventAt: "2026-12-11T07:50:00.000Z",
+							description: null,
+						},
+					],
+					types: [
+						{
+							domain: "home",
+							type: "lan.device.online",
+							eventCount: 5,
+							lastSeverity: "info" as const,
+							sampleSubject: "mac:aa:bb",
+							sources: ["istoreos:lan-monitor"],
+							lastEventAt: "2026-12-11T07:50:00.000Z",
+							description: null,
+						},
+					],
+				})),
+				upsertCatalogAnnotation,
 				publish: vi.fn(),
 				createSubscription: vi.fn(),
 				updateSubscription: vi.fn(),
@@ -315,6 +362,19 @@ describe("EventBusPage", () => {
 			domain: "system",
 			type: "client.mem.high",
 			beforeDays: 0,
+		});
+
+		await user.click(screen.getByRole("button", { name: /目录与生产端/ }));
+		expect(await screen.findByText("istoreos:lan-monitor")).toBeInTheDocument();
+		const noteButtons = screen.getAllByRole("button", { name: "备注" });
+		await user.click(noteButtons[1]);
+		const noteInput = await screen.findByLabelText("目录备注内容");
+		await user.type(noteInput, "路由器探针");
+		await user.click(screen.getByRole("button", { name: "保存备注" }));
+		expect(upsertCatalogAnnotation).toHaveBeenCalledWith({
+			targetType: "source",
+			targetKey: "istoreos:lan-monitor",
+			description: "路由器探针",
 		});
 	});
 });

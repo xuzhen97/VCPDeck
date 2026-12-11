@@ -327,6 +327,66 @@ export interface PruneEventsResult {
 	deletedCount: number;
 }
 
+// ── 事件总线目录聚合与可选备注契约 ──
+
+export const EVENT_CATALOG_TARGET_TYPES = ["domain", "source", "type"] as const;
+export type EventCatalogTargetType =
+	(typeof EVENT_CATALOG_TARGET_TYPES)[number];
+
+export interface EventDomainSummary {
+	domain: string;
+	eventCount: number;
+	subscriptionCount: number;
+	enabledSubscriptionCount: number;
+	typeCount: number;
+	sourceCount: number;
+	types: string[];
+	sources: string[];
+	lastEventAt: string | null;
+	description: string | null;
+}
+
+export interface EventSourceSummary {
+	source: string;
+	eventCount: number;
+	recent24hCount: number;
+	domains: string[];
+	types: string[];
+	lastEventAt: string | null;
+	description: string | null;
+}
+
+export interface EventTypeSummary {
+	domain: string;
+	type: string;
+	eventCount: number;
+	lastSeverity: EventSeverity | null;
+	sampleSubject: string | null;
+	sources: string[];
+	lastEventAt: string | null;
+	description: string | null;
+}
+
+export interface EventBusCatalog {
+	generatedAt: string;
+	domains: EventDomainSummary[];
+	sources: EventSourceSummary[];
+	types: EventTypeSummary[];
+}
+
+export interface UpsertEventAnnotationInput {
+	targetType: EventCatalogTargetType;
+	targetKey: string;
+	description: string;
+}
+
+export interface EventCatalogAnnotationInfo {
+	targetType: EventCatalogTargetType;
+	targetKey: string;
+	description: string;
+	updatedAt: string;
+}
+
 // ── 严格校验 Parser ──
 
 const DOMAIN_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -955,5 +1015,38 @@ export function parsePruneEventsInput(value: unknown): PruneEventsInput {
 		...(domain !== undefined ? { domain } : {}),
 		...(type !== undefined ? { type } : {}),
 		...(beforeDays !== undefined ? { beforeDays } : {}),
+	};
+}
+
+export function isEventCatalogTargetType(
+	value: unknown,
+): value is EventCatalogTargetType {
+	return (
+		typeof value === "string" &&
+		(EVENT_CATALOG_TARGET_TYPES as readonly string[]).includes(value)
+	);
+}
+
+export function parseUpsertEventAnnotationInput(
+	value: unknown,
+): UpsertEventAnnotationInput {
+	const input = assertPlainObject(value, "更新目录备注请求");
+	if (!isEventCatalogTargetType(input.targetType)) {
+		throw new EventBusProtocolError(
+			`targetType 必须是 ${EVENT_CATALOG_TARGET_TYPES.join(" / ")}`,
+		);
+	}
+	const targetKey = reqString(input.targetKey, "targetKey", 256);
+	if (typeof input.description !== "string") {
+		throw new EventBusProtocolError("description 必须是字符串");
+	}
+	const description = input.description.trim();
+	if (description.length > 500) {
+		throw new EventBusProtocolError("description 长度不得超过 500 字符");
+	}
+	return {
+		targetType: input.targetType,
+		targetKey,
+		description,
 	};
 }

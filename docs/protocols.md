@@ -593,6 +593,8 @@ POST   /api/event-bus/deliveries/:id/replay      # 重放死信/失败投递（�
 GET    /api/event-bus/probe-config               # 读取内置系统探针配置（阈值、按机白/黑名单、TTL）
 PATCH  /api/event-bus/probe-config               # 更新内置系统探针配置并持久化
 POST   /api/event-bus/events/prune               # 按 domain / type / beforeDays 清理历史领域事件
+GET    /api/event-bus/catalog                    # 实时聚合全库业务区（domains）、生产端（sources）与主题（types）目录
+PUT    /api/event-bus/catalog/annotations        # 更新或清空 domain / source / type 的可选说明备注
 ```
 
 ### 8.2 实时推送、Webhook 签名与内建 MCP

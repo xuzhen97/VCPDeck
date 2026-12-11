@@ -7254,7 +7254,7 @@ var require_event_bus = __commonJS({
   "../shared/dist/event-bus.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
-    exports2.EVENT_PROBE_CLIENT_SCOPES = exports2.EventBusProtocolError = exports2.EVENT_BUS_ERROR_CODES = exports2.EVENT_BUS_LIMITS = exports2.EVENT_DELIVERY_STATUSES = exports2.EVENT_TARGET_TYPES = exports2.EVENT_SEVERITIES = void 0;
+    exports2.EVENT_CATALOG_TARGET_TYPES = exports2.EVENT_PROBE_CLIENT_SCOPES = exports2.EventBusProtocolError = exports2.EVENT_BUS_ERROR_CODES = exports2.EVENT_BUS_LIMITS = exports2.EVENT_DELIVERY_STATUSES = exports2.EVENT_TARGET_TYPES = exports2.EVENT_SEVERITIES = void 0;
     exports2.isEventSeverity = isEventSeverity;
     exports2.isEventTargetType = isEventTargetType;
     exports2.isEventDeliveryStatus = isEventDeliveryStatus;
@@ -7268,6 +7268,8 @@ var require_event_bus = __commonJS({
     exports2.isEventProbeClientScope = isEventProbeClientScope;
     exports2.parseUpdateEventProbeConfigInput = parseUpdateEventProbeConfigInput;
     exports2.parsePruneEventsInput = parsePruneEventsInput;
+    exports2.isEventCatalogTargetType = isEventCatalogTargetType;
+    exports2.parseUpsertEventAnnotationInput = parseUpsertEventAnnotationInput;
     exports2.EVENT_SEVERITIES = ["info", "warn", "critical"];
     exports2.EVENT_TARGET_TYPES = [
       "a2a_agent",
@@ -7329,6 +7331,7 @@ var require_event_bus = __commonJS({
       "whitelist",
       "blacklist"
     ];
+    exports2.EVENT_CATALOG_TARGET_TYPES = ["domain", "source", "type"];
     var DOMAIN_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
     var SUBSCRIPTION_DOMAIN_RE = /^(\*|[a-z0-9][a-z0-9._-]{0,63})$/;
     var TYPE_RE = /^[a-z0-9][a-z0-9._:-]{0,127}$/;
@@ -7709,6 +7712,28 @@ var require_event_bus = __commonJS({
         ...domain !== void 0 ? { domain } : {},
         ...type !== void 0 ? { type } : {},
         ...beforeDays !== void 0 ? { beforeDays } : {}
+      };
+    }
+    function isEventCatalogTargetType(value2) {
+      return typeof value2 === "string" && exports2.EVENT_CATALOG_TARGET_TYPES.includes(value2);
+    }
+    function parseUpsertEventAnnotationInput(value2) {
+      const input = assertPlainObject(value2, "\u66F4\u65B0\u76EE\u5F55\u5907\u6CE8\u8BF7\u6C42");
+      if (!isEventCatalogTargetType(input.targetType)) {
+        throw new EventBusProtocolError(`targetType \u5FC5\u987B\u662F ${exports2.EVENT_CATALOG_TARGET_TYPES.join(" / ")}`);
+      }
+      const targetKey = reqString(input.targetKey, "targetKey", 256);
+      if (typeof input.description !== "string") {
+        throw new EventBusProtocolError("description \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+      }
+      const description = input.description.trim();
+      if (description.length > 500) {
+        throw new EventBusProtocolError("description \u957F\u5EA6\u4E0D\u5F97\u8D85\u8FC7 500 \u5B57\u7B26");
+      }
+      return {
+        targetType: input.targetType,
+        targetKey,
+        description
       };
     }
   }
@@ -9374,7 +9399,9 @@ function createEventBusApi(client) {
     replay: (deliveryId, signal) => client.request("POST", `/api/event-bus/deliveries/${encodeURIComponent(deliveryId)}/replay`, void 0, signal),
     getProbeConfig: (signal) => client.request("GET", "/api/event-bus/probe-config", void 0, signal),
     updateProbeConfig: (input, signal) => client.request("PATCH", "/api/event-bus/probe-config", input, signal),
-    pruneEvents: (input, signal) => client.request("POST", "/api/event-bus/events/prune", input, signal)
+    pruneEvents: (input, signal) => client.request("POST", "/api/event-bus/events/prune", input, signal),
+    getCatalog: (signal) => client.request("GET", "/api/event-bus/catalog", void 0, signal),
+    upsertCatalogAnnotation: (input, signal) => client.request("PUT", "/api/event-bus/catalog/annotations", input, signal)
   };
 }
 var init_event_bus = __esm({
@@ -23187,7 +23214,9 @@ function eventUsage() {
     "      [--disk-threshold=<1-100>] [--disk-critical=<1-100>] [--disk-min-mb=<MB>] [--disk-ignore-mounts=<m1,m2>] [--disk-rearm-cooldown=<sec>]",
     "      [--hysteresis=<0-50>] [--rearm-cooldown=<sec>] [--recovered|--no-recovered]",
     "      [--scope=all|whitelist|blacklist] [--clients=<id1,id2>] [--system-retention=<days>] [--default-retention=<days>] [--env=<name>] [--json]",
-    "  vcpdeck event prune [--domain=<d>] [--type=<t>] [--before-days=<n>] [--env=<name>] [--json]"
+    "  vcpdeck event prune [--domain=<d>] [--type=<t>] [--before-days=<n>] [--env=<name>] [--json]",
+    "  vcpdeck event catalog [--section=all|domains|sources|types] [--env=<name>] [--json]",
+    "  vcpdeck event annotate <domain|source|type> <key> --desc=<text> [--env=<name>] [--json]"
   ].join("\n");
 }
 function parseIntOption2(options, name, allowZero = false) {
@@ -23717,6 +23746,102 @@ async function runEventBusCommand(subcommand, argv, context = {}) {
     log(`\u5DF2\u6E05\u7406 ${res.deletedCount} \u6761\u5386\u53F2\u9886\u57DF\u4E8B\u4EF6\u3002`);
     return;
   }
+  if (subcommand === "catalog") {
+    const catalog = await client.eventBus.getCatalog();
+    if (asJson) {
+      log(JSON.stringify(catalog, null, 2));
+      return;
+    }
+    const section = stringOption(parsed.options, "section") ?? "all";
+    if (section === "all" || section === "domains") {
+      log("=== \u4E1A\u52A1\u533A\uFF08Domains\uFF09 ===");
+      if (catalog.domains.length === 0) {
+        log("\u6682\u65E0\u4E1A\u52A1\u533A\u8BB0\u5F55\u3002");
+      } else {
+        log(formatTable3(catalog.domains.map((d) => ({
+          domain: d.domain,
+          events: String(d.eventCount),
+          subs: `${d.enabledSubscriptionCount}/${d.subscriptionCount}`,
+          types: String(d.typeCount),
+          sources: String(d.sourceCount),
+          lastEventAt: d.lastEventAt ?? "-",
+          description: d.description ?? "-"
+        })), [
+          "domain",
+          "events",
+          "subs",
+          "types",
+          "sources",
+          "lastEventAt",
+          "description"
+        ]));
+      }
+    }
+    if (section === "all" || section === "sources") {
+      log("=== \u751F\u4EA7\u7AEF\uFF08Sources\uFF09 ===");
+      if (catalog.sources.length === 0) {
+        log("\u6682\u65E0\u751F\u4EA7\u7AEF\u8BB0\u5F55\u3002");
+      } else {
+        log(formatTable3(catalog.sources.map((s) => ({
+          source: s.source,
+          events: String(s.eventCount),
+          recent24h: String(s.recent24hCount),
+          domains: s.domains.join(",") || "-",
+          lastEventAt: s.lastEventAt ?? "-",
+          description: s.description ?? "-"
+        })), [
+          "source",
+          "events",
+          "recent24h",
+          "domains",
+          "lastEventAt",
+          "description"
+        ]));
+      }
+    }
+    if (section === "types") {
+      log("=== \u4E3B\u9898\u76EE\u5F55\uFF08Types\uFF09 ===");
+      if (catalog.types.length === 0) {
+        log("\u6682\u65E0\u4E3B\u9898\u8BB0\u5F55\u3002");
+      } else {
+        log(formatTable3(catalog.types.map((t) => ({
+          domain: t.domain,
+          type: t.type,
+          events: String(t.eventCount),
+          severity: t.lastSeverity ?? "-",
+          sources: t.sources.join(",") || "-",
+          description: t.description ?? "-"
+        })), [
+          "domain",
+          "type",
+          "events",
+          "severity",
+          "sources",
+          "description"
+        ]));
+      }
+    }
+    return;
+  }
+  if (subcommand === "annotate") {
+    const targetType = parsed.positionals[0];
+    const targetKey = parsed.positionals[1];
+    const description = stringOption(parsed.options, "desc") ?? "";
+    if (!targetType || !targetKey) {
+      throw new Error("\u7528\u6CD5: vcpdeck event annotate <domain|source|type> <key> --desc=<text>");
+    }
+    const saved = await client.eventBus.upsertCatalogAnnotation({
+      targetType,
+      targetKey,
+      description
+    });
+    if (asJson) {
+      log(JSON.stringify(saved, null, 2));
+      return;
+    }
+    log(saved.description ? `\u5DF2\u66F4\u65B0\u76EE\u5F55\u5907\u6CE8\uFF1A${saved.targetType}:${saved.targetKey} -> ${saved.description}` : `\u5DF2\u6E05\u7A7A\u76EE\u5F55\u5907\u6CE8\uFF1A${saved.targetType}:${saved.targetKey}`);
+    return;
+  }
   throw new Error(`\u672A\u77E5 event \u5B50\u547D\u4EE4: ${subcommand}
 
 ${eventUsage()}`);
@@ -23815,7 +23940,9 @@ var init_event_bus_command = __esm({
         "clients",
         "system-retention",
         "default-retention",
-        "before-days"
+        "before-days",
+        "section",
+        "desc"
       ],
       boolean: [
         "json",

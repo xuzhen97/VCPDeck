@@ -4,6 +4,8 @@ import {
 	type CreateEventSubscriptionInput,
 	type DomainEventInfo,
 	type EventBusBroadcastPayload,
+	type EventBusCatalog,
+	type EventCatalogTargetType,
 	type EventDeliveryInfo,
 	type EventDeliveryStatus,
 	type EventProbeClientScope,
@@ -16,6 +18,8 @@ import {
 import {
 	ChevronLeft,
 	ChevronRight,
+	FolderKanban,
+	Pencil,
 	Plus,
 	Radio,
 	RefreshCw,
@@ -37,7 +41,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
-type TabId = "events" | "subscriptions" | "deliveries" | "probes";
+type TabId = "events" | "subscriptions" | "deliveries" | "catalog" | "probes";
 
 const PAGE_SIZE_OPTIONS = [20, 50, 100] as const;
 
@@ -236,53 +240,76 @@ export function EventBusPage() {
 	const [pruneType, setPruneType] = useState("client.mem.high");
 	const [pruneBeforeDays, setPruneBeforeDays] = useState("0");
 
+	// 目录备注编辑状态
+	const [editingAnnotation, setEditingAnnotation] = useState<{
+		targetType: EventCatalogTargetType;
+		targetKey: string;
+		description: string;
+	} | null>(null);
+
 	const loadBundle = useCallback(
 		async (signal: AbortSignal) => {
-			const [events, subscriptions, deliveries, probeConfig, clients] =
-				await Promise.all([
-					sdk.eventBus.listEvents(
-						{
-							...(domainFilter.trim() ? { domain: domainFilter.trim() } : {}),
-							...(typeFilter.trim() ? { type: typeFilter.trim() } : {}),
-							...(severityFilter ? { severity: severityFilter } : {}),
-							page: eventsPage,
-							pageSize: eventsPageSize,
-						},
-						signal,
-					),
-					sdk.eventBus.listSubscriptions(
-						{
-							...(domainFilter.trim() ? { domain: domainFilter.trim() } : {}),
-						},
-						signal,
-					),
-					sdk.eventBus.listDeliveries(
-						{
-							...(deliveryStatusFilter ? { status: deliveryStatusFilter } : {}),
-							page: deliveriesPage,
-							pageSize: deliveriesPageSize,
-						},
-						signal,
-					),
-					typeof sdk.eventBus.getProbeConfig === "function"
-						? sdk.eventBus.getProbeConfig(signal)
-						: Promise.resolve(DEFAULT_PROBE_CONFIG),
-					typeof sdk.clients?.list === "function"
-						? sdk.clients.list({ status: "all", signal }).catch(() => [])
-						: Promise.resolve([] as ClientInfo[]),
-				]);
+			const [
+				events,
+				subscriptions,
+				deliveries,
+				probeConfig,
+				clients,
+				catalog,
+			] = await Promise.all([
+				sdk.eventBus.listEvents(
+					{
+						...(domainFilter.trim() ? { domain: domainFilter.trim() } : {}),
+						...(typeFilter.trim() ? { type: typeFilter.trim() } : {}),
+						...(severityFilter ? { severity: severityFilter } : {}),
+						page: eventsPage,
+						pageSize: eventsPageSize,
+					},
+					signal,
+				),
+				sdk.eventBus.listSubscriptions(
+					{
+						...(domainFilter.trim() ? { domain: domainFilter.trim() } : {}),
+					},
+					signal,
+				),
+				sdk.eventBus.listDeliveries(
+					{
+						...(deliveryStatusFilter ? { status: deliveryStatusFilter } : {}),
+						page: deliveriesPage,
+						pageSize: deliveriesPageSize,
+					},
+					signal,
+				),
+				typeof sdk.eventBus.getProbeConfig === "function"
+					? sdk.eventBus.getProbeConfig(signal)
+					: Promise.resolve(DEFAULT_PROBE_CONFIG),
+				typeof sdk.clients?.list === "function"
+					? sdk.clients.list({ status: "all", signal }).catch(() => [])
+					: Promise.resolve([] as ClientInfo[]),
+				typeof sdk.eventBus.getCatalog === "function"
+					? sdk.eventBus.getCatalog(signal)
+					: Promise.resolve({
+							generatedAt: "",
+							domains: [],
+							sources: [],
+							types: [],
+						} as EventBusCatalog),
+			]);
 			return {
 				events,
 				subscriptions,
 				deliveries,
 				probeConfig,
 				clients,
+				catalog,
 			} as {
 				events: PaginatedResult<DomainEventInfo>;
 				subscriptions: EventSubscriptionInfo[];
 				deliveries: PaginatedResult<EventDeliveryInfo>;
 				probeConfig: EventProbeConfig;
 				clients: ClientInfo[];
+				catalog: EventBusCatalog;
 			};
 		},
 		[
@@ -580,6 +607,37 @@ export function EventBusPage() {
 		}
 	}
 
+	async function handleSaveAnnotation(e: React.FormEvent) {
+		e.preventDefault();
+		if (!editingAnnotation) return;
+		setActionError(null);
+		setActionSuccess(null);
+		setBusyId(
+			`ann:${editingAnnotation.targetType}:${editingAnnotation.targetKey}`,
+		);
+		try {
+			await sdk.eventBus.upsertCatalogAnnotation({
+				targetType: editingAnnotation.targetType,
+				targetKey: editingAnnotation.targetKey,
+				description: editingAnnotation.description,
+			});
+			setEditingAnnotation(null);
+			setActionSuccess("目录备注已保存。");
+			resource.reload();
+		} catch (err) {
+			setActionError(err instanceof Error ? err.message : String(err));
+		} finally {
+			setBusyId(null);
+		}
+	}
+
+	function handleQuickSubscribeDomain(domain: string, suggestedTopic = "**") {
+		setSubDomain(domain);
+		setSubTopics(suggestedTopic);
+		setShowSubForm(true);
+		setTab("subscriptions");
+	}
+
 	if (resource.loading && !resource.data) {
 		return <LoadingState label="正在加载领域事件总线…" />;
 	}
@@ -806,6 +864,15 @@ export function EventBusPage() {
 					<Button
 						type="button"
 						size="sm"
+						variant={tab === "catalog" ? "default" : "outline"}
+						onClick={() => setTab("catalog")}
+					>
+						<FolderKanban className="mr-1.5 size-4" />
+						目录与生产端 ({resource.data?.catalog.domains.length ?? 0})
+					</Button>
+					<Button
+						type="button"
+						size="sm"
 						variant={tab === "probes" ? "default" : "outline"}
 						onClick={() => setTab("probes")}
 					>
@@ -815,30 +882,87 @@ export function EventBusPage() {
 				</div>
 
 				<div className="flex flex-wrap items-center gap-2">
-					{tab !== "probes" && (
-						<Input
-							aria-label="按业务区筛选"
-							placeholder="业务区 domain（如 system）"
-							value={domainFilter}
-							onChange={(e) => {
-								setDomainFilter(e.target.value);
-								setEventsPage(1);
-								setDeliveriesPage(1);
-							}}
-							className="h-8 w-44"
-						/>
+					{tab !== "probes" && tab !== "catalog" && (
+						<>
+							<select
+								aria-label="按业务区快速选择"
+								className="h-8 rounded-md border bg-background px-2 text-xs"
+								value={
+									(resource.data?.catalog.domains ?? []).some(
+										(d) => d.domain === domainFilter,
+									)
+										? domainFilter
+										: ""
+								}
+								onChange={(e) => {
+									setDomainFilter(e.target.value);
+									setTypeFilter("");
+									setEventsPage(1);
+									setDeliveriesPage(1);
+								}}
+							>
+								<option value="">全部业务区</option>
+								{(resource.data?.catalog.domains ?? []).map((d) => (
+									<option key={d.domain} value={d.domain}>
+										{d.domain} ({d.eventCount})
+									</option>
+								))}
+							</select>
+							<Input
+								aria-label="按业务区筛选"
+								placeholder="或输入 domain"
+								value={domainFilter}
+								onChange={(e) => {
+									setDomainFilter(e.target.value);
+									setEventsPage(1);
+									setDeliveriesPage(1);
+								}}
+								className="h-8 w-36"
+							/>
+						</>
 					)}
 					{tab === "events" && (
 						<>
+							<select
+								aria-label="按主题快速选择"
+								className="h-8 rounded-md border bg-background px-2 text-xs"
+								value={
+									(resource.data?.catalog.types ?? []).some(
+										(t) =>
+											t.type === typeFilter &&
+											(!domainFilter.trim() ||
+												t.domain === domainFilter.trim()),
+									)
+										? typeFilter
+										: ""
+								}
+								onChange={(e) => {
+									setTypeFilter(e.target.value);
+									setEventsPage(1);
+								}}
+							>
+								<option value="">全部主题</option>
+								{(resource.data?.catalog.types ?? [])
+									.filter(
+										(t) =>
+											!domainFilter.trim() ||
+											t.domain === domainFilter.trim(),
+									)
+									.map((t) => (
+										<option key={`${t.domain}:${t.type}`} value={t.type}>
+											{t.type} ({t.eventCount})
+										</option>
+									))}
+							</select>
 							<Input
 								aria-label="按主题筛选"
-								placeholder="主题 type"
+								placeholder="或输入 type"
 								value={typeFilter}
 								onChange={(e) => {
 									setTypeFilter(e.target.value);
 									setEventsPage(1);
 								}}
-								className="h-8 w-40"
+								className="h-8 w-36"
 							/>
 							<select
 								aria-label="按级别筛选"
@@ -1288,6 +1412,241 @@ export function EventBusPage() {
 						)}
 					</CardContent>
 				</Card>
+			)}
+
+			{tab === "catalog" && (
+				<div className="space-y-4">
+					{editingAnnotation && (
+						<Card>
+							<CardHeader>
+								<CardTitle className="text-base">
+									编辑目录备注 · {editingAnnotation.targetType}:
+									{editingAnnotation.targetKey}
+								</CardTitle>
+							</CardHeader>
+							<CardContent>
+								<form
+									onSubmit={handleSaveAnnotation}
+									className="flex flex-wrap items-center gap-2"
+								>
+									<Input
+										aria-label="目录备注内容"
+										value={editingAnnotation.description}
+										onChange={(e) =>
+											setEditingAnnotation((prev) =>
+												prev ? { ...prev, description: e.target.value } : null,
+											)
+										}
+										placeholder="输入用途说明（留空保存即清除备注）"
+										className="min-w-64 flex-1"
+									/>
+									<Button
+										type="submit"
+										size="sm"
+										disabled={busyId?.startsWith("ann:")}
+									>
+										<Save className="mr-1.5 size-3.5" />
+										保存备注
+									</Button>
+									<Button
+										type="button"
+										variant="ghost"
+										size="sm"
+										onClick={() => setEditingAnnotation(null)}
+									>
+										取消
+									</Button>
+								</form>
+							</CardContent>
+						</Card>
+					)}
+
+					<Card>
+						<CardHeader>
+							<CardTitle className="text-base">
+								业务区目录（Domains · 共{" "}
+								{resource.data?.catalog.domains.length ?? 0} 个）
+							</CardTitle>
+						</CardHeader>
+						<CardContent>
+							{(resource.data?.catalog.domains ?? []).length === 0 ? (
+								<EmptyState
+									title="暂无业务区数据"
+									description="发布任意事件后将自动汇总业务区维度。"
+								/>
+							) : (
+								<div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+									{(resource.data?.catalog.domains ?? []).map((dom) => (
+										<div
+											key={dom.domain}
+											className="flex flex-col justify-between gap-3 rounded-lg border p-4 text-sm"
+										>
+											<div className="space-y-1.5">
+												<div className="flex items-center justify-between gap-2">
+													<span className="font-mono text-base font-semibold">
+														{dom.domain}
+													</span>
+													<StatusChip
+														label={`${dom.eventCount} 条事件`}
+														tone="neutral"
+													/>
+												</div>
+												<div className="text-xs text-muted-foreground">
+													{dom.description || "暂无备注说明"}
+												</div>
+												<div className="text-xs text-muted-foreground">
+													订阅：{dom.enabledSubscriptionCount}/
+													{dom.subscriptionCount} · 主题：{dom.typeCount} 种 ·
+													生产端：{dom.sourceCount} 个
+												</div>
+												{dom.types.length > 0 && (
+													<div className="flex flex-wrap gap-1 pt-1">
+														{dom.types.slice(0, 6).map((tp) => (
+															<button
+																key={tp}
+																type="button"
+																onClick={() => {
+																	setDomainFilter(dom.domain);
+																	setTypeFilter(tp);
+																	setEventsPage(1);
+																	setTab("events");
+																}}
+																className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] hover:bg-muted/80"
+															>
+																{tp}
+															</button>
+														))}
+													</div>
+												)}
+											</div>
+											<div className="flex flex-wrap items-center gap-2 border-t pt-2.5">
+												<Button
+													type="button"
+													size="sm"
+													variant="outline"
+													className="h-7 px-2 text-xs"
+													onClick={() => {
+														setDomainFilter(dom.domain);
+														setTypeFilter("");
+														setEventsPage(1);
+														setTab("events");
+													}}
+												>
+													查看事件流
+												</Button>
+												<Button
+													type="button"
+													size="sm"
+													variant="outline"
+													className="h-7 px-2 text-xs"
+													onClick={() => handleQuickSubscribeDomain(dom.domain)}
+												>
+													<Plus className="mr-1 size-3" />
+													建订阅
+												</Button>
+												<Button
+													type="button"
+													size="sm"
+													variant="ghost"
+													className="h-7 px-2 text-xs"
+													onClick={() =>
+														setEditingAnnotation({
+															targetType: "domain",
+															targetKey: dom.domain,
+															description: dom.description ?? "",
+														})
+													}
+												>
+													<Pencil className="mr-1 size-3" />
+													备注
+												</Button>
+											</div>
+										</div>
+									))}
+								</div>
+							)}
+						</CardContent>
+					</Card>
+
+					<Card>
+						<CardHeader>
+							<CardTitle className="text-base">
+								事件生产端台账（Sources · 共{" "}
+								{resource.data?.catalog.sources.length ?? 0} 个）
+							</CardTitle>
+						</CardHeader>
+						<CardContent className="p-0">
+							{(resource.data?.catalog.sources ?? []).length === 0 ? (
+								<div className="p-6">
+									<EmptyState
+										title="暂无生产端记录"
+										description="内置探针与外部采集脚本上报后将自动出现在此台账。"
+									/>
+								</div>
+							) : (
+								<div className="divide-y">
+									{(resource.data?.catalog.sources ?? []).map((src) => (
+										<div
+											key={src.source}
+											className="flex flex-wrap items-center justify-between gap-3 p-4 text-sm"
+										>
+											<div className="space-y-1">
+												<div className="flex flex-wrap items-center gap-2">
+													<span className="font-mono font-semibold">
+														{src.source}
+													</span>
+													<StatusChip
+														label={`总计 ${src.eventCount}`}
+														tone="neutral"
+													/>
+													<StatusChip
+														label={`近24h ${src.recent24hCount}`}
+														tone={src.recent24hCount > 0 ? "success" : "neutral"}
+													/>
+													{src.domains.map((d) => (
+														<span
+															key={d}
+															className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs"
+														>
+															{d}
+														</span>
+													))}
+												</div>
+												<div className="text-xs text-muted-foreground">
+													{src.description || "暂无说明"} · 主发主题：
+													{src.types.join(", ") || "-"}
+												</div>
+											</div>
+											<div className="flex items-center gap-2">
+												{src.lastEventAt && (
+													<span className="text-xs text-muted-foreground">
+														最近活跃：{formatTime(src.lastEventAt)}
+													</span>
+												)}
+												<Button
+													type="button"
+													size="sm"
+													variant="ghost"
+													className="h-7 px-2 text-xs"
+													onClick={() =>
+														setEditingAnnotation({
+															targetType: "source",
+															targetKey: src.source,
+															description: src.description ?? "",
+														})
+													}
+												>
+													<Pencil className="mr-1 size-3" />
+													备注
+												</Button>
+											</div>
+										</div>
+									))}
+								</div>
+							)}
+						</CardContent>
+					</Card>
+				</div>
 			)}
 
 			{tab === "probes" && (

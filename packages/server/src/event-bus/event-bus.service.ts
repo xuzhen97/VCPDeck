@@ -9,16 +9,22 @@ import {
 	parsePublishEventInput,
 	parsePullEventsInput,
 	parseUpdateEventSubscriptionInput,
+	parseUpsertEventAnnotationInput,
 	type ActorContext,
 	type DomainEventInfo,
 	type EventBusBroadcastPayload,
+	type EventBusCatalog,
+	type EventCatalogAnnotationInfo,
 	type EventCondition,
 	type EventDeliveryInfo,
 	type EventDeliveryStatus,
+	type EventDomainSummary,
 	type EventSeverity,
+	type EventSourceSummary,
 	type EventSubscriptionInfo,
 	type EventTargetConfig,
 	type EventTargetType,
+	type EventTypeSummary,
 	type PaginatedResult,
 	type PruneEventsResult,
 	type PublishEventResult,
@@ -961,5 +967,256 @@ export class EventBusService {
 		}
 		const res = await this.prisma.domainEvent.deleteMany({ where });
 		return { deletedCount: res.count };
+	}
+
+	/** 更新或清空目录项（domain / source / type）的可选人类备注。 */
+	async upsertCatalogAnnotation(
+		rawInput: unknown,
+	): Promise<EventCatalogAnnotationInfo> {
+		const input = parseUpsertEventAnnotationInput(rawInput);
+		if (!input.description) {
+			await this.prisma.eventCatalogAnnotation.deleteMany({
+				where: {
+					targetType: input.targetType,
+					targetKey: input.targetKey,
+				},
+			});
+			return {
+				targetType: input.targetType,
+				targetKey: input.targetKey,
+				description: "",
+				updatedAt: new Date().toISOString(),
+			};
+		}
+		const saved = await this.prisma.eventCatalogAnnotation.upsert({
+			where: {
+				targetType_targetKey: {
+					targetType: input.targetType,
+					targetKey: input.targetKey,
+				},
+			},
+			create: {
+				targetType: input.targetType,
+				targetKey: input.targetKey,
+				description: input.description,
+			},
+			update: {
+				description: input.description,
+			},
+		});
+		return {
+			targetType: saved.targetType as EventCatalogAnnotationInfo["targetType"],
+			targetKey: saved.targetKey,
+			description: saved.description,
+			updatedAt: saved.updatedAt.toISOString(),
+		};
+	}
+
+	/** 聚合盘点全库业务区（domains）、生产端（sources）与主题目录（types）。 */
+	async getCatalog(now = new Date()): Promise<EventBusCatalog> {
+		const cutoff24h = new Date(now.getTime() - 24 * 3600 * 1000);
+		const [
+			domainGroups,
+			sourceGroups,
+			recentSourceGroups,
+			typeGroups,
+			subscriptions,
+			annotations,
+		] = await Promise.all([
+			this.prisma.domainEvent.groupBy({
+				by: ["domain"],
+				_count: { _all: true },
+				_max: { occurredAt: true },
+			}),
+			this.prisma.domainEvent.groupBy({
+				by: ["source"],
+				_count: { _all: true },
+				_max: { occurredAt: true },
+			}),
+			this.prisma.domainEvent.groupBy({
+				by: ["source"],
+				where: { occurredAt: { gte: cutoff24h } },
+				_count: { _all: true },
+			}),
+			this.prisma.domainEvent.groupBy({
+				by: ["domain", "type", "source"],
+				_count: { _all: true },
+				_max: { occurredAt: true },
+			}),
+			this.prisma.eventSubscription.findMany({
+				select: { domain: true, enabled: true },
+			}),
+			this.prisma.eventCatalogAnnotation.findMany(),
+		]);
+
+		const annotationMap = new Map<string, string>();
+		for (const ann of annotations) {
+			if (ann.description) {
+				annotationMap.set(`${ann.targetType}:${ann.targetKey}`, ann.description);
+			}
+		}
+
+		const recent24hBySource = new Map<string, number>();
+		for (const row of recentSourceGroups) {
+			recent24hBySource.set(row.source, row._count._all);
+		}
+
+		// 按 (domain, type) 合并不同 source，并查出最近一条事件获取 lastSeverity 与 sampleSubject
+		const typeMap = new Map<
+			string,
+			{
+				domain: string;
+				type: string;
+				eventCount: number;
+				sources: Set<string>;
+				lastEventAt: Date | null;
+			}
+		>();
+		const sourcesByDomain = new Map<string, Set<string>>();
+		const typesByDomain = new Map<string, Set<string>>();
+		const domainsBySource = new Map<string, Set<string>>();
+		const typesBySource = new Map<string, Set<string>>();
+
+		for (const row of typeGroups) {
+			const dtKey = `${row.domain}:${row.type}`;
+			let entry = typeMap.get(dtKey);
+			if (!entry) {
+				entry = {
+					domain: row.domain,
+					type: row.type,
+					eventCount: 0,
+					sources: new Set<string>(),
+					lastEventAt: null,
+				};
+				typeMap.set(dtKey, entry);
+			}
+			entry.eventCount += row._count._all;
+			entry.sources.add(row.source);
+			const maxAt = row._max.occurredAt;
+			if (maxAt && (!entry.lastEventAt || maxAt > entry.lastEventAt)) {
+				entry.lastEventAt = maxAt;
+			}
+
+			if (!sourcesByDomain.has(row.domain)) sourcesByDomain.set(row.domain, new Set());
+			sourcesByDomain.get(row.domain)!.add(row.source);
+
+			if (!typesByDomain.has(row.domain)) typesByDomain.set(row.domain, new Set());
+			typesByDomain.get(row.domain)!.add(row.type);
+
+			if (!domainsBySource.has(row.source)) domainsBySource.set(row.source, new Set());
+			domainsBySource.get(row.source)!.add(row.domain);
+
+			if (!typesBySource.has(row.source)) typesBySource.set(row.source, new Set());
+			typesBySource.get(row.source)!.add(row.type);
+		}
+
+		const latestSamples = await Promise.all(
+			Array.from(typeMap.values()).map((t) =>
+				this.prisma.domainEvent.findFirst({
+					where: { domain: t.domain, type: t.type },
+					orderBy: { id: "desc" },
+					select: {
+						domain: true,
+						type: true,
+						severity: true,
+						subject: true,
+					},
+				}),
+			),
+		);
+		const sampleByDtKey = new Map<
+			string,
+			{ severity: EventSeverity; subject: string | null }
+		>();
+		for (const s of latestSamples) {
+			if (s) {
+				sampleByDtKey.set(`${s.domain}:${s.type}`, {
+					severity: s.severity as EventSeverity,
+					subject: s.subject,
+				});
+			}
+		}
+
+		// 汇总订阅数（包含仅存在于订阅规则中、尚未收到事件的 domain）
+		const allDomains = new Set<string>();
+		for (const d of domainGroups) allDomains.add(d.domain);
+		for (const sub of subscriptions) {
+			if (sub.domain && sub.domain !== "*") allDomains.add(sub.domain);
+		}
+		for (const ann of annotations) {
+			if (ann.targetType === "domain" && ann.targetKey !== "*") {
+				allDomains.add(ann.targetKey);
+			}
+		}
+
+		const domainStatsMap = new Map<
+			string,
+			{ eventCount: number; lastEventAt: Date | null }
+		>();
+		for (const d of domainGroups) {
+			domainStatsMap.set(d.domain, {
+				eventCount: d._count._all,
+				lastEventAt: d._max.occurredAt,
+			});
+		}
+
+		const domains: EventDomainSummary[] = Array.from(allDomains)
+			.map((domain) => {
+				const st = domainStatsMap.get(domain);
+				const matchingSubs = subscriptions.filter(
+					(s) => s.domain === domain || s.domain === "*",
+				);
+				const dTypes = Array.from(typesByDomain.get(domain) ?? []).sort();
+				const dSources = Array.from(sourcesByDomain.get(domain) ?? []).sort();
+				return {
+					domain,
+					eventCount: st?.eventCount ?? 0,
+					subscriptionCount: matchingSubs.length,
+					enabledSubscriptionCount: matchingSubs.filter((s) => s.enabled).length,
+					typeCount: dTypes.length,
+					sourceCount: dSources.length,
+					types: dTypes,
+					sources: dSources,
+					lastEventAt: st?.lastEventAt ? st.lastEventAt.toISOString() : null,
+					description: annotationMap.get(`domain:${domain}`) ?? null,
+				};
+			})
+			.sort((a, b) => b.eventCount - a.eventCount || a.domain.localeCompare(b.domain));
+
+		const sources: EventSourceSummary[] = sourceGroups
+			.map((s) => ({
+				source: s.source,
+				eventCount: s._count._all,
+				recent24hCount: recent24hBySource.get(s.source) ?? 0,
+				domains: Array.from(domainsBySource.get(s.source) ?? []).sort(),
+				types: Array.from(typesBySource.get(s.source) ?? []).sort(),
+				lastEventAt: s._max.occurredAt ? s._max.occurredAt.toISOString() : null,
+				description: annotationMap.get(`source:${s.source}`) ?? null,
+			}))
+			.sort((a, b) => b.eventCount - a.eventCount || a.source.localeCompare(b.source));
+
+		const types: EventTypeSummary[] = Array.from(typeMap.values())
+			.map((t) => {
+				const dtKey = `${t.domain}:${t.type}`;
+				const sample = sampleByDtKey.get(dtKey);
+				return {
+					domain: t.domain,
+					type: t.type,
+					eventCount: t.eventCount,
+					lastSeverity: sample?.severity ?? null,
+					sampleSubject: sample?.subject ?? null,
+					sources: Array.from(t.sources).sort(),
+					lastEventAt: t.lastEventAt ? t.lastEventAt.toISOString() : null,
+					description: annotationMap.get(`type:${dtKey}`) ?? null,
+				};
+			})
+			.sort((a, b) => b.eventCount - a.eventCount || a.type.localeCompare(b.type));
+
+		return {
+			generatedAt: now.toISOString(),
+			domains,
+			sources,
+			types,
+		};
 	}
 }

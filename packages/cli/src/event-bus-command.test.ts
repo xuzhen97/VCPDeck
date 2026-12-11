@@ -275,6 +275,51 @@ describe("vcpdeck event CLI command", () => {
 				res.end(JSON.stringify({ deletedCount: 1777 }));
 				return;
 			}
+			if (req.url === "/api/event-bus/catalog") {
+				res.end(
+					JSON.stringify({
+						generatedAt: "2026-12-11T08:00:00.000Z",
+						domains: [
+							{
+								domain: "home",
+								eventCount: 12,
+								subscriptionCount: 1,
+								enabledSubscriptionCount: 1,
+								typeCount: 2,
+								sourceCount: 1,
+								types: ["lan.device.online", "lan.device.offline"],
+								sources: ["istoreos:lan-monitor"],
+								lastEventAt: "2026-12-11T07:55:00.000Z",
+								description: "家庭局域网事件",
+							},
+						],
+						sources: [
+							{
+								source: "istoreos:lan-monitor",
+								eventCount: 12,
+								recent24hCount: 12,
+								domains: ["home"],
+								types: ["lan.device.online", "lan.device.offline"],
+								lastEventAt: "2026-12-11T07:55:00.000Z",
+								description: "iStoreOS 路由器探针",
+							},
+						],
+						types: [],
+					}),
+				);
+				return;
+			}
+			if (req.url === "/api/event-bus/catalog/annotations") {
+				res.end(
+					JSON.stringify({
+						targetType: "source",
+						targetKey: "istoreos:lan-monitor",
+						description: "路由器上线探针",
+						updatedAt: "2026-12-11T08:00:00.000Z",
+					}),
+				);
+				return;
+			}
 			res.statusCode = 404;
 			res.end("{}");
 		});
@@ -324,6 +369,21 @@ describe("vcpdeck event CLI command", () => {
 			domain: "system",
 			type: "client.mem.high",
 			beforeDays: 0,
+		});
+
+		await runEventBusCommand("catalog", [], { ...ctx, log });
+		expect(logs.some((l) => l.includes("istoreos:lan-monitor"))).toBe(true);
+
+		await runEventBusCommand(
+			"annotate",
+			["source", "istoreos:lan-monitor", "--desc=路由器上线探针"],
+			{ ...ctx, log },
+		);
+		expect(logs.at(-1)).toContain("已更新目录备注");
+		expect(calls[4]?.body).toEqual({
+			targetType: "source",
+			targetKey: "istoreos:lan-monitor",
+			description: "路由器上线探针",
 		});
 	});
 });

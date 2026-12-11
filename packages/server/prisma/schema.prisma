@@ -1167,3 +1167,13 @@ model EventProbeState {
   lastObservedValue Float?
   updatedAt         DateTime  @updatedAt
 }
+
+/// 领域事件目录可选备注表：为 domain / source / domain:type 补充人类可读说明，不阻断零配置发事件。
+model EventCatalogAnnotation {
+  targetType  String   // domain | source | type
+  targetKey   String   // 如 "home"、"istoreos:lan-monitor" 或 "home:lan.device.online"
+  description String   @default("")
+  updatedAt   DateTime @updatedAt
+
+  @@id([targetType, targetKey])
+}

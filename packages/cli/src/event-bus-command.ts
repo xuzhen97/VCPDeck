@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import type {
 	CreateEventSubscriptionInput,
+	EventCatalogTargetType,
 	EventCondition,
 	EventDeliveryStatus,
 	EventProbeClientScope,
@@ -59,6 +60,8 @@ function eventUsage(): string {
 		"      [--hysteresis=<0-50>] [--rearm-cooldown=<sec>] [--recovered|--no-recovered]",
 		"      [--scope=all|whitelist|blacklist] [--clients=<id1,id2>] [--system-retention=<days>] [--default-retention=<days>] [--env=<name>] [--json]",
 		"  vcpdeck event prune [--domain=<d>] [--type=<t>] [--before-days=<n>] [--env=<name>] [--json]",
+		"  vcpdeck event catalog [--section=all|domains|sources|types] [--env=<name>] [--json]",
+		"  vcpdeck event annotate <domain|source|type> <key> --desc=<text> [--env=<name>] [--json]",
 	].join("\n");
 }
 
@@ -216,6 +219,8 @@ const EVENT_OPTION_SCHEMA = {
 		"system-retention",
 		"default-retention",
 		"before-days",
+		"section",
+		"desc",
 	],
 	boolean: [
 		"json",
@@ -775,6 +780,125 @@ export async function runEventBusCommand(
 			return;
 		}
 		log(`已清理 ${res.deletedCount} 条历史领域事件。`);
+		return;
+	}
+
+	if (subcommand === "catalog") {
+		const catalog = await client.eventBus.getCatalog();
+		if (asJson) {
+			log(JSON.stringify(catalog, null, 2));
+			return;
+		}
+		const section = stringOption(parsed.options, "section") ?? "all";
+		if (section === "all" || section === "domains") {
+			log("=== 业务区（Domains） ===");
+			if (catalog.domains.length === 0) {
+				log("暂无业务区记录。");
+			} else {
+				log(
+					formatTable(
+						catalog.domains.map((d) => ({
+							domain: d.domain,
+							events: String(d.eventCount),
+							subs: `${d.enabledSubscriptionCount}/${d.subscriptionCount}`,
+							types: String(d.typeCount),
+							sources: String(d.sourceCount),
+							lastEventAt: d.lastEventAt ?? "-",
+							description: d.description ?? "-",
+						})),
+						[
+							"domain",
+							"events",
+							"subs",
+							"types",
+							"sources",
+							"lastEventAt",
+							"description",
+						],
+					),
+				);
+			}
+		}
+		if (section === "all" || section === "sources") {
+			log("=== 生产端（Sources） ===");
+			if (catalog.sources.length === 0) {
+				log("暂无生产端记录。");
+			} else {
+				log(
+					formatTable(
+						catalog.sources.map((s) => ({
+							source: s.source,
+							events: String(s.eventCount),
+							recent24h: String(s.recent24hCount),
+							domains: s.domains.join(",") || "-",
+							lastEventAt: s.lastEventAt ?? "-",
+							description: s.description ?? "-",
+						})),
+						[
+							"source",
+							"events",
+							"recent24h",
+							"domains",
+							"lastEventAt",
+							"description",
+						],
+					),
+				);
+			}
+		}
+		if (section === "types") {
+			log("=== 主题目录（Types） ===");
+			if (catalog.types.length === 0) {
+				log("暂无主题记录。");
+			} else {
+				log(
+					formatTable(
+						catalog.types.map((t) => ({
+							domain: t.domain,
+							type: t.type,
+							events: String(t.eventCount),
+							severity: t.lastSeverity ?? "-",
+							sources: t.sources.join(",") || "-",
+							description: t.description ?? "-",
+						})),
+						[
+							"domain",
+							"type",
+							"events",
+							"severity",
+							"sources",
+							"description",
+						],
+					),
+				);
+			}
+		}
+		return;
+	}
+
+	if (subcommand === "annotate") {
+		const targetType = parsed.positionals[0] as EventCatalogTargetType | undefined;
+		const targetKey = parsed.positionals[1];
+		const description = stringOption(parsed.options, "desc") ?? "";
+		if (!targetType || !targetKey) {
+			throw new Error(
+				"用法: vcpdeck event annotate <domain|source|type> <key> --desc=<text>",
+			);
+		}
+		const saved = await client.eventBus.upsertCatalogAnnotation({
+			targetType,
+			targetKey,
+			description,
+		});
+		if (asJson) {
+			log(JSON.stringify(saved, null, 2));
+			return;
+		}
+		log(
+			saved.description
+				? `已更新目录备注：${saved.targetType}:${saved.targetKey} -> ${saved.description}`
+				: `已清空目录备注：${saved.targetType}:${saved.targetKey}`,
+		);
 		return;
 	}
 

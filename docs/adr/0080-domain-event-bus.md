@@ -34,6 +34,7 @@ VCPDeck 坚持单进程控制面与冻结 Launcher 自更新架构（ADR-0003）
    - **Pull（`pull_queue`）**：外部消费者调用 `pull` 原子占用记录并写入 `leaseOwner` / `leaseExpiresAt`（可见性超时默认 60s）；处理完成调 `ack`，失败调 `nack`；进程崩溃未回包时租约到期自动回收重投（At-Least-Once）。
 4. **`EventRuleState`**：按 `(subscriptionId, dedupeKey)` O(1) 维护连续命中次数（`consecutive`）与上次触发时间（`lastTriggeredAt`），避免全表扫描。
 5. **`EventProbeConfig` & `EventProbeState`**：单例探针配置表与持久化边沿状态表。支持总开关、上下线/CPU/内存/磁盘独立开关、动态警告/严重双阈值、小容量分区过滤（`diskMinTotalMB`）与挂载点排除（`diskIgnoreMounts`）、滞回恢复缓冲（`hysteresisPercent`）、重报冷却（`rearmCooldownSec` / `diskRearmCooldownSec`）、按机监控范围（`clientScope = all | whitelist | blacklist` + `clientIds`）以及 `system` 监控域（默认 7 天）与常规业务域（默认 30 天）分档 TTL。
+6. **`EventCatalogAnnotation`**：可选目录备注表（`targetType = domain | source | type`），在不强制预先注册的前提下，支持结合 `DomainEvent` 与 `EventSubscription` 实时聚合业务区、生产端与主题目录并附加说明文案。
 
 ### 4. 防抖、防环与安全边界
 

@@ -2,6 +2,8 @@ import type {
 	AckDeliveryInput,
 	CreateEventSubscriptionInput,
 	DomainEventInfo,
+	EventBusCatalog,
+	EventCatalogAnnotationInfo,
 	EventDeliveryInfo,
 	EventDeliveryStatus,
 	EventProbeConfig,
@@ -18,6 +20,7 @@ import type {
 	PullEventsResult,
 	UpdateEventProbeConfigInput,
 	UpdateEventSubscriptionInput,
+	UpsertEventAnnotationInput,
 } from "@vcpdeck/shared";
 import type { VcpDeckClient } from "./client.js";
 
@@ -239,6 +242,25 @@ export function createEventBusApi(client: Pick<VcpDeckClient, "request">) {
 			client.request<PruneEventsResult>(
 				"POST",
 				"/api/event-bus/events/prune",
+				input,
+				signal,
+			),
+
+		getCatalog: (signal?: AbortSignal) =>
+			client.request<EventBusCatalog>(
+				"GET",
+				"/api/event-bus/catalog",
+				undefined,
+				signal,
+			),
+
+		upsertCatalogAnnotation: (
+			input: UpsertEventAnnotationInput,
+			signal?: AbortSignal,
+		) =>
+			client.request<EventCatalogAnnotationInfo>(
+				"PUT",
+				"/api/event-bus/catalog/annotations",
 				input,
 				signal,
 			),

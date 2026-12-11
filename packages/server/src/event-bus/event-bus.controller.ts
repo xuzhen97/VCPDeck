@@ -12,6 +12,7 @@ import {
 	Param,
 	Patch,
 	Post,
+	Put,
 	Query,
 } from "@nestjs/common";
 import {
@@ -88,6 +89,20 @@ export class EventBusController {
 	async pruneEvents(@Body() body: unknown) {
 		try {
 			return await this.eventBus.pruneEvents(body);
+		} catch (error) {
+			mapEventBusError(error);
+		}
+	}
+
+	@Get("catalog")
+	async getCatalog() {
+		return await this.eventBus.getCatalog();
+	}
+
+	@Put("catalog/annotations")
+	async upsertCatalogAnnotation(@Body() body: unknown) {
+		try {
+			return await this.eventBus.upsertCatalogAnnotation(body);
 		} catch (error) {
 			mapEventBusError(error);
 		}

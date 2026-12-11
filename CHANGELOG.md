@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+## [0.39.4] - 2026-12-11
+
+### Added
+
+- **事件总线目录盘点（`domains` / `sources` / `types`）与控制台联动筛选**：
+  - `@vcpdeck/shared` 与 `@vcpdeck/server`（[`schema.prisma`](packages/server/prisma/schema.prisma)、[`event-bus.service.ts`](packages/server/src/event-bus/event-bus.service.ts)、[`event-bus.controller.ts`](packages/server/src/event-bus/event-bus.controller.ts)）新增 `EventCatalogAnnotation` 表、`GET /api/event-bus/catalog` 实时聚合接口与 `PUT /api/event-bus/catalog/annotations` 备注管理接口；
+  - `@vcpdeck/sdk` 与 `@vcpdeck/cli` 新增 `vcpdeck event catalog` 与 `vcpdeck event annotate` 子命令；
+  - `@vcpdeck/frontend`（[`event-bus-page.tsx`](packages/frontend/src/pages/event-bus-page.tsx)）顶部筛选栏新增业务区与主题带计数联动下拉选择器，新增「目录与生产端」Tab 展示业务区矩阵与生产端台账（支持编辑备注、跳转筛选与一键预设新建订阅）。
+
 ## [0.39.3] - 2026-12-11
 
 ### Added
