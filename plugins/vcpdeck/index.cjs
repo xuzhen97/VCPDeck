@@ -32,7 +32,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.39.2";
+    exports2.VERSION = "0.39.3";
   }
 });
 
@@ -7610,6 +7610,9 @@ var require_event_bus = __commonJS({
       if (input.memHighEnabled !== void 0) {
         out.memHighEnabled = Boolean(input.memHighEnabled);
       }
+      if (input.diskHighEnabled !== void 0) {
+        out.diskHighEnabled = Boolean(input.diskHighEnabled);
+      }
       if (input.cpuThreshold !== void 0) {
         out.cpuThreshold = optInt(input.cpuThreshold, "cpuThreshold", 1, 100);
       }
@@ -7621,6 +7624,33 @@ var require_event_bus = __commonJS({
       }
       if (input.memCriticalThreshold !== void 0) {
         out.memCriticalThreshold = optInt(input.memCriticalThreshold, "memCriticalThreshold", 1, 100);
+      }
+      if (input.diskThreshold !== void 0) {
+        out.diskThreshold = optInt(input.diskThreshold, "diskThreshold", 1, 100);
+      }
+      if (input.diskCriticalThreshold !== void 0) {
+        out.diskCriticalThreshold = optInt(input.diskCriticalThreshold, "diskCriticalThreshold", 1, 100);
+      }
+      if (input.diskMinTotalMB !== void 0) {
+        out.diskMinTotalMB = optInt(input.diskMinTotalMB, "diskMinTotalMB", 0, 1e8);
+      }
+      if (input.diskIgnoreMounts !== void 0) {
+        if (!Array.isArray(input.diskIgnoreMounts)) {
+          throw new EventBusProtocolError("diskIgnoreMounts \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6570\u7EC4");
+        }
+        const seen = /* @__PURE__ */ new Set();
+        const mounts = [];
+        for (const raw of input.diskIgnoreMounts) {
+          const m = reqString(raw, "diskIgnoreMounts[]", 256);
+          if (!seen.has(m)) {
+            seen.add(m);
+            mounts.push(m);
+          }
+        }
+        out.diskIgnoreMounts = mounts;
+      }
+      if (input.diskRearmCooldownSec !== void 0) {
+        out.diskRearmCooldownSec = optInt(input.diskRearmCooldownSec, "diskRearmCooldownSec", 0, 86400 * 30);
       }
       if (input.hysteresisPercent !== void 0) {
         out.hysteresisPercent = optInt(input.hysteresisPercent, "hysteresisPercent", 0, 50);
