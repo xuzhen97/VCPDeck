@@ -273,10 +273,16 @@ export interface EventProbeConfig {
 	clientLifecycleEnabled: boolean;
 	cpuHighEnabled: boolean;
 	memHighEnabled: boolean;
+	diskHighEnabled: boolean;
 	cpuThreshold: number;
 	cpuCriticalThreshold: number;
 	memThreshold: number;
 	memCriticalThreshold: number;
+	diskThreshold: number;
+	diskCriticalThreshold: number;
+	diskMinTotalMB: number;
+	diskIgnoreMounts: string[];
+	diskRearmCooldownSec: number;
 	hysteresisPercent: number;
 	rearmCooldownSec: number;
 	emitRecovered: boolean;
@@ -292,10 +298,16 @@ export interface UpdateEventProbeConfigInput {
 	clientLifecycleEnabled?: boolean;
 	cpuHighEnabled?: boolean;
 	memHighEnabled?: boolean;
+	diskHighEnabled?: boolean;
 	cpuThreshold?: number;
 	cpuCriticalThreshold?: number;
 	memThreshold?: number;
 	memCriticalThreshold?: number;
+	diskThreshold?: number;
+	diskCriticalThreshold?: number;
+	diskMinTotalMB?: number;
+	diskIgnoreMounts?: string[];
+	diskRearmCooldownSec?: number;
 	hysteresisPercent?: number;
 	rearmCooldownSec?: number;
 	emitRecovered?: boolean;
@@ -795,6 +807,9 @@ export function parseUpdateEventProbeConfigInput(
 	if (input.memHighEnabled !== undefined) {
 		out.memHighEnabled = Boolean(input.memHighEnabled);
 	}
+	if (input.diskHighEnabled !== undefined) {
+		out.diskHighEnabled = Boolean(input.diskHighEnabled);
+	}
 	if (input.cpuThreshold !== undefined) {
 		out.cpuThreshold = optInt(input.cpuThreshold, "cpuThreshold", 1, 100);
 	}
@@ -815,6 +830,48 @@ export function parseUpdateEventProbeConfigInput(
 			"memCriticalThreshold",
 			1,
 			100,
+		);
+	}
+	if (input.diskThreshold !== undefined) {
+		out.diskThreshold = optInt(input.diskThreshold, "diskThreshold", 1, 100);
+	}
+	if (input.diskCriticalThreshold !== undefined) {
+		out.diskCriticalThreshold = optInt(
+			input.diskCriticalThreshold,
+			"diskCriticalThreshold",
+			1,
+			100,
+		);
+	}
+	if (input.diskMinTotalMB !== undefined) {
+		out.diskMinTotalMB = optInt(
+			input.diskMinTotalMB,
+			"diskMinTotalMB",
+			0,
+			100_000_000,
+		);
+	}
+	if (input.diskIgnoreMounts !== undefined) {
+		if (!Array.isArray(input.diskIgnoreMounts)) {
+			throw new EventBusProtocolError("diskIgnoreMounts 必须是字符串数组");
+		}
+		const seen = new Set<string>();
+		const mounts: string[] = [];
+		for (const raw of input.diskIgnoreMounts) {
+			const m = reqString(raw, "diskIgnoreMounts[]", 256);
+			if (!seen.has(m)) {
+				seen.add(m);
+				mounts.push(m);
+			}
+		}
+		out.diskIgnoreMounts = mounts;
+	}
+	if (input.diskRearmCooldownSec !== undefined) {
+		out.diskRearmCooldownSec = optInt(
+			input.diskRearmCooldownSec,
+			"diskRearmCooldownSec",
+			0,
+			86400 * 30,
 		);
 	}
 	if (input.hysteresisPercent !== undefined) {

@@ -7618,6 +7618,9 @@ var require_event_bus = __commonJS({
       if (input.memHighEnabled !== void 0) {
         out.memHighEnabled = Boolean(input.memHighEnabled);
       }
+      if (input.diskHighEnabled !== void 0) {
+        out.diskHighEnabled = Boolean(input.diskHighEnabled);
+      }
       if (input.cpuThreshold !== void 0) {
         out.cpuThreshold = optInt(input.cpuThreshold, "cpuThreshold", 1, 100);
       }
@@ -7629,6 +7632,33 @@ var require_event_bus = __commonJS({
       }
       if (input.memCriticalThreshold !== void 0) {
         out.memCriticalThreshold = optInt(input.memCriticalThreshold, "memCriticalThreshold", 1, 100);
+      }
+      if (input.diskThreshold !== void 0) {
+        out.diskThreshold = optInt(input.diskThreshold, "diskThreshold", 1, 100);
+      }
+      if (input.diskCriticalThreshold !== void 0) {
+        out.diskCriticalThreshold = optInt(input.diskCriticalThreshold, "diskCriticalThreshold", 1, 100);
+      }
+      if (input.diskMinTotalMB !== void 0) {
+        out.diskMinTotalMB = optInt(input.diskMinTotalMB, "diskMinTotalMB", 0, 1e8);
+      }
+      if (input.diskIgnoreMounts !== void 0) {
+        if (!Array.isArray(input.diskIgnoreMounts)) {
+          throw new EventBusProtocolError("diskIgnoreMounts \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6570\u7EC4");
+        }
+        const seen = /* @__PURE__ */ new Set();
+        const mounts = [];
+        for (const raw of input.diskIgnoreMounts) {
+          const m = reqString(raw, "diskIgnoreMounts[]", 256);
+          if (!seen.has(m)) {
+            seen.add(m);
+            mounts.push(m);
+          }
+        }
+        out.diskIgnoreMounts = mounts;
+      }
+      if (input.diskRearmCooldownSec !== void 0) {
+        out.diskRearmCooldownSec = optInt(input.diskRearmCooldownSec, "diskRearmCooldownSec", 0, 86400 * 30);
       }
       if (input.hysteresisPercent !== void 0) {
         out.hysteresisPercent = optInt(input.hysteresisPercent, "hysteresisPercent", 0, 50);
@@ -23152,8 +23182,9 @@ function eventUsage() {
     "  vcpdeck event nack <deliveryId> [--error=<text>] [--retry-after=<sec>] [--dead] [--env=<name>] [--json]",
     "  vcpdeck event replay <deliveryId> [--env=<name>] [--json]",
     "  vcpdeck event probe [get] [--env=<name>] [--json]",
-    "  vcpdeck event probe set [--enable|--disable] [--lifecycle|--no-lifecycle] [--cpu-probe|--no-cpu-probe] [--mem-probe|--no-mem-probe]",
+    "  vcpdeck event probe set [--enable|--disable] [--lifecycle|--no-lifecycle] [--cpu-probe|--no-cpu-probe] [--mem-probe|--no-mem-probe] [--disk-probe|--no-disk-probe]",
     "      [--cpu-threshold=<1-100>] [--cpu-critical=<1-100>] [--mem-threshold=<1-100>] [--mem-critical=<1-100>]",
+    "      [--disk-threshold=<1-100>] [--disk-critical=<1-100>] [--disk-min-mb=<MB>] [--disk-ignore-mounts=<m1,m2>] [--disk-rearm-cooldown=<sec>]",
     "      [--hysteresis=<0-50>] [--rearm-cooldown=<sec>] [--recovered|--no-recovered]",
     "      [--scope=all|whitelist|blacklist] [--clients=<id1,id2>] [--system-retention=<days>] [--default-retention=<days>] [--env=<name>] [--json]",
     "  vcpdeck event prune [--domain=<d>] [--type=<t>] [--before-days=<n>] [--env=<name>] [--json]"
@@ -23571,6 +23602,7 @@ async function runEventBusCommand(subcommand, argv, context = {}) {
           lifecycle: String(cfg.clientLifecycleEnabled),
           cpu: `${cfg.cpuHighEnabled ? "on" : "off"} (${cfg.cpuThreshold}%/${cfg.cpuCriticalThreshold}%)`,
           mem: `${cfg.memHighEnabled ? "on" : "off"} (${cfg.memThreshold}%/${cfg.memCriticalThreshold}%)`,
+          disk: `${cfg.diskHighEnabled ? "on" : "off"} (${cfg.diskThreshold}%/${cfg.diskCriticalThreshold}%, min=${cfg.diskMinTotalMB}MB)`,
           hysteresis: `${cfg.hysteresisPercent}%`,
           cooldown: `${cfg.rearmCooldownSec}s`,
           scope: `${cfg.clientScope}${cfg.clientIds.length ? `(${cfg.clientIds.length})` : ""}`,
@@ -23581,6 +23613,7 @@ async function runEventBusCommand(subcommand, argv, context = {}) {
         "lifecycle",
         "cpu",
         "mem",
+        "disk",
         "hysteresis",
         "cooldown",
         "scope",
@@ -23606,6 +23639,10 @@ async function runEventBusCommand(subcommand, argv, context = {}) {
         patch.memHighEnabled = true;
       if (parsed.options["no-mem-probe"])
         patch.memHighEnabled = false;
+      if (parsed.options["disk-probe"])
+        patch.diskHighEnabled = true;
+      if (parsed.options["no-disk-probe"])
+        patch.diskHighEnabled = false;
       const cpuTh = parseIntOption2(parsed.options, "cpu-threshold");
       if (cpuTh !== void 0)
         patch.cpuThreshold = cpuTh;
@@ -23618,6 +23655,22 @@ async function runEventBusCommand(subcommand, argv, context = {}) {
       const memCrit = parseIntOption2(parsed.options, "mem-critical");
       if (memCrit !== void 0)
         patch.memCriticalThreshold = memCrit;
+      const diskTh = parseIntOption2(parsed.options, "disk-threshold");
+      if (diskTh !== void 0)
+        patch.diskThreshold = diskTh;
+      const diskCrit = parseIntOption2(parsed.options, "disk-critical");
+      if (diskCrit !== void 0)
+        patch.diskCriticalThreshold = diskCrit;
+      const diskMinMb = parseIntOption2(parsed.options, "disk-min-mb", true);
+      if (diskMinMb !== void 0)
+        patch.diskMinTotalMB = diskMinMb;
+      if (parsed.options["disk-ignore-mounts"] !== void 0) {
+        const rawMounts = stringOption(parsed.options, "disk-ignore-mounts");
+        patch.diskIgnoreMounts = rawMounts ? splitCsv2(rawMounts) ?? [] : [];
+      }
+      const diskCooldown = parseIntOption2(parsed.options, "disk-rearm-cooldown", true);
+      if (diskCooldown !== void 0)
+        patch.diskRearmCooldownSec = diskCooldown;
       const hyst = parseIntOption2(parsed.options, "hysteresis", true);
       if (hyst !== void 0)
         patch.hysteresisPercent = hyst;
@@ -23751,6 +23804,11 @@ var init_event_bus_command = __esm({
         "cpu-critical",
         "mem-threshold",
         "mem-critical",
+        "disk-threshold",
+        "disk-critical",
+        "disk-min-mb",
+        "disk-ignore-mounts",
+        "disk-rearm-cooldown",
         "hysteresis",
         "rearm-cooldown",
         "scope",
@@ -23770,6 +23828,8 @@ var init_event_bus_command = __esm({
         "no-cpu-probe",
         "mem-probe",
         "no-mem-probe",
+        "disk-probe",
+        "no-disk-probe",
         "recovered",
         "no-recovered"
       ]

@@ -11,21 +11,41 @@ import { EventBusService } from "./event-bus.service.js";
 
 const DEFAULT_CPU_HIGH_THRESHOLD = 85;
 const DEFAULT_MEM_HIGH_THRESHOLD = 90;
+const DEFAULT_DISK_HIGH_THRESHOLD = 85;
+const DEFAULT_DISK_IGNORE_MOUNTS = ["/boot", "/boot/efi"];
 
 function readThreshold(envKey: string, fallback: number): number {
 	const raw = Number(process.env[envKey]);
 	return Number.isFinite(raw) && raw > 0 && raw <= 100 ? raw : fallback;
 }
 
-function parseClientIds(rawJson: string): string[] {
+function parseStringArray(rawJson: string, fallback: string[] = []): string[] {
 	try {
 		const parsed = JSON.parse(rawJson);
 		return Array.isArray(parsed)
 			? parsed.filter((v): v is string => typeof v === "string")
-			: [];
+			: fallback;
 	} catch {
-		return [];
+		return fallback;
 	}
+}
+
+export function isDiskMountIgnored(
+	mount: string,
+	ignoreList: string[],
+): boolean {
+	const normalized = mount.trim();
+	if (!normalized) return true;
+	for (const rawRule of ignoreList) {
+		const rule = rawRule.trim();
+		if (!rule) continue;
+		if (normalized === rule) return true;
+		// 支持 Unix 挂载点前缀匹配（如 /boot 匹配 /boot/efi，/snap 匹配 /snap/core）
+		if (rule !== "/" && rule.startsWith("/") && normalized.startsWith(`${rule}/`)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 export function shouldMonitorClient(
@@ -59,6 +79,10 @@ export class EventProbesService {
 			"VCPDECK_EVENT_MEM_HIGH_THRESHOLD",
 			DEFAULT_MEM_HIGH_THRESHOLD,
 		);
+		const defaultDisk = readThreshold(
+			"VCPDECK_EVENT_DISK_HIGH_THRESHOLD",
+			DEFAULT_DISK_HIGH_THRESHOLD,
+		);
 		const row = await this.prisma.eventProbeConfig.upsert({
 			where: { id: "default" },
 			create: {
@@ -67,6 +91,8 @@ export class EventProbesService {
 				cpuCriticalThreshold: Math.max(defaultCpu, 95),
 				memThreshold: defaultMem,
 				memCriticalThreshold: Math.max(defaultMem, 95),
+				diskThreshold: defaultDisk,
+				diskCriticalThreshold: Math.max(defaultDisk, 95),
 			},
 			update: {},
 		});
@@ -75,15 +101,24 @@ export class EventProbesService {
 			clientLifecycleEnabled: row.clientLifecycleEnabled,
 			cpuHighEnabled: row.cpuHighEnabled,
 			memHighEnabled: row.memHighEnabled,
+			diskHighEnabled: row.diskHighEnabled,
 			cpuThreshold: row.cpuThreshold,
 			cpuCriticalThreshold: row.cpuCriticalThreshold,
 			memThreshold: row.memThreshold,
 			memCriticalThreshold: row.memCriticalThreshold,
+			diskThreshold: row.diskThreshold,
+			diskCriticalThreshold: row.diskCriticalThreshold,
+			diskMinTotalMB: row.diskMinTotalMB,
+			diskIgnoreMounts: parseStringArray(
+				row.diskIgnoreMountsJson,
+				DEFAULT_DISK_IGNORE_MOUNTS,
+			),
+			diskRearmCooldownSec: row.diskRearmCooldownSec,
 			hysteresisPercent: row.hysteresisPercent,
 			rearmCooldownSec: row.rearmCooldownSec,
 			emitRecovered: row.emitRecovered,
 			clientScope: (row.clientScope as EventProbeClientScope) || "all",
-			clientIds: parseClientIds(row.clientIdsJson),
+			clientIds: parseStringArray(row.clientIdsJson),
 			systemRetentionDays: row.systemRetentionDays,
 			defaultRetentionDays: row.defaultRetentionDays,
 			updatedAt: row.updatedAt.toISOString(),
@@ -99,6 +134,10 @@ export class EventProbesService {
 		const nextMem = patch.memThreshold ?? current.memThreshold;
 		const nextMemCrit =
 			patch.memCriticalThreshold ?? Math.max(current.memCriticalThreshold, nextMem);
+		const nextDisk = patch.diskThreshold ?? current.diskThreshold;
+		const nextDiskCrit =
+			patch.diskCriticalThreshold ??
+			Math.max(current.diskCriticalThreshold, nextDisk);
 
 		if (nextCpuCrit < nextCpu) {
 			throw new EventBusProtocolError(
@@ -108,6 +147,11 @@ export class EventProbesService {
 		if (nextMemCrit < nextMem) {
 			throw new EventBusProtocolError(
 				"memCriticalThreshold 不能小于 memThreshold",
+			);
+		}
+		if (nextDiskCrit < nextDisk) {
+			throw new EventBusProtocolError(
+				"diskCriticalThreshold 不能小于 diskThreshold",
 			);
 		}
 
@@ -120,10 +164,19 @@ export class EventProbesService {
 					patch.clientLifecycleEnabled ?? current.clientLifecycleEnabled,
 				cpuHighEnabled: patch.cpuHighEnabled ?? current.cpuHighEnabled,
 				memHighEnabled: patch.memHighEnabled ?? current.memHighEnabled,
+				diskHighEnabled: patch.diskHighEnabled ?? current.diskHighEnabled,
 				cpuThreshold: nextCpu,
 				cpuCriticalThreshold: nextCpuCrit,
 				memThreshold: nextMem,
 				memCriticalThreshold: nextMemCrit,
+				diskThreshold: nextDisk,
+				diskCriticalThreshold: nextDiskCrit,
+				diskMinTotalMB: patch.diskMinTotalMB ?? current.diskMinTotalMB,
+				diskIgnoreMountsJson: JSON.stringify(
+					patch.diskIgnoreMounts ?? current.diskIgnoreMounts,
+				),
+				diskRearmCooldownSec:
+					patch.diskRearmCooldownSec ?? current.diskRearmCooldownSec,
 				hysteresisPercent:
 					patch.hysteresisPercent ?? current.hysteresisPercent,
 				rearmCooldownSec: patch.rearmCooldownSec ?? current.rearmCooldownSec,
@@ -146,6 +199,9 @@ export class EventProbesService {
 				...(patch.memHighEnabled !== undefined
 					? { memHighEnabled: patch.memHighEnabled }
 					: {}),
+				...(patch.diskHighEnabled !== undefined
+					? { diskHighEnabled: patch.diskHighEnabled }
+					: {}),
 				...(patch.cpuThreshold !== undefined ? { cpuThreshold: nextCpu } : {}),
 				...(patch.cpuCriticalThreshold !== undefined ||
 				patch.cpuThreshold !== undefined
@@ -155,6 +211,20 @@ export class EventProbesService {
 				...(patch.memCriticalThreshold !== undefined ||
 				patch.memThreshold !== undefined
 					? { memCriticalThreshold: nextMemCrit }
+					: {}),
+				...(patch.diskThreshold !== undefined ? { diskThreshold: nextDisk } : {}),
+				...(patch.diskCriticalThreshold !== undefined ||
+				patch.diskThreshold !== undefined
+					? { diskCriticalThreshold: nextDiskCrit }
+					: {}),
+				...(patch.diskMinTotalMB !== undefined
+					? { diskMinTotalMB: patch.diskMinTotalMB }
+					: {}),
+				...(patch.diskIgnoreMounts !== undefined
+					? { diskIgnoreMountsJson: JSON.stringify(patch.diskIgnoreMounts) }
+					: {}),
+				...(patch.diskRearmCooldownSec !== undefined
+					? { diskRearmCooldownSec: patch.diskRearmCooldownSec }
 					: {}),
 				...(patch.hysteresisPercent !== undefined
 					? { hysteresisPercent: patch.hysteresisPercent }
@@ -185,15 +255,24 @@ export class EventProbesService {
 			clientLifecycleEnabled: updated.clientLifecycleEnabled,
 			cpuHighEnabled: updated.cpuHighEnabled,
 			memHighEnabled: updated.memHighEnabled,
+			diskHighEnabled: updated.diskHighEnabled,
 			cpuThreshold: updated.cpuThreshold,
 			cpuCriticalThreshold: updated.cpuCriticalThreshold,
 			memThreshold: updated.memThreshold,
 			memCriticalThreshold: updated.memCriticalThreshold,
+			diskThreshold: updated.diskThreshold,
+			diskCriticalThreshold: updated.diskCriticalThreshold,
+			diskMinTotalMB: updated.diskMinTotalMB,
+			diskIgnoreMounts: parseStringArray(
+				updated.diskIgnoreMountsJson,
+				DEFAULT_DISK_IGNORE_MOUNTS,
+			),
+			diskRearmCooldownSec: updated.diskRearmCooldownSec,
 			hysteresisPercent: updated.hysteresisPercent,
 			rearmCooldownSec: updated.rearmCooldownSec,
 			emitRecovered: updated.emitRecovered,
 			clientScope: (updated.clientScope as EventProbeClientScope) || "all",
-			clientIds: parseClientIds(updated.clientIdsJson),
+			clientIds: parseStringArray(updated.clientIdsJson),
 			systemRetentionDays: updated.systemRetentionDays,
 			defaultRetentionDays: updated.defaultRetentionDays,
 			updatedAt: updated.updatedAt.toISOString(),
@@ -432,6 +511,53 @@ export class EventProbesService {
 						cpuPercent: dto.cpuPercent,
 					},
 					now,
+				});
+			}
+
+			if (config.diskHighEnabled && Array.isArray(dto.disks)) {
+				const activeDiskKeys = new Set<string>();
+				for (const disk of dto.disks) {
+					if (!disk || typeof disk.name !== "string") continue;
+					if (disk.totalMB < config.diskMinTotalMB) continue;
+					if (isDiskMountIgnored(disk.name, config.diskIgnoreMounts)) continue;
+					const dedupeKey = `system:client.disk.high:${dto.clientId}:${disk.name}`;
+					activeDiskKeys.add(dedupeKey);
+					const freeMB = Math.max(
+						0,
+						Math.round(disk.totalMB * (1 - disk.usedPercent / 100)),
+					);
+					await this.evaluateGaugeProbe({
+						dedupeKey,
+						highType: "client.disk.high",
+						recoveredType: "client.disk.recovered",
+						clientId: dto.clientId,
+						value: disk.usedPercent,
+						warnThreshold: config.diskThreshold,
+						criticalThreshold: config.diskCriticalThreshold,
+						hysteresisPercent: config.hysteresisPercent,
+						rearmCooldownSec: config.diskRearmCooldownSec,
+						emitRecovered: config.emitRecovered,
+						payload: {
+							clientId: dto.clientId,
+							clientName,
+							mount: disk.name,
+							usedPercent: disk.usedPercent,
+							threshold: config.diskThreshold,
+							totalMB: disk.totalMB,
+							freeMB,
+						},
+						now,
+					});
+				}
+				// 清理该机器已卸载分区或新纳入忽略规则的孤儿探针状态
+				const diskPrefix = `system:client.disk.high:${dto.clientId}:`;
+				await this.prisma.eventProbeState.deleteMany({
+					where: {
+						dedupeKey: {
+							startsWith: diskPrefix,
+							notIn: Array.from(activeDiskKeys),
+						},
+					},
 				});
 			}
 		} catch (error) {

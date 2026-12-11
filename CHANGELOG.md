@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+## [0.39.3] - 2026-12-11
+
+### Added
+
+- **系统探针磁盘空间监控（`client.disk.high` / `client.disk.recovered`）**：
+  - `@vcpdeck/shared`（[`event-bus.ts`](packages/shared/src/event-bus.ts)）与 `@vcpdeck/server`（[`schema.prisma`](packages/server/prisma/schema.prisma)、[`event-probes.service.ts`](packages/server/src/event-bus/event-probes.service.ts)）新增 `diskHighEnabled`、`diskThreshold`、`diskCriticalThreshold`、`diskMinTotalMB`、`diskIgnoreMounts`、`diskRearmCooldownSec` 配置，支持按 `(clientId, mount)` 独立追踪边沿状态、过滤小分区与排除挂载点（默认 `/boot`、`/boot/efi`）并自动清理已卸载分区的孤儿探针状态；
+  - `@vcpdeck/cli` 与 `@vcpdeck/frontend`（[`event-bus-page.tsx`](packages/frontend/src/pages/event-bus-page.tsx)）同步提供 `vcpdeck event probe set --disk-*` 参数与控制台磁盘探针配置项，事件流卡片头部高亮展示 `mount` 挂载点徽标。
+
 ## [0.39.2] - 2026-12-11
 
 ### Added

@@ -53,8 +53,9 @@ function eventUsage(): string {
 		"  vcpdeck event nack <deliveryId> [--error=<text>] [--retry-after=<sec>] [--dead] [--env=<name>] [--json]",
 		"  vcpdeck event replay <deliveryId> [--env=<name>] [--json]",
 		"  vcpdeck event probe [get] [--env=<name>] [--json]",
-		"  vcpdeck event probe set [--enable|--disable] [--lifecycle|--no-lifecycle] [--cpu-probe|--no-cpu-probe] [--mem-probe|--no-mem-probe]",
+		"  vcpdeck event probe set [--enable|--disable] [--lifecycle|--no-lifecycle] [--cpu-probe|--no-cpu-probe] [--mem-probe|--no-mem-probe] [--disk-probe|--no-disk-probe]",
 		"      [--cpu-threshold=<1-100>] [--cpu-critical=<1-100>] [--mem-threshold=<1-100>] [--mem-critical=<1-100>]",
+		"      [--disk-threshold=<1-100>] [--disk-critical=<1-100>] [--disk-min-mb=<MB>] [--disk-ignore-mounts=<m1,m2>] [--disk-rearm-cooldown=<sec>]",
 		"      [--hysteresis=<0-50>] [--rearm-cooldown=<sec>] [--recovered|--no-recovered]",
 		"      [--scope=all|whitelist|blacklist] [--clients=<id1,id2>] [--system-retention=<days>] [--default-retention=<days>] [--env=<name>] [--json]",
 		"  vcpdeck event prune [--domain=<d>] [--type=<t>] [--before-days=<n>] [--env=<name>] [--json]",
@@ -203,6 +204,11 @@ const EVENT_OPTION_SCHEMA = {
 		"cpu-critical",
 		"mem-threshold",
 		"mem-critical",
+		"disk-threshold",
+		"disk-critical",
+		"disk-min-mb",
+		"disk-ignore-mounts",
+		"disk-rearm-cooldown",
 		"hysteresis",
 		"rearm-cooldown",
 		"scope",
@@ -222,6 +228,8 @@ const EVENT_OPTION_SCHEMA = {
 		"no-cpu-probe",
 		"mem-probe",
 		"no-mem-probe",
+		"disk-probe",
+		"no-disk-probe",
 		"recovered",
 		"no-recovered",
 	],
@@ -668,6 +676,7 @@ export async function runEventBusCommand(
 							lifecycle: String(cfg.clientLifecycleEnabled),
 							cpu: `${cfg.cpuHighEnabled ? "on" : "off"} (${cfg.cpuThreshold}%/${cfg.cpuCriticalThreshold}%)`,
 							mem: `${cfg.memHighEnabled ? "on" : "off"} (${cfg.memThreshold}%/${cfg.memCriticalThreshold}%)`,
+							disk: `${cfg.diskHighEnabled ? "on" : "off"} (${cfg.diskThreshold}%/${cfg.diskCriticalThreshold}%, min=${cfg.diskMinTotalMB}MB)`,
 							hysteresis: `${cfg.hysteresisPercent}%`,
 							cooldown: `${cfg.rearmCooldownSec}s`,
 							scope: `${cfg.clientScope}${cfg.clientIds.length ? `(${cfg.clientIds.length})` : ""}`,
@@ -679,6 +688,7 @@ export async function runEventBusCommand(
 						"lifecycle",
 						"cpu",
 						"mem",
+						"disk",
 						"hysteresis",
 						"cooldown",
 						"scope",
@@ -698,6 +708,8 @@ export async function runEventBusCommand(
 			if (parsed.options["no-cpu-probe"]) patch.cpuHighEnabled = false;
 			if (parsed.options["mem-probe"]) patch.memHighEnabled = true;
 			if (parsed.options["no-mem-probe"]) patch.memHighEnabled = false;
+			if (parsed.options["disk-probe"]) patch.diskHighEnabled = true;
+			if (parsed.options["no-disk-probe"]) patch.diskHighEnabled = false;
 			const cpuTh = parseIntOption(parsed.options, "cpu-threshold");
 			if (cpuTh !== undefined) patch.cpuThreshold = cpuTh;
 			const cpuCrit = parseIntOption(parsed.options, "cpu-critical");
@@ -706,6 +718,22 @@ export async function runEventBusCommand(
 			if (memTh !== undefined) patch.memThreshold = memTh;
 			const memCrit = parseIntOption(parsed.options, "mem-critical");
 			if (memCrit !== undefined) patch.memCriticalThreshold = memCrit;
+			const diskTh = parseIntOption(parsed.options, "disk-threshold");
+			if (diskTh !== undefined) patch.diskThreshold = diskTh;
+			const diskCrit = parseIntOption(parsed.options, "disk-critical");
+			if (diskCrit !== undefined) patch.diskCriticalThreshold = diskCrit;
+			const diskMinMb = parseIntOption(parsed.options, "disk-min-mb", true);
+			if (diskMinMb !== undefined) patch.diskMinTotalMB = diskMinMb;
+			if (parsed.options["disk-ignore-mounts"] !== undefined) {
+				const rawMounts = stringOption(parsed.options, "disk-ignore-mounts");
+				patch.diskIgnoreMounts = rawMounts ? splitCsv(rawMounts) ?? [] : [];
+			}
+			const diskCooldown = parseIntOption(
+				parsed.options,
+				"disk-rearm-cooldown",
+				true,
+			);
+			if (diskCooldown !== undefined) patch.diskRearmCooldownSec = diskCooldown;
 			const hyst = parseIntOption(parsed.options, "hysteresis", true);
 			if (hyst !== undefined) patch.hysteresisPercent = hyst;
 			const cooldown = parseIntOption(parsed.options, "rearm-cooldown", true);

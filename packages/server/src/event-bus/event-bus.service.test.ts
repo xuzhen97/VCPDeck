@@ -480,4 +480,79 @@ describe("EventBusService & Dispatchers", () => {
 		expect((await bus.listEvents({ domain: "system", type: "client.mem.high" })).total).toBe(0);
 		expect((await bus.listEvents({ domain: "system", type: "client.mem.recovered" })).total).toBe(1);
 	});
+
+	it("monitors disk usage per mount independently, filters small/ignored mounts, and prunes stale mount states", async () => {
+		const probes = new EventProbesService(prisma as never, bus);
+		await probes.updateProbeConfig({
+			cpuHighEnabled: false,
+			memHighEnabled: false,
+			diskHighEnabled: true,
+			diskThreshold: 85,
+			diskCriticalThreshold: 95,
+			diskMinTotalMB: 2048,
+			diskIgnoreMounts: ["/boot", "/snap"],
+			diskRearmCooldownSec: 3600,
+			hysteresisPercent: 3,
+			emitRecovered: true,
+		});
+
+		const t0 = new Date("2026-12-11T04:00:00.000Z");
+		await probes.onHeartbeat(
+			{
+				clientId: "disk-host",
+				cpuPercent: 5,
+				memPercent: 20,
+				disks: [
+					{ name: "/boot", totalMB: 4096, usedPercent: 95 },
+					{ name: "/snap/core", totalMB: 10240, usedPercent: 99 },
+					{ name: "/tiny", totalMB: 512, usedPercent: 96 },
+					{ name: "/", totalMB: 51200, usedPercent: 88 },
+					{ name: "/data", totalMB: 204800, usedPercent: 96 },
+				],
+				runningJobs: [],
+				uptime: 200,
+			},
+			t0,
+		);
+
+		const highEvents = await bus.listEvents({
+			domain: "system",
+			type: "client.disk.high",
+		});
+		expect(highEvents.total).toBe(2);
+		const byMount = new Map(
+			highEvents.data.map((e) => [String(e.payload.mount), e]),
+		);
+		expect(byMount.get("/")?.severity).toBe("warn");
+		expect(byMount.get("/")?.payload.freeMB).toBe(6144);
+		expect(byMount.get("/data")?.severity).toBe("critical");
+
+		// 10 分钟后持续超标（冷却 3600s 内）-> 不重复刷屏；/ 降至 79% (< 82%) 触发 recovered，/data 卸载清理孤儿态
+		await probes.onHeartbeat(
+			{
+				clientId: "disk-host",
+				cpuPercent: 5,
+				memPercent: 20,
+				disks: [{ name: "/", totalMB: 51200, usedPercent: 79 }],
+				runningJobs: [],
+				uptime: 800,
+			},
+			new Date(t0.getTime() + 600_000),
+		);
+
+		expect(
+			(await bus.listEvents({ domain: "system", type: "client.disk.high" })).total,
+		).toBe(2);
+		const recEvents = await bus.listEvents({
+			domain: "system",
+			type: "client.disk.recovered",
+		});
+		expect(recEvents.total).toBe(1);
+		expect(recEvents.data[0].payload.mount).toBe("/");
+
+		const orphanState = await prisma.eventProbeState.findUnique({
+			where: { dedupeKey: "system:client.disk.high:disk-host:/data" },
+		});
+		expect(orphanState).toBeNull();
+	});
 });

@@ -64,10 +64,16 @@ const DEFAULT_PROBE_CONFIG: EventProbeConfig = {
 	clientLifecycleEnabled: true,
 	cpuHighEnabled: true,
 	memHighEnabled: true,
+	diskHighEnabled: true,
 	cpuThreshold: 85,
 	cpuCriticalThreshold: 95,
 	memThreshold: 90,
 	memCriticalThreshold: 95,
+	diskThreshold: 85,
+	diskCriticalThreshold: 95,
+	diskMinTotalMB: 2048,
+	diskIgnoreMounts: ["/boot", "/boot/efi"],
+	diskRearmCooldownSec: 3600,
 	hysteresisPercent: 3,
 	rearmCooldownSec: 300,
 	emitRecovered: true,
@@ -521,10 +527,16 @@ export function EventBusPage() {
 				clientLifecycleEnabled: probeDraft.clientLifecycleEnabled,
 				cpuHighEnabled: probeDraft.cpuHighEnabled,
 				memHighEnabled: probeDraft.memHighEnabled,
+				diskHighEnabled: probeDraft.diskHighEnabled,
 				cpuThreshold: Number(probeDraft.cpuThreshold),
 				cpuCriticalThreshold: Number(probeDraft.cpuCriticalThreshold),
 				memThreshold: Number(probeDraft.memThreshold),
 				memCriticalThreshold: Number(probeDraft.memCriticalThreshold),
+				diskThreshold: Number(probeDraft.diskThreshold),
+				diskCriticalThreshold: Number(probeDraft.diskCriticalThreshold),
+				diskMinTotalMB: Number(probeDraft.diskMinTotalMB),
+				diskIgnoreMounts: probeDraft.diskIgnoreMounts,
+				diskRearmCooldownSec: Number(probeDraft.diskRearmCooldownSec),
 				hysteresisPercent: Number(probeDraft.hysteresisPercent),
 				rearmCooldownSec: Number(probeDraft.rearmCooldownSec),
 				emitRecovered: probeDraft.emitRecovered,
@@ -921,6 +933,11 @@ export function EventBusPage() {
 													  ev.payload.name.trim()
 													? ev.payload.name.trim()
 													: null;
+										const mountLabel =
+											typeof ev.payload?.mount === "string" &&
+											ev.payload.mount.trim()
+												? ev.payload.mount.trim()
+												: null;
 										return (
 											<div key={ev.id} className="space-y-1.5 p-4 text-sm">
 												<div className="flex flex-wrap items-center justify-between gap-2">
@@ -938,6 +955,11 @@ export function EventBusPage() {
 														{clientLabel && (
 															<span className="rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary">
 																{clientLabel}
+															</span>
+														)}
+														{mountLabel && (
+															<span className="rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 font-mono text-xs font-medium text-amber-700 dark:text-amber-300">
+																{mountLabel}
 															</span>
 														)}
 														{ev.subject && (
@@ -1334,6 +1356,19 @@ export function EventBusPage() {
 									<label className="flex items-center gap-2 rounded-md border p-3 text-sm">
 										<input
 											type="checkbox"
+											checked={probeDraft.diskHighEnabled}
+											onChange={(e) =>
+												setProbeDraft((p) => ({
+													...p,
+													diskHighEnabled: e.target.checked,
+												}))
+											}
+										/>
+										磁盘空间探针（disk.high）
+									</label>
+									<label className="flex items-center gap-2 rounded-md border p-3 text-sm">
+										<input
+											type="checkbox"
 											checked={probeDraft.emitRecovered}
 											onChange={(e) =>
 												setProbeDraft((p) => ({
@@ -1409,6 +1444,91 @@ export function EventBusPage() {
 													memCriticalThreshold: Number(e.target.value),
 												}))
 											}
+										/>
+									</div>
+									<div className="space-y-1">
+										<Label htmlFor="probe-disk-warn">磁盘警告阈值（%）</Label>
+										<Input
+											id="probe-disk-warn"
+											type="number"
+											min={1}
+											max={100}
+											value={probeDraft.diskThreshold}
+											onChange={(e) =>
+												setProbeDraft((p) => ({
+													...p,
+													diskThreshold: Number(e.target.value),
+												}))
+											}
+										/>
+									</div>
+									<div className="space-y-1">
+										<Label htmlFor="probe-disk-crit">磁盘严重阈值（%）</Label>
+										<Input
+											id="probe-disk-crit"
+											type="number"
+											min={1}
+											max={100}
+											value={probeDraft.diskCriticalThreshold}
+											onChange={(e) =>
+												setProbeDraft((p) => ({
+													...p,
+													diskCriticalThreshold: Number(e.target.value),
+												}))
+											}
+										/>
+									</div>
+									<div className="space-y-1">
+										<Label htmlFor="probe-disk-min-mb">
+											忽略小分区小于（MB）
+										</Label>
+										<Input
+											id="probe-disk-min-mb"
+											type="number"
+											min={0}
+											value={probeDraft.diskMinTotalMB}
+											onChange={(e) =>
+												setProbeDraft((p) => ({
+													...p,
+													diskMinTotalMB: Number(e.target.value),
+												}))
+											}
+										/>
+									</div>
+									<div className="space-y-1">
+										<Label htmlFor="probe-disk-cooldown">
+											磁盘重报冷却（秒）
+										</Label>
+										<Input
+											id="probe-disk-cooldown"
+											type="number"
+											min={0}
+											value={probeDraft.diskRearmCooldownSec}
+											onChange={(e) =>
+												setProbeDraft((p) => ({
+													...p,
+													diskRearmCooldownSec: Number(e.target.value),
+												}))
+											}
+										/>
+									</div>
+									<div className="space-y-1 sm:col-span-2">
+										<Label htmlFor="probe-disk-ignore">
+											忽略磁盘挂载点（逗号分隔）
+										</Label>
+										<Input
+											id="probe-disk-ignore"
+											value={probeDraft.diskIgnoreMounts.join(", ")}
+											onChange={(e) =>
+												setProbeDraft((p) => ({
+													...p,
+													diskIgnoreMounts: e.target.value
+														.split(/[,，]/)
+														.map((s) => s.trim())
+														.filter(Boolean),
+												}))
+											}
+											placeholder="/boot, /boot/efi"
 										/>
 									</div>
 									<div className="space-y-1">
