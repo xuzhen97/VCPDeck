@@ -32,7 +32,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.39.3";
+    exports2.VERSION = "0.39.4";
   }
 });
 
@@ -7246,7 +7246,7 @@ var require_event_bus = __commonJS({
   "../shared/dist/event-bus.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
-    exports2.EVENT_PROBE_CLIENT_SCOPES = exports2.EventBusProtocolError = exports2.EVENT_BUS_ERROR_CODES = exports2.EVENT_BUS_LIMITS = exports2.EVENT_DELIVERY_STATUSES = exports2.EVENT_TARGET_TYPES = exports2.EVENT_SEVERITIES = void 0;
+    exports2.EVENT_CATALOG_TARGET_TYPES = exports2.EVENT_PROBE_CLIENT_SCOPES = exports2.EventBusProtocolError = exports2.EVENT_BUS_ERROR_CODES = exports2.EVENT_BUS_LIMITS = exports2.EVENT_DELIVERY_STATUSES = exports2.EVENT_TARGET_TYPES = exports2.EVENT_SEVERITIES = void 0;
     exports2.isEventSeverity = isEventSeverity;
     exports2.isEventTargetType = isEventTargetType;
     exports2.isEventDeliveryStatus = isEventDeliveryStatus;
@@ -7260,6 +7260,8 @@ var require_event_bus = __commonJS({
     exports2.isEventProbeClientScope = isEventProbeClientScope;
     exports2.parseUpdateEventProbeConfigInput = parseUpdateEventProbeConfigInput;
     exports2.parsePruneEventsInput = parsePruneEventsInput;
+    exports2.isEventCatalogTargetType = isEventCatalogTargetType;
+    exports2.parseUpsertEventAnnotationInput = parseUpsertEventAnnotationInput;
     exports2.EVENT_SEVERITIES = ["info", "warn", "critical"];
     exports2.EVENT_TARGET_TYPES = [
       "a2a_agent",
@@ -7321,6 +7323,7 @@ var require_event_bus = __commonJS({
       "whitelist",
       "blacklist"
     ];
+    exports2.EVENT_CATALOG_TARGET_TYPES = ["domain", "source", "type"];
     var DOMAIN_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
     var SUBSCRIPTION_DOMAIN_RE = /^(\*|[a-z0-9][a-z0-9._-]{0,63})$/;
     var TYPE_RE = /^[a-z0-9][a-z0-9._:-]{0,127}$/;
@@ -7701,6 +7704,28 @@ var require_event_bus = __commonJS({
         ...domain !== void 0 ? { domain } : {},
         ...type !== void 0 ? { type } : {},
         ...beforeDays !== void 0 ? { beforeDays } : {}
+      };
+    }
+    function isEventCatalogTargetType(value) {
+      return typeof value === "string" && exports2.EVENT_CATALOG_TARGET_TYPES.includes(value);
+    }
+    function parseUpsertEventAnnotationInput(value) {
+      const input = assertPlainObject(value, "\u66F4\u65B0\u76EE\u5F55\u5907\u6CE8\u8BF7\u6C42");
+      if (!isEventCatalogTargetType(input.targetType)) {
+        throw new EventBusProtocolError(`targetType \u5FC5\u987B\u662F ${exports2.EVENT_CATALOG_TARGET_TYPES.join(" / ")}`);
+      }
+      const targetKey = reqString(input.targetKey, "targetKey", 256);
+      if (typeof input.description !== "string") {
+        throw new EventBusProtocolError("description \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+      }
+      const description = input.description.trim();
+      if (description.length > 500) {
+        throw new EventBusProtocolError("description \u957F\u5EA6\u4E0D\u5F97\u8D85\u8FC7 500 \u5B57\u7B26");
+      }
+      return {
+        targetType: input.targetType,
+        targetKey,
+        description
       };
     }
   }
@@ -9255,7 +9280,9 @@ function createEventBusApi(client) {
     replay: (deliveryId, signal) => client.request("POST", `/api/event-bus/deliveries/${encodeURIComponent(deliveryId)}/replay`, void 0, signal),
     getProbeConfig: (signal) => client.request("GET", "/api/event-bus/probe-config", void 0, signal),
     updateProbeConfig: (input, signal) => client.request("PATCH", "/api/event-bus/probe-config", input, signal),
-    pruneEvents: (input, signal) => client.request("POST", "/api/event-bus/events/prune", input, signal)
+    pruneEvents: (input, signal) => client.request("POST", "/api/event-bus/events/prune", input, signal),
+    getCatalog: (signal) => client.request("GET", "/api/event-bus/catalog", void 0, signal),
+    upsertCatalogAnnotation: (input, signal) => client.request("PUT", "/api/event-bus/catalog/annotations", input, signal)
   };
 }
 
