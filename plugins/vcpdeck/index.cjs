@@ -32,7 +32,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.39.0";
+    exports2.VERSION = "0.39.1";
   }
 });
 
@@ -7246,7 +7246,7 @@ var require_event_bus = __commonJS({
   "../shared/dist/event-bus.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
-    exports2.EventBusProtocolError = exports2.EVENT_BUS_ERROR_CODES = exports2.EVENT_BUS_LIMITS = exports2.EVENT_DELIVERY_STATUSES = exports2.EVENT_TARGET_TYPES = exports2.EVENT_SEVERITIES = void 0;
+    exports2.EVENT_PROBE_CLIENT_SCOPES = exports2.EventBusProtocolError = exports2.EVENT_BUS_ERROR_CODES = exports2.EVENT_BUS_LIMITS = exports2.EVENT_DELIVERY_STATUSES = exports2.EVENT_TARGET_TYPES = exports2.EVENT_SEVERITIES = void 0;
     exports2.isEventSeverity = isEventSeverity;
     exports2.isEventTargetType = isEventTargetType;
     exports2.isEventDeliveryStatus = isEventDeliveryStatus;
@@ -7257,6 +7257,9 @@ var require_event_bus = __commonJS({
     exports2.parsePullEventsInput = parsePullEventsInput;
     exports2.parseAckDeliveryInput = parseAckDeliveryInput;
     exports2.parseNackDeliveryInput = parseNackDeliveryInput;
+    exports2.isEventProbeClientScope = isEventProbeClientScope;
+    exports2.parseUpdateEventProbeConfigInput = parseUpdateEventProbeConfigInput;
+    exports2.parsePruneEventsInput = parsePruneEventsInput;
     exports2.EVENT_SEVERITIES = ["info", "warn", "critical"];
     exports2.EVENT_TARGET_TYPES = [
       "a2a_agent",
@@ -7313,6 +7316,11 @@ var require_event_bus = __commonJS({
       }
     };
     exports2.EventBusProtocolError = EventBusProtocolError;
+    exports2.EVENT_PROBE_CLIENT_SCOPES = [
+      "all",
+      "whitelist",
+      "blacklist"
+    ];
     var DOMAIN_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
     var SUBSCRIPTION_DOMAIN_RE = /^(\*|[a-z0-9][a-z0-9._-]{0,63})$/;
     var TYPE_RE = /^[a-z0-9][a-z0-9._:-]{0,127}$/;
@@ -7583,6 +7591,86 @@ var require_event_bus = __commonJS({
         ...error !== void 0 ? { error } : {},
         ...retryAfterSec !== void 0 ? { retryAfterSec } : {},
         ...dead !== void 0 ? { dead } : {}
+      };
+    }
+    function isEventProbeClientScope(value) {
+      return typeof value === "string" && exports2.EVENT_PROBE_CLIENT_SCOPES.includes(value);
+    }
+    function parseUpdateEventProbeConfigInput(value) {
+      const input = assertPlainObject(value, "\u66F4\u65B0\u76D1\u63A7\u63A2\u9488\u914D\u7F6E\u8BF7\u6C42");
+      const out = {};
+      if (input.enabled !== void 0)
+        out.enabled = Boolean(input.enabled);
+      if (input.clientLifecycleEnabled !== void 0) {
+        out.clientLifecycleEnabled = Boolean(input.clientLifecycleEnabled);
+      }
+      if (input.cpuHighEnabled !== void 0) {
+        out.cpuHighEnabled = Boolean(input.cpuHighEnabled);
+      }
+      if (input.memHighEnabled !== void 0) {
+        out.memHighEnabled = Boolean(input.memHighEnabled);
+      }
+      if (input.cpuThreshold !== void 0) {
+        out.cpuThreshold = optInt(input.cpuThreshold, "cpuThreshold", 1, 100);
+      }
+      if (input.cpuCriticalThreshold !== void 0) {
+        out.cpuCriticalThreshold = optInt(input.cpuCriticalThreshold, "cpuCriticalThreshold", 1, 100);
+      }
+      if (input.memThreshold !== void 0) {
+        out.memThreshold = optInt(input.memThreshold, "memThreshold", 1, 100);
+      }
+      if (input.memCriticalThreshold !== void 0) {
+        out.memCriticalThreshold = optInt(input.memCriticalThreshold, "memCriticalThreshold", 1, 100);
+      }
+      if (input.hysteresisPercent !== void 0) {
+        out.hysteresisPercent = optInt(input.hysteresisPercent, "hysteresisPercent", 0, 50);
+      }
+      if (input.rearmCooldownSec !== void 0) {
+        out.rearmCooldownSec = optInt(input.rearmCooldownSec, "rearmCooldownSec", 0, 86400 * 7);
+      }
+      if (input.emitRecovered !== void 0) {
+        out.emitRecovered = Boolean(input.emitRecovered);
+      }
+      if (input.clientScope !== void 0) {
+        if (!isEventProbeClientScope(input.clientScope)) {
+          throw new EventBusProtocolError(`clientScope \u5FC5\u987B\u662F ${exports2.EVENT_PROBE_CLIENT_SCOPES.join(" / ")}`);
+        }
+        out.clientScope = input.clientScope;
+      }
+      if (input.clientIds !== void 0) {
+        if (!Array.isArray(input.clientIds)) {
+          throw new EventBusProtocolError("clientIds \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6570\u7EC4");
+        }
+        const seen = /* @__PURE__ */ new Set();
+        const list = [];
+        for (const raw of input.clientIds) {
+          const id = reqString(raw, "clientIds[]", 128);
+          if (!seen.has(id)) {
+            seen.add(id);
+            list.push(id);
+          }
+        }
+        out.clientIds = list;
+      }
+      if (input.systemRetentionDays !== void 0) {
+        out.systemRetentionDays = optInt(input.systemRetentionDays, "systemRetentionDays", 1, 365);
+      }
+      if (input.defaultRetentionDays !== void 0) {
+        out.defaultRetentionDays = optInt(input.defaultRetentionDays, "defaultRetentionDays", 1, 365);
+      }
+      return out;
+    }
+    function parsePruneEventsInput(value) {
+      if (value === void 0 || value === null)
+        return {};
+      const input = assertPlainObject(value, "\u6E05\u7406\u5386\u53F2\u4E8B\u4EF6\u8BF7\u6C42");
+      const domain = optString(input.domain, "domain", exports2.EVENT_BUS_LIMITS.DOMAIN_MAX_LENGTH, DOMAIN_RE);
+      const type = optString(input.type, "type", exports2.EVENT_BUS_LIMITS.TYPE_MAX_LENGTH, TYPE_RE);
+      const beforeDays = optInt(input.beforeDays, "beforeDays", 0, 3650);
+      return {
+        ...domain !== void 0 ? { domain } : {},
+        ...type !== void 0 ? { type } : {},
+        ...beforeDays !== void 0 ? { beforeDays } : {}
       };
     }
   }
@@ -9134,7 +9222,10 @@ function createEventBusApi(client) {
     pull: (queue, input = {}, signal) => client.request("POST", `/api/event-bus/queues/${encodeURIComponent(queue)}/pull`, input, signal),
     ack: (deliveryId, input = {}, signal) => client.request("POST", `/api/event-bus/deliveries/${encodeURIComponent(deliveryId)}/ack`, input, signal),
     nack: (deliveryId, input = {}, signal) => client.request("POST", `/api/event-bus/deliveries/${encodeURIComponent(deliveryId)}/nack`, input, signal),
-    replay: (deliveryId, signal) => client.request("POST", `/api/event-bus/deliveries/${encodeURIComponent(deliveryId)}/replay`, void 0, signal)
+    replay: (deliveryId, signal) => client.request("POST", `/api/event-bus/deliveries/${encodeURIComponent(deliveryId)}/replay`, void 0, signal),
+    getProbeConfig: (signal) => client.request("GET", "/api/event-bus/probe-config", void 0, signal),
+    updateProbeConfig: (input, signal) => client.request("PATCH", "/api/event-bus/probe-config", input, signal),
+    pruneEvents: (input, signal) => client.request("POST", "/api/event-bus/events/prune", input, signal)
   };
 }
 
