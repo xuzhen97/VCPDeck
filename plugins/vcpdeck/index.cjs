@@ -32,7 +32,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.39.4";
+    exports2.VERSION = "0.39.5";
   }
 });
 
@@ -7722,10 +7722,12 @@ var require_event_bus = __commonJS({
       if (description.length > 500) {
         throw new EventBusProtocolError("description \u957F\u5EA6\u4E0D\u5F97\u8D85\u8FC7 500 \u5B57\u7B26");
       }
+      const keepEmpty = input.keepEmpty === void 0 ? void 0 : Boolean(input.keepEmpty);
       return {
         targetType: input.targetType,
         targetKey,
-        description
+        description,
+        ...keepEmpty !== void 0 ? { keepEmpty } : {}
       };
     }
   }
