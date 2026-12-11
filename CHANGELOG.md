@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+## [0.39.2] - 2026-12-11
+
+### Added
+
+- **系统探针事件携带机器别名（`clientName`）**：
+  - `@vcpdeck/server`（[`event-probes.service.ts`](packages/server/src/event-bus/event-probes.service.ts)）在发布 `client.online`、`client.offline`、`client.cpu.high` / `recovered`、`client.mem.high` / `recovered` 时自动解析 `Client.name` / `hostname` 并写入 `payload.clientName`；
+  - `@vcpdeck/frontend`（[`event-bus-page.tsx`](packages/frontend/src/pages/event-bus-page.tsx)）事件流卡片头部直接渲染 `clientName` 高亮徽标，无需人肉对照 `clientId` UUID。
+
 ## [0.39.1] - 2026-12-11
 
 ### Added

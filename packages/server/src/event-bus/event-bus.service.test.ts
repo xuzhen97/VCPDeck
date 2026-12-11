@@ -451,9 +451,11 @@ describe("EventBusService & Dispatchers", () => {
 		await probes.onHeartbeat(makeHb("ignored-node", 94), t0);
 		expect((await bus.listEvents({ domain: "system" })).total).toBe(0);
 
-		// 正常机器首次超标 -> 触发 1 次 client.mem.high
+		// 正常机器首次超标 -> 触发 1 次 client.mem.high，并携带 clientName 方便识别
 		await probes.onHeartbeat(makeHb("gs-beijing", 92), t0);
-		expect((await bus.listEvents({ domain: "system", type: "client.mem.high" })).total).toBe(1);
+		const firstEvents = await bus.listEvents({ domain: "system", type: "client.mem.high" });
+		expect(firstEvents.total).toBe(1);
+		expect(firstEvents.data[0].payload.clientName).toBe("gs-beijing");
 
 		// 5 秒、30 秒后持续超标（冷却 300s 内）-> 静默抑制，不再刷屏
 		await probes.onHeartbeat(makeHb("gs-beijing", 93), new Date(t0.getTime() + 5_000));

@@ -200,6 +200,22 @@ export class EventProbesService {
 		};
 	}
 
+	private async resolveClientName(
+		clientId: string,
+		fallback?: string | null,
+	): Promise<string> {
+		if (fallback && fallback.trim().length > 0) return fallback.trim();
+		try {
+			const row = await this.prisma.client?.findUnique({
+				where: { id: clientId },
+				select: { name: true, hostname: true },
+			});
+			return row?.name ?? row?.hostname ?? clientId;
+		} catch {
+			return clientId;
+		}
+	}
+
 	async onClientOnline(info: {
 		clientId: string;
 		name?: string | null;
@@ -215,6 +231,10 @@ export class EventProbesService {
 			) {
 				return;
 			}
+			const clientName = await this.resolveClientName(
+				info.clientId,
+				info.name ?? info.hostname ?? null,
+			);
 			await this.eventBus.publish({
 				domain: "system",
 				type: "client.online",
@@ -224,7 +244,8 @@ export class EventProbesService {
 				dedupeKey: `system:client.online:${info.clientId}`,
 				payload: {
 					clientId: info.clientId,
-					name: info.name ?? info.hostname ?? info.clientId,
+					clientName,
+					name: clientName,
 					hostname: info.hostname ?? null,
 					os: info.os ?? null,
 					clientVersion: info.clientVersion ?? null,
@@ -250,6 +271,7 @@ export class EventProbesService {
 			) {
 				return;
 			}
+			const clientName = await this.resolveClientName(info.clientId);
 			await this.eventBus.publish({
 				domain: "system",
 				type: "client.offline",
@@ -259,6 +281,7 @@ export class EventProbesService {
 				dedupeKey: `system:client.offline:${info.clientId}`,
 				payload: {
 					clientId: info.clientId,
+					clientName,
 					reason: info.reason,
 				},
 			});
@@ -363,6 +386,7 @@ export class EventProbesService {
 			if (!shouldMonitorClient(config, dto.clientId)) {
 				return;
 			}
+			const clientName = await this.resolveClientName(dto.clientId);
 
 			if (config.cpuHighEnabled) {
 				await this.evaluateGaugeProbe({
@@ -378,6 +402,7 @@ export class EventProbesService {
 					emitRecovered: config.emitRecovered,
 					payload: {
 						clientId: dto.clientId,
+						clientName,
 						cpuPercent: dto.cpuPercent,
 						threshold: config.cpuThreshold,
 						memPercent: dto.memPercent,
@@ -401,6 +426,7 @@ export class EventProbesService {
 					emitRecovered: config.emitRecovered,
 					payload: {
 						clientId: dto.clientId,
+						clientName,
 						memPercent: dto.memPercent,
 						threshold: config.memThreshold,
 						cpuPercent: dto.cpuPercent,

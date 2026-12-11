@@ -912,33 +912,50 @@ export function EventBusPage() {
 						) : (
 							<>
 								<div className="divide-y">
-									{displayedEvents.map((ev) => (
-										<div key={ev.id} className="space-y-1.5 p-4 text-sm">
-											<div className="flex flex-wrap items-center justify-between gap-2">
-												<div className="flex flex-wrap items-center gap-2">
-													<StatusChip
-														label={ev.severity}
-														tone={SEVERITY_TONE[ev.severity]}
-													/>
-													<span className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">
-														{ev.domain}
-													</span>
-													<span className="font-mono font-medium">{ev.type}</span>
-													{ev.subject && (
-														<span className="text-xs text-muted-foreground">
-															subject={ev.subject}
+									{displayedEvents.map((ev) => {
+										const clientLabel =
+											typeof ev.payload?.clientName === "string" &&
+											ev.payload.clientName.trim()
+												? ev.payload.clientName.trim()
+												: typeof ev.payload?.name === "string" &&
+													  ev.payload.name.trim()
+													? ev.payload.name.trim()
+													: null;
+										return (
+											<div key={ev.id} className="space-y-1.5 p-4 text-sm">
+												<div className="flex flex-wrap items-center justify-between gap-2">
+													<div className="flex flex-wrap items-center gap-2">
+														<StatusChip
+															label={ev.severity}
+															tone={SEVERITY_TONE[ev.severity]}
+														/>
+														<span className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">
+															{ev.domain}
 														</span>
-													)}
+														<span className="font-mono font-medium">
+															{ev.type}
+														</span>
+														{clientLabel && (
+															<span className="rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary">
+																{clientLabel}
+															</span>
+														)}
+														{ev.subject && (
+															<span className="text-xs text-muted-foreground">
+																subject={ev.subject}
+															</span>
+														)}
+													</div>
+													<span className="text-xs text-muted-foreground">
+														{formatTime(ev.occurredAt)} · {ev.source}
+													</span>
 												</div>
-												<span className="text-xs text-muted-foreground">
-													{formatTime(ev.occurredAt)} · {ev.source}
-												</span>
+												<pre className="overflow-x-auto rounded bg-muted/50 p-2 font-mono text-xs">
+													{JSON.stringify(ev.payload)}
+												</pre>
 											</div>
-											<pre className="overflow-x-auto rounded bg-muted/50 p-2 font-mono text-xs">
-												{JSON.stringify(ev.payload)}
-											</pre>
-										</div>
-									))}
+										);
+									})}
 								</div>
 								<PaginationBar
 									page={eventsPage}
