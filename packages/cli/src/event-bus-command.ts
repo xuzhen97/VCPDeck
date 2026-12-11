@@ -61,7 +61,7 @@ function eventUsage(): string {
 		"      [--scope=all|whitelist|blacklist] [--clients=<id1,id2>] [--system-retention=<days>] [--default-retention=<days>] [--env=<name>] [--json]",
 		"  vcpdeck event prune [--domain=<d>] [--type=<t>] [--before-days=<n>] [--env=<name>] [--json]",
 		"  vcpdeck event catalog [--section=all|domains|sources|types] [--env=<name>] [--json]",
-		"  vcpdeck event annotate <domain|source|type> <key> --desc=<text> [--env=<name>] [--json]",
+		"  vcpdeck event annotate <domain|source|type> <key> [--desc=<text>] [--register] [--env=<name>] [--json]",
 	].join("\n");
 }
 
@@ -237,6 +237,7 @@ const EVENT_OPTION_SCHEMA = {
 		"no-disk-probe",
 		"recovered",
 		"no-recovered",
+		"register",
 	],
 } as const;
 
@@ -828,6 +829,11 @@ export async function runEventBusCommand(
 					formatTable(
 						catalog.sources.map((s) => ({
 							source: s.source,
+							kind: s.builtin
+								? "builtin"
+								: s.registered
+									? "registered"
+									: "observed",
 							events: String(s.eventCount),
 							recent24h: String(s.recent24hCount),
 							domains: s.domains.join(",") || "-",
@@ -836,6 +842,7 @@ export async function runEventBusCommand(
 						})),
 						[
 							"source",
+							"kind",
 							"events",
 							"recent24h",
 							"domains",
@@ -889,6 +896,7 @@ export async function runEventBusCommand(
 			targetType,
 			targetKey,
 			description,
+			...(parsed.options.register ? { keepEmpty: true } : {}),
 		});
 		if (asJson) {
 			log(JSON.stringify(saved, null, 2));
@@ -897,7 +905,9 @@ export async function runEventBusCommand(
 		log(
 			saved.description
 				? `已更新目录备注：${saved.targetType}:${saved.targetKey} -> ${saved.description}`
-				: `已清空目录备注：${saved.targetType}:${saved.targetKey}`,
+				: parsed.options.register
+					? `已预登记目录项：${saved.targetType}:${saved.targetKey}`
+					: `已清空目录备注：${saved.targetType}:${saved.targetKey}`,
 		);
 		return;
 	}

@@ -354,6 +354,8 @@ export interface EventSourceSummary {
 	types: string[];
 	lastEventAt: string | null;
 	description: string | null;
+	builtin: boolean;
+	registered: boolean;
 }
 
 export interface EventTypeSummary {
@@ -378,6 +380,7 @@ export interface UpsertEventAnnotationInput {
 	targetType: EventCatalogTargetType;
 	targetKey: string;
 	description: string;
+	keepEmpty?: boolean;
 }
 
 export interface EventCatalogAnnotationInfo {
@@ -1044,9 +1047,12 @@ export function parseUpsertEventAnnotationInput(
 	if (description.length > 500) {
 		throw new EventBusProtocolError("description 长度不得超过 500 字符");
 	}
+	const keepEmpty =
+		input.keepEmpty === undefined ? undefined : Boolean(input.keepEmpty);
 	return {
 		targetType: input.targetType,
 		targetKey,
 		description,
+		...(keepEmpty !== undefined ? { keepEmpty } : {}),
 	};
 }

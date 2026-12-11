@@ -301,6 +301,8 @@ describe("EventBusPage", () => {
 							types: ["lan.device.online"],
 							lastEventAt: "2026-12-11T07:50:00.000Z",
 							description: null,
+							builtin: false,
+							registered: false,
 						},
 					],
 					types: [
@@ -375,6 +377,23 @@ describe("EventBusPage", () => {
 			targetType: "source",
 			targetKey: "istoreos:lan-monitor",
 			description: "路由器探针",
+		});
+
+		await user.click(screen.getByRole("button", { name: "登记生产端" }));
+		await user.type(
+			await screen.findByLabelText("生产端标识（source）"),
+			"planned:backup-job",
+		);
+		await user.type(
+			screen.getByLabelText("用途备注（可选）"),
+			"每日备份脚本",
+		);
+		await user.click(screen.getByRole("button", { name: "确认登记" }));
+		expect(upsertCatalogAnnotation).toHaveBeenLastCalledWith({
+			targetType: "source",
+			targetKey: "planned:backup-job",
+			description: "每日备份脚本",
+			keepEmpty: true,
 		});
 	});
 });

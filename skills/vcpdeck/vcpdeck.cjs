@@ -7730,10 +7730,12 @@ var require_event_bus = __commonJS({
       if (description.length > 500) {
         throw new EventBusProtocolError("description \u957F\u5EA6\u4E0D\u5F97\u8D85\u8FC7 500 \u5B57\u7B26");
       }
+      const keepEmpty = input.keepEmpty === void 0 ? void 0 : Boolean(input.keepEmpty);
       return {
         targetType: input.targetType,
         targetKey,
-        description
+        description,
+        ...keepEmpty !== void 0 ? { keepEmpty } : {}
       };
     }
   }
@@ -23216,7 +23218,7 @@ function eventUsage() {
     "      [--scope=all|whitelist|blacklist] [--clients=<id1,id2>] [--system-retention=<days>] [--default-retention=<days>] [--env=<name>] [--json]",
     "  vcpdeck event prune [--domain=<d>] [--type=<t>] [--before-days=<n>] [--env=<name>] [--json]",
     "  vcpdeck event catalog [--section=all|domains|sources|types] [--env=<name>] [--json]",
-    "  vcpdeck event annotate <domain|source|type> <key> --desc=<text> [--env=<name>] [--json]"
+    "  vcpdeck event annotate <domain|source|type> <key> [--desc=<text>] [--register] [--env=<name>] [--json]"
   ].join("\n");
 }
 function parseIntOption2(options, name, allowZero = false) {
@@ -23784,6 +23786,7 @@ async function runEventBusCommand(subcommand, argv, context = {}) {
       } else {
         log(formatTable3(catalog.sources.map((s) => ({
           source: s.source,
+          kind: s.builtin ? "builtin" : s.registered ? "registered" : "observed",
           events: String(s.eventCount),
           recent24h: String(s.recent24hCount),
           domains: s.domains.join(",") || "-",
@@ -23791,6 +23794,7 @@ async function runEventBusCommand(subcommand, argv, context = {}) {
           description: s.description ?? "-"
         })), [
           "source",
+          "kind",
           "events",
           "recent24h",
           "domains",
@@ -23833,13 +23837,14 @@ async function runEventBusCommand(subcommand, argv, context = {}) {
     const saved = await client.eventBus.upsertCatalogAnnotation({
       targetType,
       targetKey,
-      description
+      description,
+      ...parsed.options.register ? { keepEmpty: true } : {}
     });
     if (asJson) {
       log(JSON.stringify(saved, null, 2));
       return;
     }
-    log(saved.description ? `\u5DF2\u66F4\u65B0\u76EE\u5F55\u5907\u6CE8\uFF1A${saved.targetType}:${saved.targetKey} -> ${saved.description}` : `\u5DF2\u6E05\u7A7A\u76EE\u5F55\u5907\u6CE8\uFF1A${saved.targetType}:${saved.targetKey}`);
+    log(saved.description ? `\u5DF2\u66F4\u65B0\u76EE\u5F55\u5907\u6CE8\uFF1A${saved.targetType}:${saved.targetKey} -> ${saved.description}` : parsed.options.register ? `\u5DF2\u9884\u767B\u8BB0\u76EE\u5F55\u9879\uFF1A${saved.targetType}:${saved.targetKey}` : `\u5DF2\u6E05\u7A7A\u76EE\u5F55\u5907\u6CE8\uFF1A${saved.targetType}:${saved.targetKey}`);
     return;
   }
   throw new Error(`\u672A\u77E5 event \u5B50\u547D\u4EE4: ${subcommand}
@@ -23958,7 +23963,8 @@ var init_event_bus_command = __esm({
         "disk-probe",
         "no-disk-probe",
         "recovered",
-        "no-recovered"
+        "no-recovered",
+        "register"
       ]
     };
   }

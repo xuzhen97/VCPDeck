@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+## [0.39.5] - 2026-12-11
+
+### Added
+
+- **事件总线生产端三合一台账与预登记**：
+  - `@vcpdeck/shared`（[`event-bus.ts`](packages/shared/src/event-bus.ts)）与 `@vcpdeck/server`（[`event-bus.service.ts`](packages/server/src/event-bus/event-bus.service.ts)）在 `EventSourceSummary` 新增 `builtin` 与 `registered` 标识，支持 `keepEmpty` 空备注预登记占位；`GET /api/event-bus/catalog` 自动合并内置探针（`vcpdeck:client-gateway`、`vcpdeck:heartbeat`）、已预登记生产端与历史上报事实，历史事件清理后内置与预登记节点不再消失；
+  - `@vcpdeck/cli`（`vcpdeck event annotate --register` / `catalog`）与 `@vcpdeck/frontend`（[`event-bus-page.tsx`](packages/frontend/src/pages/event-bus-page.tsx)）同步支持「登记生产端」表单、内建/已登记/待上报状态徽标及移除预登记操作。
+
 ## [0.39.4] - 2026-12-11
 
 ### Added

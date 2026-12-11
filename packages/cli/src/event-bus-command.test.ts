@@ -302,6 +302,8 @@ describe("vcpdeck event CLI command", () => {
 								types: ["lan.device.online", "lan.device.offline"],
 								lastEventAt: "2026-12-11T07:55:00.000Z",
 								description: "iStoreOS 路由器探针",
+								builtin: false,
+								registered: true,
 							},
 						],
 						types: [],
@@ -376,7 +378,7 @@ describe("vcpdeck event CLI command", () => {
 
 		await runEventBusCommand(
 			"annotate",
-			["source", "istoreos:lan-monitor", "--desc=路由器上线探针"],
+			["source", "istoreos:lan-monitor", "--desc=路由器上线探针", "--register"],
 			{ ...ctx, log },
 		);
 		expect(logs.at(-1)).toContain("已更新目录备注");
@@ -384,6 +386,7 @@ describe("vcpdeck event CLI command", () => {
 			targetType: "source",
 			targetKey: "istoreos:lan-monitor",
 			description: "路由器上线探针",
+			keepEmpty: true,
 		});
 	});
 });

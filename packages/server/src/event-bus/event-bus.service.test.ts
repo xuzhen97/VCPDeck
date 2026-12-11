@@ -609,12 +609,41 @@ describe("EventBusService & Dispatchers", () => {
 			sources: ["istoreos:lan-monitor"],
 			description: "家庭局域网与智能家居事件域",
 		});
-		expect(catalog.sources[0]).toMatchObject({
+
+		// 预登记一个尚未发过事件的 source（空备注 + keepEmpty）
+		await bus.upsertCatalogAnnotation({
+			targetType: "source",
+			targetKey: "planned:repo-watcher",
+			description: "",
+			keepEmpty: true,
+		});
+
+		const catalogWithPlanned = await bus.getCatalog(now);
+		const bySource = new Map(catalogWithPlanned.sources.map((s) => [s.source, s]));
+		expect(bySource.get("istoreos:lan-monitor")).toMatchObject({
 			source: "istoreos:lan-monitor",
 			eventCount: 2,
 			recent24hCount: 2,
 			domains: ["home"],
 			description: "iStoreOS 路由器局域网设备状态探针",
+			builtin: false,
+			registered: true,
+		});
+		expect(bySource.get("vcpdeck:client-gateway")).toMatchObject({
+			source: "vcpdeck:client-gateway",
+			eventCount: 0,
+			builtin: true,
+		});
+		expect(bySource.get("vcpdeck:heartbeat")).toMatchObject({
+			source: "vcpdeck:heartbeat",
+			eventCount: 0,
+			builtin: true,
+		});
+		expect(bySource.get("planned:repo-watcher")).toMatchObject({
+			source: "planned:repo-watcher",
+			eventCount: 0,
+			builtin: false,
+			registered: true,
 		});
 		expect(catalog.types).toHaveLength(2);
 	});

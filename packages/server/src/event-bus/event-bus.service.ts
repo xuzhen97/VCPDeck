@@ -969,12 +969,12 @@ export class EventBusService {
 		return { deletedCount: res.count };
 	}
 
-	/** 更新或清空目录项（domain / source / type）的可选人类备注。 */
+	/** 更新或清空目录项（domain / source / type）的可选人类备注（keepEmpty=true 时保留预登记占位）。 */
 	async upsertCatalogAnnotation(
 		rawInput: unknown,
 	): Promise<EventCatalogAnnotationInfo> {
 		const input = parseUpsertEventAnnotationInput(rawInput);
-		if (!input.description) {
+		if (!input.description && !input.keepEmpty) {
 			await this.prisma.eventCatalogAnnotation.deleteMany({
 				where: {
 					targetType: input.targetType,
@@ -1183,17 +1183,87 @@ export class EventBusService {
 			})
 			.sort((a, b) => b.eventCount - a.eventCount || a.domain.localeCompare(b.domain));
 
-		const sources: EventSourceSummary[] = sourceGroups
-			.map((s) => ({
-				source: s.source,
+		const BUILTIN_SOURCES: Record<
+			string,
+			{ domains: string[]; types: string[]; defaultDescription: string }
+		> = {
+			"vcpdeck:client-gateway": {
+				domains: ["system"],
+				types: ["client.online", "client.offline"],
+				defaultDescription: "内置网关探针（节点上下线生命周期）",
+			},
+			"vcpdeck:heartbeat": {
+				domains: ["system"],
+				types: [
+					"client.cpu.high",
+					"client.cpu.recovered",
+					"client.mem.high",
+					"client.mem.recovered",
+					"client.disk.high",
+					"client.disk.recovered",
+				],
+				defaultDescription: "内置心跳探针（CPU / 内存 / 磁盘阈值与恢复）",
+			},
+		};
+
+		const sourceStatsMap = new Map<
+			string,
+			{ eventCount: number; lastEventAt: Date | null }
+		>();
+		for (const s of sourceGroups) {
+			sourceStatsMap.set(s.source, {
 				eventCount: s._count._all,
-				recent24hCount: recent24hBySource.get(s.source) ?? 0,
-				domains: Array.from(domainsBySource.get(s.source) ?? []).sort(),
-				types: Array.from(typesBySource.get(s.source) ?? []).sort(),
-				lastEventAt: s._max.occurredAt ? s._max.occurredAt.toISOString() : null,
-				description: annotationMap.get(`source:${s.source}`) ?? null,
-			}))
-			.sort((a, b) => b.eventCount - a.eventCount || a.source.localeCompare(b.source));
+				lastEventAt: s._max.occurredAt,
+			});
+		}
+
+		const registeredSourceSet = new Set<string>();
+		for (const ann of annotations) {
+			if (ann.targetType === "source" && ann.targetKey.trim()) {
+				registeredSourceSet.add(ann.targetKey.trim());
+			}
+		}
+
+		const allSources = new Set<string>([
+			...Object.keys(BUILTIN_SOURCES),
+			...registeredSourceSet,
+			...sourceStatsMap.keys(),
+		]);
+
+		const sources: EventSourceSummary[] = Array.from(allSources)
+			.map((source) => {
+				const st = sourceStatsMap.get(source);
+				const builtinMeta = BUILTIN_SOURCES[source];
+				const domainSet = new Set<string>([
+					...(builtinMeta?.domains ?? []),
+					...(domainsBySource.get(source) ?? []),
+				]);
+				const typeSet = new Set<string>([
+					...(builtinMeta?.types ?? []),
+					...(typesBySource.get(source) ?? []),
+				]);
+				return {
+					source,
+					eventCount: st?.eventCount ?? 0,
+					recent24hCount: recent24hBySource.get(source) ?? 0,
+					domains: Array.from(domainSet).sort(),
+					types: Array.from(typeSet).sort(),
+					lastEventAt: st?.lastEventAt ? st.lastEventAt.toISOString() : null,
+					description:
+						annotationMap.get(`source:${source}`) ??
+						builtinMeta?.defaultDescription ??
+						null,
+					builtin: Boolean(builtinMeta),
+					registered: registeredSourceSet.has(source),
+				};
+			})
+			.sort(
+				(a, b) =>
+					b.eventCount - a.eventCount ||
+					Number(b.builtin) - Number(a.builtin) ||
+					Number(b.registered) - Number(a.registered) ||
+					a.source.localeCompare(b.source),
+			);
 
 		const types: EventTypeSummary[] = Array.from(typeMap.values())
 			.map((t) => {

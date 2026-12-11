@@ -245,7 +245,13 @@ export function EventBusPage() {
 		targetType: EventCatalogTargetType;
 		targetKey: string;
 		description: string;
+		keepEmpty?: boolean;
 	} | null>(null);
+
+	// 预登记生产端表单状态
+	const [showRegisterSourceForm, setShowRegisterSourceForm] = useState(false);
+	const [newSourceKey, setNewSourceKey] = useState("");
+	const [newSourceDesc, setNewSourceDesc] = useState("");
 
 	const loadBundle = useCallback(
 		async (signal: AbortSignal) => {
@@ -620,9 +626,56 @@ export function EventBusPage() {
 				targetType: editingAnnotation.targetType,
 				targetKey: editingAnnotation.targetKey,
 				description: editingAnnotation.description,
+				...(editingAnnotation.keepEmpty ? { keepEmpty: true } : {}),
 			});
 			setEditingAnnotation(null);
 			setActionSuccess("目录备注已保存。");
+			resource.reload();
+		} catch (err) {
+			setActionError(err instanceof Error ? err.message : String(err));
+		} finally {
+			setBusyId(null);
+		}
+	}
+
+	async function handleRegisterSource(e: React.FormEvent) {
+		e.preventDefault();
+		const key = newSourceKey.trim();
+		if (!key) return;
+		setActionError(null);
+		setActionSuccess(null);
+		setBusyId(`reg-src:${key}`);
+		try {
+			await sdk.eventBus.upsertCatalogAnnotation({
+				targetType: "source",
+				targetKey: key,
+				description: newSourceDesc.trim(),
+				keepEmpty: true,
+			});
+			setNewSourceKey("");
+			setNewSourceDesc("");
+			setShowRegisterSourceForm(false);
+			setActionSuccess(`已预登记生产端：${key}`);
+			resource.reload();
+		} catch (err) {
+			setActionError(err instanceof Error ? err.message : String(err));
+		} finally {
+			setBusyId(null);
+		}
+	}
+
+	async function handleRemoveRegisteredSource(sourceKey: string) {
+		setActionError(null);
+		setActionSuccess(null);
+		setBusyId(`unreg-src:${sourceKey}`);
+		try {
+			await sdk.eventBus.upsertCatalogAnnotation({
+				targetType: "source",
+				targetKey: sourceKey,
+				description: "",
+				keepEmpty: false,
+			});
+			setActionSuccess(`已移除生产端登记：${sourceKey}`);
 			resource.reload();
 		} catch (err) {
 			setActionError(err instanceof Error ? err.message : String(err));
@@ -1569,12 +1622,66 @@ export function EventBusPage() {
 					</Card>
 
 					<Card>
-						<CardHeader>
+						<CardHeader className="flex flex-row items-center justify-between gap-2">
 							<CardTitle className="text-base">
 								事件生产端台账（Sources · 共{" "}
 								{resource.data?.catalog.sources.length ?? 0} 个）
 							</CardTitle>
+							<Button
+								type="button"
+								size="sm"
+								variant="outline"
+								onClick={() => setShowRegisterSourceForm((v) => !v)}
+							>
+								<Plus className="mr-1.5 size-4" />
+								登记生产端
+							</Button>
 						</CardHeader>
+						{showRegisterSourceForm && (
+							<CardContent className="border-t pt-4">
+								<form
+									onSubmit={handleRegisterSource}
+									className="grid gap-3 sm:grid-cols-3"
+								>
+									<div className="space-y-1">
+										<Label htmlFor="reg-source-key">生产端标识（source）</Label>
+										<Input
+											id="reg-source-key"
+											value={newSourceKey}
+											onChange={(e) => setNewSourceKey(e.target.value)}
+											placeholder="如 istoreos:lan-monitor"
+											required
+										/>
+									</div>
+									<div className="space-y-1">
+										<Label htmlFor="reg-source-desc">用途备注（可选）</Label>
+										<Input
+											id="reg-source-desc"
+											value={newSourceDesc}
+											onChange={(e) => setNewSourceDesc(e.target.value)}
+											placeholder="iStoreOS 路由器局域网设备上线探测"
+										/>
+									</div>
+									<div className="flex items-end gap-2">
+										<Button
+											type="submit"
+											size="sm"
+											disabled={busyId?.startsWith("reg-src:")}
+										>
+											确认登记
+										</Button>
+										<Button
+											type="button"
+											size="sm"
+											variant="ghost"
+											onClick={() => setShowRegisterSourceForm(false)}
+										>
+											取消
+										</Button>
+									</div>
+								</form>
+							</CardContent>
+						)}
 						<CardContent className="p-0">
 							{(resource.data?.catalog.sources ?? []).length === 0 ? (
 								<div className="p-6">
@@ -1595,6 +1702,15 @@ export function EventBusPage() {
 													<span className="font-mono font-semibold">
 														{src.source}
 													</span>
+													{src.builtin && (
+														<StatusChip label="内建探针" tone="neutral" />
+													)}
+													{src.registered && (
+														<StatusChip label="已登记" tone="success" />
+													)}
+													{src.eventCount === 0 && (
+														<StatusChip label="待上报" tone="warning" />
+													)}
 													<StatusChip
 														label={`总计 ${src.eventCount}`}
 														tone="neutral"
@@ -1633,12 +1749,28 @@ export function EventBusPage() {
 															targetType: "source",
 															targetKey: src.source,
 															description: src.description ?? "",
+															keepEmpty: src.registered,
 														})
 													}
 												>
 													<Pencil className="mr-1 size-3" />
 													备注
 												</Button>
+												{src.registered && (
+													<Button
+														type="button"
+														size="sm"
+														variant="ghost"
+														aria-label={`移除登记 ${src.source}`}
+														className="h-7 px-2 text-xs text-destructive"
+														disabled={busyId === `unreg-src:${src.source}`}
+														onClick={() =>
+															handleRemoveRegisteredSource(src.source)
+														}
+													>
+														<Trash2 className="size-3.5" />
+													</Button>
+												)}
 											</div>
 										</div>
 									))}
