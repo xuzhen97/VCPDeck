@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+## [0.39.6] - 2026-12-11
+
+### Fixed
+
+- **系统探针与事件流优先显示修改后的机器展示别名**：
+  - `@vcpdeck/server`（[`event-probes.service.ts`](packages/server/src/event-bus/event-probes.service.ts)）修复 `resolveClientName` 优先级，发布 `client.online`、`client.offline`、`client.cpu.*`、`client.mem.*`、`client.disk.*` 时优先读取数据库 `Client.name`（控制台修改的展示名），未设置时再回退原始 `hostname`；
+  - `@vcpdeck/frontend`（[`event-bus-page.tsx`](packages/frontend/src/pages/event-bus-page.tsx)）事件流卡片头部实时映射 `Client.name` 展示别名，历史与实时事件均同步显示最新机器名称。
+
 ## [0.39.5] - 2026-12-11
 
 ### Added

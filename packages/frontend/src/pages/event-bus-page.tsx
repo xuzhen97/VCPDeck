@@ -412,6 +412,15 @@ export function EventBusPage() {
 		);
 	}, [resource.data?.clients, clientSearch]);
 
+	const clientDisplayNameById = useMemo(() => {
+		const map = new Map<string, string>();
+		for (const c of resource.data?.clients ?? []) {
+			const label = (c.name && c.name.trim()) || c.hostname;
+			if (label) map.set(c.clientId, label);
+		}
+		return map;
+	}, [resource.data?.clients]);
+
 	async function handleEmitEvent(e: React.FormEvent) {
 		e.preventDefault();
 		setActionError(null);
@@ -1102,14 +1111,24 @@ export function EventBusPage() {
 							<>
 								<div className="divide-y">
 									{displayedEvents.map((ev) => {
+										const payloadClientId =
+											typeof ev.payload?.clientId === "string"
+												? ev.payload.clientId
+												: ev.subject?.startsWith("client:")
+													? ev.subject.slice("client:".length)
+													: null;
+										const liveAlias = payloadClientId
+											? clientDisplayNameById.get(payloadClientId)
+											: undefined;
 										const clientLabel =
-											typeof ev.payload?.clientName === "string" &&
+											liveAlias ??
+											(typeof ev.payload?.clientName === "string" &&
 											ev.payload.clientName.trim()
 												? ev.payload.clientName.trim()
 												: typeof ev.payload?.name === "string" &&
 													  ev.payload.name.trim()
 													? ev.payload.name.trim()
-													: null;
+													: null);
 										const mountLabel =
 											typeof ev.payload?.mount === "string" &&
 											ev.payload.mount.trim()

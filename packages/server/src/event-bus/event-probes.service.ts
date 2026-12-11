@@ -283,15 +283,19 @@ export class EventProbesService {
 		clientId: string,
 		fallback?: string | null,
 	): Promise<string> {
-		if (fallback && fallback.trim().length > 0) return fallback.trim();
 		try {
 			const row = await this.prisma.client?.findUnique({
 				where: { id: clientId },
 				select: { name: true, hostname: true },
 			});
-			return row?.name ?? row?.hostname ?? clientId;
-		} catch {
+			if (row?.name && row.name.trim().length > 0) return row.name.trim();
+			if (fallback && fallback.trim().length > 0) return fallback.trim();
+			if (row?.hostname && row.hostname.trim().length > 0) {
+				return row.hostname.trim();
+			}
 			return clientId;
+		} catch {
+			return fallback && fallback.trim().length > 0 ? fallback.trim() : clientId;
 		}
 	}
 
