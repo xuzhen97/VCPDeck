@@ -155,4 +155,152 @@ describe("EventBusPage", () => {
 		await user.click(screen.getByRole("button", { name: "重放" }));
 		expect(replay).toHaveBeenCalledWith("del-dead");
 	});
+
+	it("paginates events and updates probe scope / prunes noisy events", async () => {
+		const user = userEvent.setup();
+		const listEvents = vi.fn(async (opts?: { page?: number; pageSize?: number }) => ({
+			data: [
+				{
+					id: `01EV-${opts?.page ?? 1}`,
+					domain: "system",
+					type: "client.mem.high",
+					source: "vcpdeck:heartbeat",
+					severity: "warn" as const,
+					subject: "client:c-noisy",
+					dedupeKey: null,
+					idempotencyKey: null,
+					correlationId: "01EV1",
+					causationId: null,
+					hopCount: 0,
+					payload: { memPercent: 92 },
+					actorId: null,
+					occurredAt: "2026-12-11T02:00:00.000Z",
+					createdAt: "2026-12-11T02:00:00.000Z",
+				},
+			],
+			total: 45,
+			page: opts?.page ?? 1,
+			pageSize: opts?.pageSize ?? 20,
+			totalPages: 3,
+		}));
+		const updateProbeConfig = vi.fn(async (input: Record<string, unknown>) => ({
+			enabled: true,
+			clientLifecycleEnabled: true,
+			cpuHighEnabled: true,
+			memHighEnabled: true,
+			cpuThreshold: 85,
+			cpuCriticalThreshold: 95,
+			memThreshold: 90,
+			memCriticalThreshold: 95,
+			hysteresisPercent: 3,
+			rearmCooldownSec: 300,
+			emitRecovered: true,
+			clientScope: "blacklist" as const,
+			clientIds: ["c-noisy"],
+			systemRetentionDays: 7,
+			defaultRetentionDays: 30,
+			updatedAt: "2026-12-11T02:05:00.000Z",
+			...input,
+		}));
+		const pruneEvents = vi.fn(async () => ({ deletedCount: 45 }));
+
+		const sdk = {
+			auth: {
+				me: vi.fn(async () => ({
+					id: "id-admin",
+					username: "admin",
+					displayName: "Admin",
+					isAdmin: true,
+					disabledAt: null,
+					createdAt: "2026-12-10T00:00:00.000Z",
+				})),
+			},
+			clients: {
+				list: vi.fn(async () => [
+					{
+						clientId: "c-noisy",
+						name: "gs-beijing",
+						hostname: "MACHENIKE-PC",
+						os: "win32",
+						online: true,
+						capabilities: [],
+						lastHeartbeatAt: "2026-12-11T02:00:00.000Z",
+					},
+				]),
+			},
+			eventBus: {
+				listEvents,
+				listSubscriptions: vi.fn(async () => []),
+				listDeliveries: vi.fn(async () => ({
+					data: [],
+					total: 0,
+					page: 1,
+					pageSize: 20,
+					totalPages: 1,
+				})),
+				getProbeConfig: vi.fn(async () => ({
+					enabled: true,
+					clientLifecycleEnabled: true,
+					cpuHighEnabled: true,
+					memHighEnabled: true,
+					cpuThreshold: 85,
+					cpuCriticalThreshold: 95,
+					memThreshold: 90,
+					memCriticalThreshold: 95,
+					hysteresisPercent: 3,
+					rearmCooldownSec: 300,
+					emitRecovered: true,
+					clientScope: "all" as const,
+					clientIds: [],
+					systemRetentionDays: 7,
+					defaultRetentionDays: 30,
+					updatedAt: "2026-12-11T02:00:00.000Z",
+				})),
+				updateProbeConfig,
+				pruneEvents,
+				publish: vi.fn(),
+				createSubscription: vi.fn(),
+				updateSubscription: vi.fn(),
+				deleteSubscription: vi.fn(),
+				replay: vi.fn(),
+			},
+		} as unknown as VcpDeckClient;
+
+		render(
+			<MemoryRouter>
+				<SdkProvider client={sdk}>
+					<AuthProvider>
+						<EventBusPage />
+					</AuthProvider>
+				</SdkProvider>
+			</MemoryRouter>,
+		);
+
+		expect(await screen.findByText("client.mem.high")).toBeInTheDocument();
+		await user.click(screen.getByRole("button", { name: /下一页/ }));
+		expect(listEvents).toHaveBeenLastCalledWith(
+			expect.objectContaining({ page: 2, pageSize: 20 }),
+			expect.anything(),
+		);
+
+		await user.click(screen.getByRole("button", { name: "监控配置" }));
+		const scopeSelect = await screen.findByLabelText("监控机器范围策略");
+		await user.selectOptions(scopeSelect, "blacklist");
+		const checkbox = await screen.findByRole("checkbox", { name: /gs-beijing/ });
+		await user.click(checkbox);
+		await user.click(screen.getByRole("button", { name: "保存监控配置" }));
+		expect(updateProbeConfig).toHaveBeenCalledWith(
+			expect.objectContaining({
+				clientScope: "blacklist",
+				clientIds: ["c-noisy"],
+			}),
+		);
+
+		await user.click(screen.getByRole("button", { name: "清理匹配事件" }));
+		expect(pruneEvents).toHaveBeenCalledWith({
+			domain: "system",
+			type: "client.mem.high",
+			beforeDays: 0,
+		});
+	});
 });

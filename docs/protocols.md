@@ -590,6 +590,9 @@ POST   /api/event-bus/queues/:name/pull          # Pull 队列批量拉取并授
 POST   /api/event-bus/deliveries/:id/ack         # 确认消费并终结租约
 POST   /api/event-bus/deliveries/:id/nack        # 拒绝消费，按退避重入队或 dead=true 进死信
 POST   /api/event-bus/deliveries/:id/replay      # 重放死信/失败投递（重置为 pending、attempts=0）
+GET    /api/event-bus/probe-config               # 读取内置系统探针配置（阈值、按机白/黑名单、TTL）
+PATCH  /api/event-bus/probe-config               # 更新内置系统探针配置并持久化
+POST   /api/event-bus/events/prune               # 按 domain / type / beforeDays 清理历史领域事件
 ```
 
 ### 8.2 实时推送、Webhook 签名与内建 MCP
@@ -597,7 +600,7 @@ POST   /api/event-bus/deliveries/:id/replay      # 重放死信/失败投递（�
 - **Socket.IO `/app`**：事件入库后通过 `Events.EVENTBUS_EVENT`（`"eventbus:event"`）向已认证浏览器广播 `{ event, matchedSubscriptions, createdDeliveries }`；
 - **Webhook 推送**：携带 `X-VCPDeck-Delivery-Id`、`X-VCPDeck-Event-Id`、`X-VCPDeck-Event-Domain`、`X-VCPDeck-Event-Type`，配置 `secret` 时附加 `X-VCPDeck-Signature: sha256=<hmac>`；
 - **A2A 防环熔断**：`a2a_agent` 订阅在 `event.hopCount >= 3` 时拒绝派发并标记失败，避免 Agent 自激死循环；
-- **内置系统探针**：`EventProbesService` 将 Client 上下线与心跳 CPU/内存过载转为 `system` 域事件，指标回落正常值时归零对应 `dedupeKey` 的连续命中计数；
+- **内置系统探针**：`EventProbesService` 支持总开关/分项开关、动态阈值与按机白/黑名单（`all` / `whitelist` / `blacklist`），持续超标采用边沿触发 + 滞回恢复 + 冷却抑制，回落正常值时发出 `*.recovered` 并归零对应 `dedupeKey` 的连续命中计数；
 - **内建 MCP 工具**：`builtin://vcpdeck` 暴露 `emit_event`、`pull_events`、`ack_event`、`nack_event`、`list_events` 五个工具（内置总数 `78` → `83`）。完整架构决策见 [ADR-0080](./adr/0080-domain-event-bus.md)。
 
 ## 9. 协议变更流程

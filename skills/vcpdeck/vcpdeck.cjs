@@ -7254,7 +7254,7 @@ var require_event_bus = __commonJS({
   "../shared/dist/event-bus.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
-    exports2.EventBusProtocolError = exports2.EVENT_BUS_ERROR_CODES = exports2.EVENT_BUS_LIMITS = exports2.EVENT_DELIVERY_STATUSES = exports2.EVENT_TARGET_TYPES = exports2.EVENT_SEVERITIES = void 0;
+    exports2.EVENT_PROBE_CLIENT_SCOPES = exports2.EventBusProtocolError = exports2.EVENT_BUS_ERROR_CODES = exports2.EVENT_BUS_LIMITS = exports2.EVENT_DELIVERY_STATUSES = exports2.EVENT_TARGET_TYPES = exports2.EVENT_SEVERITIES = void 0;
     exports2.isEventSeverity = isEventSeverity;
     exports2.isEventTargetType = isEventTargetType;
     exports2.isEventDeliveryStatus = isEventDeliveryStatus;
@@ -7265,6 +7265,9 @@ var require_event_bus = __commonJS({
     exports2.parsePullEventsInput = parsePullEventsInput;
     exports2.parseAckDeliveryInput = parseAckDeliveryInput;
     exports2.parseNackDeliveryInput = parseNackDeliveryInput;
+    exports2.isEventProbeClientScope = isEventProbeClientScope;
+    exports2.parseUpdateEventProbeConfigInput = parseUpdateEventProbeConfigInput;
+    exports2.parsePruneEventsInput = parsePruneEventsInput;
     exports2.EVENT_SEVERITIES = ["info", "warn", "critical"];
     exports2.EVENT_TARGET_TYPES = [
       "a2a_agent",
@@ -7321,6 +7324,11 @@ var require_event_bus = __commonJS({
       }
     };
     exports2.EventBusProtocolError = EventBusProtocolError;
+    exports2.EVENT_PROBE_CLIENT_SCOPES = [
+      "all",
+      "whitelist",
+      "blacklist"
+    ];
     var DOMAIN_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
     var SUBSCRIPTION_DOMAIN_RE = /^(\*|[a-z0-9][a-z0-9._-]{0,63})$/;
     var TYPE_RE = /^[a-z0-9][a-z0-9._:-]{0,127}$/;
@@ -7591,6 +7599,86 @@ var require_event_bus = __commonJS({
         ...error !== void 0 ? { error } : {},
         ...retryAfterSec !== void 0 ? { retryAfterSec } : {},
         ...dead !== void 0 ? { dead } : {}
+      };
+    }
+    function isEventProbeClientScope(value2) {
+      return typeof value2 === "string" && exports2.EVENT_PROBE_CLIENT_SCOPES.includes(value2);
+    }
+    function parseUpdateEventProbeConfigInput(value2) {
+      const input = assertPlainObject(value2, "\u66F4\u65B0\u76D1\u63A7\u63A2\u9488\u914D\u7F6E\u8BF7\u6C42");
+      const out = {};
+      if (input.enabled !== void 0)
+        out.enabled = Boolean(input.enabled);
+      if (input.clientLifecycleEnabled !== void 0) {
+        out.clientLifecycleEnabled = Boolean(input.clientLifecycleEnabled);
+      }
+      if (input.cpuHighEnabled !== void 0) {
+        out.cpuHighEnabled = Boolean(input.cpuHighEnabled);
+      }
+      if (input.memHighEnabled !== void 0) {
+        out.memHighEnabled = Boolean(input.memHighEnabled);
+      }
+      if (input.cpuThreshold !== void 0) {
+        out.cpuThreshold = optInt(input.cpuThreshold, "cpuThreshold", 1, 100);
+      }
+      if (input.cpuCriticalThreshold !== void 0) {
+        out.cpuCriticalThreshold = optInt(input.cpuCriticalThreshold, "cpuCriticalThreshold", 1, 100);
+      }
+      if (input.memThreshold !== void 0) {
+        out.memThreshold = optInt(input.memThreshold, "memThreshold", 1, 100);
+      }
+      if (input.memCriticalThreshold !== void 0) {
+        out.memCriticalThreshold = optInt(input.memCriticalThreshold, "memCriticalThreshold", 1, 100);
+      }
+      if (input.hysteresisPercent !== void 0) {
+        out.hysteresisPercent = optInt(input.hysteresisPercent, "hysteresisPercent", 0, 50);
+      }
+      if (input.rearmCooldownSec !== void 0) {
+        out.rearmCooldownSec = optInt(input.rearmCooldownSec, "rearmCooldownSec", 0, 86400 * 7);
+      }
+      if (input.emitRecovered !== void 0) {
+        out.emitRecovered = Boolean(input.emitRecovered);
+      }
+      if (input.clientScope !== void 0) {
+        if (!isEventProbeClientScope(input.clientScope)) {
+          throw new EventBusProtocolError(`clientScope \u5FC5\u987B\u662F ${exports2.EVENT_PROBE_CLIENT_SCOPES.join(" / ")}`);
+        }
+        out.clientScope = input.clientScope;
+      }
+      if (input.clientIds !== void 0) {
+        if (!Array.isArray(input.clientIds)) {
+          throw new EventBusProtocolError("clientIds \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6570\u7EC4");
+        }
+        const seen = /* @__PURE__ */ new Set();
+        const list = [];
+        for (const raw of input.clientIds) {
+          const id = reqString(raw, "clientIds[]", 128);
+          if (!seen.has(id)) {
+            seen.add(id);
+            list.push(id);
+          }
+        }
+        out.clientIds = list;
+      }
+      if (input.systemRetentionDays !== void 0) {
+        out.systemRetentionDays = optInt(input.systemRetentionDays, "systemRetentionDays", 1, 365);
+      }
+      if (input.defaultRetentionDays !== void 0) {
+        out.defaultRetentionDays = optInt(input.defaultRetentionDays, "defaultRetentionDays", 1, 365);
+      }
+      return out;
+    }
+    function parsePruneEventsInput(value2) {
+      if (value2 === void 0 || value2 === null)
+        return {};
+      const input = assertPlainObject(value2, "\u6E05\u7406\u5386\u53F2\u4E8B\u4EF6\u8BF7\u6C42");
+      const domain = optString(input.domain, "domain", exports2.EVENT_BUS_LIMITS.DOMAIN_MAX_LENGTH, DOMAIN_RE);
+      const type = optString(input.type, "type", exports2.EVENT_BUS_LIMITS.TYPE_MAX_LENGTH, TYPE_RE);
+      const beforeDays = optInt(input.beforeDays, "beforeDays", 0, 3650);
+      return {
+        ...domain !== void 0 ? { domain } : {},
+        ...type !== void 0 ? { type } : {},
+        ...beforeDays !== void 0 ? { beforeDays } : {}
       };
     }
   }
@@ -9253,7 +9341,10 @@ function createEventBusApi(client) {
     pull: (queue, input = {}, signal) => client.request("POST", `/api/event-bus/queues/${encodeURIComponent(queue)}/pull`, input, signal),
     ack: (deliveryId, input = {}, signal) => client.request("POST", `/api/event-bus/deliveries/${encodeURIComponent(deliveryId)}/ack`, input, signal),
     nack: (deliveryId, input = {}, signal) => client.request("POST", `/api/event-bus/deliveries/${encodeURIComponent(deliveryId)}/nack`, input, signal),
-    replay: (deliveryId, signal) => client.request("POST", `/api/event-bus/deliveries/${encodeURIComponent(deliveryId)}/replay`, void 0, signal)
+    replay: (deliveryId, signal) => client.request("POST", `/api/event-bus/deliveries/${encodeURIComponent(deliveryId)}/replay`, void 0, signal),
+    getProbeConfig: (signal) => client.request("GET", "/api/event-bus/probe-config", void 0, signal),
+    updateProbeConfig: (input, signal) => client.request("PATCH", "/api/event-bus/probe-config", input, signal),
+    pruneEvents: (input, signal) => client.request("POST", "/api/event-bus/events/prune", input, signal)
   };
 }
 var init_event_bus = __esm({
@@ -23059,7 +23150,13 @@ function eventUsage() {
     "  vcpdeck event pull <queue> [--limit=<n>] [--lease=<sec>] [--consumer=<name>] [--env=<name>] [--json]",
     "  vcpdeck event ack <deliveryId> [--summary=<text>] [--env=<name>] [--json]",
     "  vcpdeck event nack <deliveryId> [--error=<text>] [--retry-after=<sec>] [--dead] [--env=<name>] [--json]",
-    "  vcpdeck event replay <deliveryId> [--env=<name>] [--json]"
+    "  vcpdeck event replay <deliveryId> [--env=<name>] [--json]",
+    "  vcpdeck event probe [get] [--env=<name>] [--json]",
+    "  vcpdeck event probe set [--enable|--disable] [--lifecycle|--no-lifecycle] [--cpu-probe|--no-cpu-probe] [--mem-probe|--no-mem-probe]",
+    "      [--cpu-threshold=<1-100>] [--cpu-critical=<1-100>] [--mem-threshold=<1-100>] [--mem-critical=<1-100>]",
+    "      [--hysteresis=<0-50>] [--rearm-cooldown=<sec>] [--recovered|--no-recovered]",
+    "      [--scope=all|whitelist|blacklist] [--clients=<id1,id2>] [--system-retention=<days>] [--default-retention=<days>] [--env=<name>] [--json]",
+    "  vcpdeck event prune [--domain=<d>] [--type=<t>] [--before-days=<n>] [--env=<name>] [--json]"
   ].join("\n");
 }
 function parseIntOption2(options, name, allowZero = false) {
@@ -23460,6 +23557,113 @@ async function runEventBusCommand(subcommand, argv, context = {}) {
     log(`\u5DF2\u91CD\u653E\u6295\u9012 ${res.id} (status=${res.status})`);
     return;
   }
+  if (subcommand === "probe") {
+    const action = parsed.positionals[0] ?? "get";
+    if (action === "get") {
+      const cfg = await client.eventBus.getProbeConfig();
+      if (asJson) {
+        log(JSON.stringify(cfg, null, 2));
+        return;
+      }
+      log(formatTable3([
+        {
+          enabled: String(cfg.enabled),
+          lifecycle: String(cfg.clientLifecycleEnabled),
+          cpu: `${cfg.cpuHighEnabled ? "on" : "off"} (${cfg.cpuThreshold}%/${cfg.cpuCriticalThreshold}%)`,
+          mem: `${cfg.memHighEnabled ? "on" : "off"} (${cfg.memThreshold}%/${cfg.memCriticalThreshold}%)`,
+          hysteresis: `${cfg.hysteresisPercent}%`,
+          cooldown: `${cfg.rearmCooldownSec}s`,
+          scope: `${cfg.clientScope}${cfg.clientIds.length ? `(${cfg.clientIds.length})` : ""}`,
+          retention: `sys=${cfg.systemRetentionDays}d, def=${cfg.defaultRetentionDays}d`
+        }
+      ], [
+        "enabled",
+        "lifecycle",
+        "cpu",
+        "mem",
+        "hysteresis",
+        "cooldown",
+        "scope",
+        "retention"
+      ]));
+      return;
+    }
+    if (action === "set") {
+      const patch = {};
+      if (parsed.options.enable)
+        patch.enabled = true;
+      if (parsed.options.disable)
+        patch.enabled = false;
+      if (parsed.options.lifecycle)
+        patch.clientLifecycleEnabled = true;
+      if (parsed.options["no-lifecycle"])
+        patch.clientLifecycleEnabled = false;
+      if (parsed.options["cpu-probe"])
+        patch.cpuHighEnabled = true;
+      if (parsed.options["no-cpu-probe"])
+        patch.cpuHighEnabled = false;
+      if (parsed.options["mem-probe"])
+        patch.memHighEnabled = true;
+      if (parsed.options["no-mem-probe"])
+        patch.memHighEnabled = false;
+      const cpuTh = parseIntOption2(parsed.options, "cpu-threshold");
+      if (cpuTh !== void 0)
+        patch.cpuThreshold = cpuTh;
+      const cpuCrit = parseIntOption2(parsed.options, "cpu-critical");
+      if (cpuCrit !== void 0)
+        patch.cpuCriticalThreshold = cpuCrit;
+      const memTh = parseIntOption2(parsed.options, "mem-threshold");
+      if (memTh !== void 0)
+        patch.memThreshold = memTh;
+      const memCrit = parseIntOption2(parsed.options, "mem-critical");
+      if (memCrit !== void 0)
+        patch.memCriticalThreshold = memCrit;
+      const hyst = parseIntOption2(parsed.options, "hysteresis", true);
+      if (hyst !== void 0)
+        patch.hysteresisPercent = hyst;
+      const cooldown = parseIntOption2(parsed.options, "rearm-cooldown", true);
+      if (cooldown !== void 0)
+        patch.rearmCooldownSec = cooldown;
+      if (parsed.options.recovered)
+        patch.emitRecovered = true;
+      if (parsed.options["no-recovered"])
+        patch.emitRecovered = false;
+      const scope = stringOption(parsed.options, "scope");
+      if (scope !== void 0)
+        patch.clientScope = scope;
+      if (parsed.options.clients !== void 0) {
+        const rawClients = stringOption(parsed.options, "clients");
+        patch.clientIds = rawClients ? splitCsv2(rawClients) ?? [] : [];
+      }
+      const sysRet = parseIntOption2(parsed.options, "system-retention");
+      if (sysRet !== void 0)
+        patch.systemRetentionDays = sysRet;
+      const defRet = parseIntOption2(parsed.options, "default-retention");
+      if (defRet !== void 0)
+        patch.defaultRetentionDays = defRet;
+      const cfg = await client.eventBus.updateProbeConfig(patch);
+      if (asJson) {
+        log(JSON.stringify(cfg, null, 2));
+        return;
+      }
+      log(`\u5DF2\u66F4\u65B0\u63A2\u9488\u914D\u7F6E\uFF1Aenabled=${cfg.enabled}, scope=${cfg.clientScope}, cpu=${cfg.cpuThreshold}%, mem=${cfg.memThreshold}%, cooldown=${cfg.rearmCooldownSec}s`);
+      return;
+    }
+    throw new Error(`\u672A\u77E5 event probe \u5B50\u52A8\u4F5C: ${action}\uFF08\u652F\u6301 get / set\uFF09`);
+  }
+  if (subcommand === "prune") {
+    const res = await client.eventBus.pruneEvents({
+      domain: stringOption(parsed.options, "domain"),
+      type: stringOption(parsed.options, "type"),
+      beforeDays: parseIntOption2(parsed.options, "before-days", true)
+    });
+    if (asJson) {
+      log(JSON.stringify(res, null, 2));
+      return;
+    }
+    log(`\u5DF2\u6E05\u7406 ${res.deletedCount} \u6761\u5386\u53F2\u9886\u57DF\u4E8B\u4EF6\u3002`);
+    return;
+  }
   throw new Error(`\u672A\u77E5 event \u5B50\u547D\u4EE4: ${subcommand}
 
 ${eventUsage()}`);
@@ -23542,9 +23746,33 @@ var init_event_bus_command = __esm({
         "consumer",
         "summary",
         "error",
-        "retry-after"
+        "retry-after",
+        "cpu-threshold",
+        "cpu-critical",
+        "mem-threshold",
+        "mem-critical",
+        "hysteresis",
+        "rearm-cooldown",
+        "scope",
+        "clients",
+        "system-retention",
+        "default-retention",
+        "before-days"
       ],
-      boolean: ["json", "dead"]
+      boolean: [
+        "json",
+        "dead",
+        "enable",
+        "disable",
+        "lifecycle",
+        "no-lifecycle",
+        "cpu-probe",
+        "no-cpu-probe",
+        "mem-probe",
+        "no-mem-probe",
+        "recovered",
+        "no-recovered"
+      ]
     };
   }
 });

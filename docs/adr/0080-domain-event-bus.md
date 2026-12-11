@@ -33,14 +33,15 @@ VCPDeck 坚持单进程控制面与冻结 Launcher 自更新架构（ADR-0003）
    - **Push（`a2a_agent` / `webhook`）**：事件落库即时唤醒 Worker，并由 5s 定时扫表兜底指数退避重试（`5s → 30s → 2m → 10m → dead`）与过期清理。
    - **Pull（`pull_queue`）**：外部消费者调用 `pull` 原子占用记录并写入 `leaseOwner` / `leaseExpiresAt`（可见性超时默认 60s）；处理完成调 `ack`，失败调 `nack`；进程崩溃未回包时租约到期自动回收重投（At-Least-Once）。
 4. **`EventRuleState`**：按 `(subscriptionId, dedupeKey)` O(1) 维护连续命中次数（`consecutive`）与上次触发时间（`lastTriggeredAt`），避免全表扫描。
+5. **`EventProbeConfig` & `EventProbeState`**：单例探针配置表与持久化边沿状态表。支持总开关、上下线/CPU/内存独立开关、动态警告/严重双阈值、滞回恢复缓冲（`hysteresisPercent`）、重报冷却（`rearmCooldownSec`）、按机监控范围（`clientScope = all | whitelist | blacklist` + `clientIds`）以及 `system` 监控域（默认 7 天）与常规业务域（默认 30 天）分档 TTL。
 
 ### 4. 防抖、防环与安全边界
 
 - **鉴权复用**：全部 `/api/event-bus/*` 端点复用全局 `AuthGuard`（CLI Key `Authorization: Bearer <token>` / Web Cookie），不另建独立 Ingest Token 体系。
 - **A2A 防环熔断**：`A2aDispatcher` 唤醒 Agent 时透传 `correlationId` 与 `hopCount + 1`；当入站事件 `hopCount >= 3` 时事件照常落库审计，但拒绝再次扇出到 `a2a_agent` 订阅。
-- **探针连击归零**：内置 `EventProbesService` 挂钩 `ClientGateway`（上线/离线）与 `ClientService.heartbeat`（CPU/内存阈值）；当指标回落正常区间时主动重置对应 `dedupeKey` 的连击计数，防止跨时段偶发毛刺累加误报。
+- **探针边沿抑制与按机过滤**：内置 `EventProbesService` 支持按机白名单/黑名单过滤；持续超标期间采用**边沿触发（Edge-Triggered）+ 滞回恢复（Hysteresis）+ 冷却重报抑制**，首次越过阈值进入 `firing` 态，冷却窗口内不再每 5 秒重复写库，回落至 `threshold - hysteresisPercent` 以下后解除 `firing` 并发出 `*.recovered` 恢复事件且重置连击计数。
 - **Webhook 保护**：支持 `HMAC-SHA256` 签名头（`X-VCPDeck-Signature: sha256=<hex>`）、单请求超时上限（默认 10s）与并发度限制（上限 5）。
-- **体积治理**：Worker 定期清理超过保留期（默认 30 天，可由环境变量配置）的 `DomainEvent`（级联删除 `EventDelivery`）。
+- **体积治理**：Worker 按 `systemRetentionDays`（默认 7 天）与 `defaultRetentionDays`（默认 30 天）定期清理过期 `DomainEvent`（级联删除 `EventDelivery`），同时提供 `POST /api/event-bus/events/prune` 按条件手动清理噪点。
 
 ### 5. 全入口接入
 

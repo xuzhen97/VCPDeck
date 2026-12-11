@@ -4,8 +4,17 @@
 
 ## [Unreleased]
 
-## [0.39.0] - 2026-12-11
+## [0.39.1] - 2026-12-11
 
+### Added
+
+- **领域事件总线监控探针治理与前端真分页**：
+  - `@vcpdeck/shared`（[`event-bus.ts`](packages/shared/src/event-bus.ts)）新增 `EventProbeConfig`、`UpdateEventProbeConfigInput`、`PruneEventsInput`、`PruneEventsResult` 与严格校验 parser；
+  - `@vcpdeck/server`（[`schema.prisma`](packages/server/prisma/schema.prisma)、[`event-probes.service.ts`](packages/server/src/event-bus/event-probes.service.ts)、[`event-bus.service.ts`](packages/server/src/event-bus/event-bus.service.ts)、[`event-bus.controller.ts`](packages/server/src/event-bus/event-bus.controller.ts)）新增 `EventProbeConfig` 与 `EventProbeState` 表、按机白名单/黑名单范围策略（`all` / `whitelist` / `blacklist`）、边沿触发 + 滞回恢复 + 冷却抑制（避免持续超标每 5 秒刷屏）、`system`（7 天）/业务域（30 天）分档 TTL 及 `GET/PATCH /api/event-bus/probe-config`、`POST /api/event-bus/events/prune`；
+  - `@vcpdeck/sdk` 与 `@vcpdeck/cli` 新增 `vcpdeck event probe [get|set]` 与 `vcpdeck event prune`；
+  - `@vcpdeck/frontend`（[`event-bus-page.tsx`](packages/frontend/src/pages/event-bus-page.tsx)）补全事件流与投递明细真实分页（页码/每页条数/翻页后新事件提示条），并新增「监控配置」可视化按机勾选白/黑名单与一键清理历史噪点面板。
+
+## [0.39.0] - 2026-12-11
 ### Added
 
 - **统一领域事件总线（[ADR-0080](docs/adr/0080-domain-event-bus.md)）**：

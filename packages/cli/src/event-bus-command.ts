@@ -3,10 +3,12 @@ import type {
 	CreateEventSubscriptionInput,
 	EventCondition,
 	EventDeliveryStatus,
+	EventProbeClientScope,
 	EventSeverity,
 	EventTargetConfig,
 	EventTargetType,
 	PublishEventInput,
+	UpdateEventProbeConfigInput,
 	UpdateEventSubscriptionInput,
 } from "@vcpdeck/shared";
 import type { VcpDeckClient } from "@vcpdeck/sdk";
@@ -50,6 +52,12 @@ function eventUsage(): string {
 		"  vcpdeck event ack <deliveryId> [--summary=<text>] [--env=<name>] [--json]",
 		"  vcpdeck event nack <deliveryId> [--error=<text>] [--retry-after=<sec>] [--dead] [--env=<name>] [--json]",
 		"  vcpdeck event replay <deliveryId> [--env=<name>] [--json]",
+		"  vcpdeck event probe [get] [--env=<name>] [--json]",
+		"  vcpdeck event probe set [--enable|--disable] [--lifecycle|--no-lifecycle] [--cpu-probe|--no-cpu-probe] [--mem-probe|--no-mem-probe]",
+		"      [--cpu-threshold=<1-100>] [--cpu-critical=<1-100>] [--mem-threshold=<1-100>] [--mem-critical=<1-100>]",
+		"      [--hysteresis=<0-50>] [--rearm-cooldown=<sec>] [--recovered|--no-recovered]",
+		"      [--scope=all|whitelist|blacklist] [--clients=<id1,id2>] [--system-retention=<days>] [--default-retention=<days>] [--env=<name>] [--json]",
+		"  vcpdeck event prune [--domain=<d>] [--type=<t>] [--before-days=<n>] [--env=<name>] [--json]",
 	].join("\n");
 }
 
@@ -191,8 +199,32 @@ const EVENT_OPTION_SCHEMA = {
 		"summary",
 		"error",
 		"retry-after",
+		"cpu-threshold",
+		"cpu-critical",
+		"mem-threshold",
+		"mem-critical",
+		"hysteresis",
+		"rearm-cooldown",
+		"scope",
+		"clients",
+		"system-retention",
+		"default-retention",
+		"before-days",
 	],
-	boolean: ["json", "dead"],
+	boolean: [
+		"json",
+		"dead",
+		"enable",
+		"disable",
+		"lifecycle",
+		"no-lifecycle",
+		"cpu-probe",
+		"no-cpu-probe",
+		"mem-probe",
+		"no-mem-probe",
+		"recovered",
+		"no-recovered",
+	],
 } as const;
 
 async function runSubCommand(
@@ -617,6 +649,104 @@ export async function runEventBusCommand(
 			return;
 		}
 		log(`已重放投递 ${res.id} (status=${res.status})`);
+		return;
+	}
+
+	if (subcommand === "probe") {
+		const action = parsed.positionals[0] ?? "get";
+		if (action === "get") {
+			const cfg = await client.eventBus.getProbeConfig();
+			if (asJson) {
+				log(JSON.stringify(cfg, null, 2));
+				return;
+			}
+			log(
+				formatTable(
+					[
+						{
+							enabled: String(cfg.enabled),
+							lifecycle: String(cfg.clientLifecycleEnabled),
+							cpu: `${cfg.cpuHighEnabled ? "on" : "off"} (${cfg.cpuThreshold}%/${cfg.cpuCriticalThreshold}%)`,
+							mem: `${cfg.memHighEnabled ? "on" : "off"} (${cfg.memThreshold}%/${cfg.memCriticalThreshold}%)`,
+							hysteresis: `${cfg.hysteresisPercent}%`,
+							cooldown: `${cfg.rearmCooldownSec}s`,
+							scope: `${cfg.clientScope}${cfg.clientIds.length ? `(${cfg.clientIds.length})` : ""}`,
+							retention: `sys=${cfg.systemRetentionDays}d, def=${cfg.defaultRetentionDays}d`,
+						},
+					],
+					[
+						"enabled",
+						"lifecycle",
+						"cpu",
+						"mem",
+						"hysteresis",
+						"cooldown",
+						"scope",
+						"retention",
+					],
+				),
+			);
+			return;
+		}
+		if (action === "set") {
+			const patch: UpdateEventProbeConfigInput = {};
+			if (parsed.options.enable) patch.enabled = true;
+			if (parsed.options.disable) patch.enabled = false;
+			if (parsed.options.lifecycle) patch.clientLifecycleEnabled = true;
+			if (parsed.options["no-lifecycle"]) patch.clientLifecycleEnabled = false;
+			if (parsed.options["cpu-probe"]) patch.cpuHighEnabled = true;
+			if (parsed.options["no-cpu-probe"]) patch.cpuHighEnabled = false;
+			if (parsed.options["mem-probe"]) patch.memHighEnabled = true;
+			if (parsed.options["no-mem-probe"]) patch.memHighEnabled = false;
+			const cpuTh = parseIntOption(parsed.options, "cpu-threshold");
+			if (cpuTh !== undefined) patch.cpuThreshold = cpuTh;
+			const cpuCrit = parseIntOption(parsed.options, "cpu-critical");
+			if (cpuCrit !== undefined) patch.cpuCriticalThreshold = cpuCrit;
+			const memTh = parseIntOption(parsed.options, "mem-threshold");
+			if (memTh !== undefined) patch.memThreshold = memTh;
+			const memCrit = parseIntOption(parsed.options, "mem-critical");
+			if (memCrit !== undefined) patch.memCriticalThreshold = memCrit;
+			const hyst = parseIntOption(parsed.options, "hysteresis", true);
+			if (hyst !== undefined) patch.hysteresisPercent = hyst;
+			const cooldown = parseIntOption(parsed.options, "rearm-cooldown", true);
+			if (cooldown !== undefined) patch.rearmCooldownSec = cooldown;
+			if (parsed.options.recovered) patch.emitRecovered = true;
+			if (parsed.options["no-recovered"]) patch.emitRecovered = false;
+			const scope = stringOption(parsed.options, "scope");
+			if (scope !== undefined) patch.clientScope = scope as EventProbeClientScope;
+			if (parsed.options.clients !== undefined) {
+				const rawClients = stringOption(parsed.options, "clients");
+				patch.clientIds = rawClients ? splitCsv(rawClients) ?? [] : [];
+			}
+			const sysRet = parseIntOption(parsed.options, "system-retention");
+			if (sysRet !== undefined) patch.systemRetentionDays = sysRet;
+			const defRet = parseIntOption(parsed.options, "default-retention");
+			if (defRet !== undefined) patch.defaultRetentionDays = defRet;
+
+			const cfg = await client.eventBus.updateProbeConfig(patch);
+			if (asJson) {
+				log(JSON.stringify(cfg, null, 2));
+				return;
+			}
+			log(
+				`已更新探针配置：enabled=${cfg.enabled}, scope=${cfg.clientScope}, cpu=${cfg.cpuThreshold}%, mem=${cfg.memThreshold}%, cooldown=${cfg.rearmCooldownSec}s`,
+			);
+			return;
+		}
+		throw new Error(`未知 event probe 子动作: ${action}（支持 get / set）`);
+	}
+
+	if (subcommand === "prune") {
+		const res = await client.eventBus.pruneEvents({
+			domain: stringOption(parsed.options, "domain"),
+			type: stringOption(parsed.options, "type"),
+			beforeDays: parseIntOption(parsed.options, "before-days", true),
+		});
+		if (asJson) {
+			log(JSON.stringify(res, null, 2));
+			return;
+		}
+		log(`已清理 ${res.deletedCount} 条历史领域事件。`);
 		return;
 	}
 

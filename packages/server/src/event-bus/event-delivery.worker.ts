@@ -1,6 +1,7 @@
 import {
 	Inject,
 	Injectable,
+	Optional,
 	type OnModuleDestroy,
 	type OnModuleInit,
 } from "@nestjs/common";
@@ -17,6 +18,7 @@ import {
 	toDomainEventInfo,
 	toSubscriptionInfo,
 } from "./event-bus.service.js";
+import { EventProbesService } from "./event-probes.service.js";
 
 const WORKER_POLL_INTERVAL_MS = 5_000;
 const PRUNE_INTERVAL_MS = 6 * 3600 * 1000;
@@ -36,6 +38,9 @@ export class EventDeliveryWorker implements OnModuleInit, OnModuleDestroy {
 		@Inject(A2aDispatcher) private readonly a2aDispatcher: A2aDispatcher,
 		@Inject(WebhookDispatcher)
 		private readonly webhookDispatcher: WebhookDispatcher,
+		@Optional()
+		@Inject(EventProbesService)
+		private readonly probes?: EventProbesService,
 	) {}
 
 	onModuleInit(): void {
@@ -246,9 +251,20 @@ export class EventDeliveryWorker implements OnModuleInit, OnModuleDestroy {
 	private async maybePruneExpired(now: Date): Promise<void> {
 		if (now.getTime() - this.lastPruneAt < PRUNE_INTERVAL_MS) return;
 		this.lastPruneAt = now.getTime();
-		const days = Number(process.env.VCPDECK_EVENT_BUS_RETENTION_DAYS ?? 30);
-		if (Number.isFinite(days) && days > 0) {
-			await this.eventBus.pruneExpiredEvents(days, now);
+		const envDays = Number(process.env.VCPDECK_EVENT_BUS_RETENTION_DAYS);
+		if (Number.isFinite(envDays) && envDays > 0) {
+			await this.eventBus.pruneExpiredEvents(envDays, now);
+			return;
 		}
+		if (this.probes) {
+			const cfg = await this.probes.getProbeConfig();
+			await this.eventBus.pruneByRetentionPolicy(
+				cfg.systemRetentionDays,
+				cfg.defaultRetentionDays,
+				now,
+			);
+			return;
+		}
+		await this.eventBus.pruneByRetentionPolicy(7, 30, now);
 	}
 }

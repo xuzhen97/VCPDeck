@@ -8,6 +8,7 @@ import {
 	Headers,
 	Inject,
 	NotFoundException,
+	Optional,
 	Param,
 	Patch,
 	Post,
@@ -19,6 +20,7 @@ import {
 } from "@vcpdeck/shared";
 import { Actor } from "../auth/actor.decorator.js";
 import { EventBusService } from "./event-bus.service.js";
+import { EventProbesService } from "./event-probes.service.js";
 
 function mapEventBusError(error: unknown): never {
 	if (error instanceof EventBusProtocolError) {
@@ -51,7 +53,45 @@ function parseOptionalPositiveInt(raw?: string): number | undefined {
 export class EventBusController {
 	constructor(
 		@Inject(EventBusService) private readonly eventBus: EventBusService,
+		@Optional()
+		@Inject(EventProbesService)
+		private readonly probes?: EventProbesService,
 	) {}
+
+	@Get("probe-config")
+	async getProbeConfig() {
+		if (!this.probes) {
+			throw new NotFoundException({
+				code: "EVENT_PROBE_UNAVAILABLE",
+				message: "探针服务未启用",
+			});
+		}
+		return await this.probes.getProbeConfig();
+	}
+
+	@Patch("probe-config")
+	async updateProbeConfig(@Body() body: unknown) {
+		if (!this.probes) {
+			throw new NotFoundException({
+				code: "EVENT_PROBE_UNAVAILABLE",
+				message: "探针服务未启用",
+			});
+		}
+		try {
+			return await this.probes.updateProbeConfig(body);
+		} catch (error) {
+			mapEventBusError(error);
+		}
+	}
+
+	@Post("events/prune")
+	async pruneEvents(@Body() body: unknown) {
+		try {
+			return await this.eventBus.pruneEvents(body);
+		} catch (error) {
+			mapEventBusError(error);
+		}
+	}
 
 	@Post("events")
 	async publishEvent(

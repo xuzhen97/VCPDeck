@@ -259,6 +259,62 @@ export interface EventBusBroadcastPayload {
 	createdDeliveries: number;
 }
 
+// ── 内置监控探针配置与治理契约 ──
+
+export const EVENT_PROBE_CLIENT_SCOPES = [
+	"all",
+	"whitelist",
+	"blacklist",
+] as const;
+export type EventProbeClientScope = (typeof EVENT_PROBE_CLIENT_SCOPES)[number];
+
+export interface EventProbeConfig {
+	enabled: boolean;
+	clientLifecycleEnabled: boolean;
+	cpuHighEnabled: boolean;
+	memHighEnabled: boolean;
+	cpuThreshold: number;
+	cpuCriticalThreshold: number;
+	memThreshold: number;
+	memCriticalThreshold: number;
+	hysteresisPercent: number;
+	rearmCooldownSec: number;
+	emitRecovered: boolean;
+	clientScope: EventProbeClientScope;
+	clientIds: string[];
+	systemRetentionDays: number;
+	defaultRetentionDays: number;
+	updatedAt: string;
+}
+
+export interface UpdateEventProbeConfigInput {
+	enabled?: boolean;
+	clientLifecycleEnabled?: boolean;
+	cpuHighEnabled?: boolean;
+	memHighEnabled?: boolean;
+	cpuThreshold?: number;
+	cpuCriticalThreshold?: number;
+	memThreshold?: number;
+	memCriticalThreshold?: number;
+	hysteresisPercent?: number;
+	rearmCooldownSec?: number;
+	emitRecovered?: boolean;
+	clientScope?: EventProbeClientScope;
+	clientIds?: string[];
+	systemRetentionDays?: number;
+	defaultRetentionDays?: number;
+}
+
+export interface PruneEventsInput {
+	domain?: string;
+	type?: string;
+	beforeDays?: number;
+}
+
+export interface PruneEventsResult {
+	deletedCount: number;
+}
+
 // ── 严格校验 Parser ──
 
 const DOMAIN_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -657,6 +713,8 @@ export function parseUpdateEventSubscriptionInput(
 	if (input.orderedBySubject !== undefined) {
 		out.orderedBySubject = Boolean(input.orderedBySubject);
 	}
+
+
 	if (input.maxAttempts !== undefined) {
 		out.maxAttempts = optInt(
 			input.maxAttempts,
@@ -711,5 +769,134 @@ export function parseNackDeliveryInput(value: unknown): NackDeliveryInput {
 		...(error !== undefined ? { error } : {}),
 		...(retryAfterSec !== undefined ? { retryAfterSec } : {}),
 		...(dead !== undefined ? { dead } : {}),
+	};
+}
+export function isEventProbeClientScope(
+	value: unknown,
+): value is EventProbeClientScope {
+	return (
+		typeof value === "string" &&
+		(EVENT_PROBE_CLIENT_SCOPES as readonly string[]).includes(value)
+	);
+}
+
+export function parseUpdateEventProbeConfigInput(
+	value: unknown,
+): UpdateEventProbeConfigInput {
+	const input = assertPlainObject(value, "更新监控探针配置请求");
+	const out: UpdateEventProbeConfigInput = {};
+	if (input.enabled !== undefined) out.enabled = Boolean(input.enabled);
+	if (input.clientLifecycleEnabled !== undefined) {
+		out.clientLifecycleEnabled = Boolean(input.clientLifecycleEnabled);
+	}
+	if (input.cpuHighEnabled !== undefined) {
+		out.cpuHighEnabled = Boolean(input.cpuHighEnabled);
+	}
+	if (input.memHighEnabled !== undefined) {
+		out.memHighEnabled = Boolean(input.memHighEnabled);
+	}
+	if (input.cpuThreshold !== undefined) {
+		out.cpuThreshold = optInt(input.cpuThreshold, "cpuThreshold", 1, 100);
+	}
+	if (input.cpuCriticalThreshold !== undefined) {
+		out.cpuCriticalThreshold = optInt(
+			input.cpuCriticalThreshold,
+			"cpuCriticalThreshold",
+			1,
+			100,
+		);
+	}
+	if (input.memThreshold !== undefined) {
+		out.memThreshold = optInt(input.memThreshold, "memThreshold", 1, 100);
+	}
+	if (input.memCriticalThreshold !== undefined) {
+		out.memCriticalThreshold = optInt(
+			input.memCriticalThreshold,
+			"memCriticalThreshold",
+			1,
+			100,
+		);
+	}
+	if (input.hysteresisPercent !== undefined) {
+		out.hysteresisPercent = optInt(
+			input.hysteresisPercent,
+			"hysteresisPercent",
+			0,
+			50,
+		);
+	}
+	if (input.rearmCooldownSec !== undefined) {
+		out.rearmCooldownSec = optInt(
+			input.rearmCooldownSec,
+			"rearmCooldownSec",
+			0,
+			86400 * 7,
+		);
+	}
+	if (input.emitRecovered !== undefined) {
+		out.emitRecovered = Boolean(input.emitRecovered);
+	}
+	if (input.clientScope !== undefined) {
+		if (!isEventProbeClientScope(input.clientScope)) {
+			throw new EventBusProtocolError(
+				`clientScope 必须是 ${EVENT_PROBE_CLIENT_SCOPES.join(" / ")}`,
+			);
+		}
+		out.clientScope = input.clientScope;
+	}
+	if (input.clientIds !== undefined) {
+		if (!Array.isArray(input.clientIds)) {
+			throw new EventBusProtocolError("clientIds 必须是字符串数组");
+		}
+		const seen = new Set<string>();
+		const list: string[] = [];
+		for (const raw of input.clientIds) {
+			const id = reqString(raw, "clientIds[]", 128);
+			if (!seen.has(id)) {
+				seen.add(id);
+				list.push(id);
+			}
+		}
+		out.clientIds = list;
+	}
+	if (input.systemRetentionDays !== undefined) {
+		out.systemRetentionDays = optInt(
+			input.systemRetentionDays,
+			"systemRetentionDays",
+			1,
+			365,
+		);
+	}
+	if (input.defaultRetentionDays !== undefined) {
+		out.defaultRetentionDays = optInt(
+			input.defaultRetentionDays,
+			"defaultRetentionDays",
+			1,
+			365,
+		);
+	}
+	return out;
+}
+
+export function parsePruneEventsInput(value: unknown): PruneEventsInput {
+	if (value === undefined || value === null) return {};
+	const input = assertPlainObject(value, "清理历史事件请求");
+	const domain = optString(
+		input.domain,
+		"domain",
+		EVENT_BUS_LIMITS.DOMAIN_MAX_LENGTH,
+		DOMAIN_RE,
+	);
+	const type = optString(
+		input.type,
+		"type",
+		EVENT_BUS_LIMITS.TYPE_MAX_LENGTH,
+		TYPE_RE,
+	);
+	const beforeDays = optInt(input.beforeDays, "beforeDays", 0, 3650);
+	return {
+		...(domain !== undefined ? { domain } : {}),
+		...(type !== undefined ? { type } : {}),
+		...(beforeDays !== undefined ? { beforeDays } : {}),
 	};
 }

@@ -127,6 +127,8 @@ describe("EventBusService & Dispatchers", () => {
 		await prisma.eventRuleState.deleteMany();
 		await prisma.eventSubscription.deleteMany();
 		await prisma.domainEvent.deleteMany();
+		await prisma.eventProbeState.deleteMany();
+		await prisma.eventProbeConfig.deleteMany();
 	});
 
 	it("deduplicates by idempotencyKey and fans out only once", async () => {
@@ -177,7 +179,8 @@ describe("EventBusService & Dispatchers", () => {
 			targetConfig: { leaseSec: 60 },
 		});
 
-		const probes = new EventProbesService(bus);
+		const probes = new EventProbesService(prisma as never, bus);
+		await probes.updateProbeConfig({ rearmCooldownSec: 1 });
 		const hb = (cpuPercent: number, memPercent: number, runningJobs: string[] = []) => ({
 			clientId: "c1",
 			cpuPercent,
@@ -186,27 +189,28 @@ describe("EventBusService & Dispatchers", () => {
 			uptime: 100,
 			runningJobs,
 		});
+		const base = new Date("2026-12-11T01:00:00.000Z");
 		// 2 high spikes, then 1 normal heartbeat resets streak
-		await probes.onHeartbeat(hb(92, 50, ["job-1"]));
-		await probes.onHeartbeat(hb(93, 50, ["job-1"]));
+		await probes.onHeartbeat(hb(92, 50, ["job-1"]), base);
+		await probes.onHeartbeat(hb(93, 50, ["job-1"]), new Date(base.getTime() + 2_000));
 		let deliveries = await bus.listDeliveries({});
 		expect(deliveries.total).toBe(0);
 
 		// Normal value resets consecutive count to 0
-		await probes.onHeartbeat(hb(30, 50));
+		await probes.onHeartbeat(hb(30, 50), new Date(base.getTime() + 4_000));
 
 		// Need 3 consecutive high heartbeats again
-		await probes.onHeartbeat(hb(91, 40));
-		await probes.onHeartbeat(hb(92, 40));
+		await probes.onHeartbeat(hb(91, 40), new Date(base.getTime() + 6_000));
+		await probes.onHeartbeat(hb(92, 40), new Date(base.getTime() + 8_000));
 		deliveries = await bus.listDeliveries({});
 		expect(deliveries.total).toBe(0);
 
-		await probes.onHeartbeat(hb(96, 40));
+		await probes.onHeartbeat(hb(96, 40), new Date(base.getTime() + 10_000));
 		deliveries = await bus.listDeliveries({});
 		expect(deliveries.total).toBe(1);
 
-		// Immediate 4th hit suppressed by cooldownSec=120
-		await probes.onHeartbeat(hb(97, 40));
+		// Immediate 4th hit suppressed by subscription cooldownSec=120
+		await probes.onHeartbeat(hb(97, 40), new Date(base.getTime() + 12_000));
 		deliveries = await bus.listDeliveries({});
 		expect(deliveries.total).toBe(1);
 	});
@@ -417,5 +421,61 @@ describe("EventBusService & Dispatchers", () => {
 			ADMIN_ACTOR,
 		)) as { status: string };
 		expect(acked.status).toBe("acked");
+	});
+
+	it("suppresses repeated high-metric heartbeats via edge-trigger + hysteresis + cooldown and supports client whitelist/blacklist", async () => {
+		const probes = new EventProbesService(prisma as never, bus);
+		await probes.updateProbeConfig({
+			cpuHighEnabled: false,
+			memHighEnabled: true,
+			memThreshold: 90,
+			memCriticalThreshold: 95,
+			hysteresisPercent: 3,
+			rearmCooldownSec: 300,
+			emitRecovered: true,
+			clientScope: "blacklist",
+			clientIds: ["ignored-node"],
+		});
+
+		const makeHb = (clientId: string, memPercent: number) => ({
+			clientId,
+			cpuPercent: 10,
+			memPercent,
+			disks: [],
+			runningJobs: [],
+			uptime: 100,
+		});
+
+		const t0 = new Date("2026-12-11T02:00:00.000Z");
+		// 黑名单机器应直接静默跳过
+		await probes.onHeartbeat(makeHb("ignored-node", 94), t0);
+		expect((await bus.listEvents({ domain: "system" })).total).toBe(0);
+
+		// 正常机器首次超标 -> 触发 1 次 client.mem.high
+		await probes.onHeartbeat(makeHb("gs-beijing", 92), t0);
+		expect((await bus.listEvents({ domain: "system", type: "client.mem.high" })).total).toBe(1);
+
+		// 5 秒、30 秒后持续超标（冷却 300s 内）-> 静默抑制，不再刷屏
+		await probes.onHeartbeat(makeHb("gs-beijing", 93), new Date(t0.getTime() + 5_000));
+		await probes.onHeartbeat(makeHb("gs-beijing", 93), new Date(t0.getTime() + 30_000));
+		expect((await bus.listEvents({ domain: "system", type: "client.mem.high" })).total).toBe(1);
+
+		// 落入滞回带 88%（[90-3, 90)）-> 保持 firing 态，不误发恢复
+		await probes.onHeartbeat(makeHb("gs-beijing", 88), new Date(t0.getTime() + 40_000));
+		expect((await bus.listEvents({ domain: "system", type: "client.mem.recovered" })).total).toBe(0);
+
+		// 回落到 85%（< 87%）-> 解除 firing 并发出 client.mem.recovered
+		await probes.onHeartbeat(makeHb("gs-beijing", 85), new Date(t0.getTime() + 50_000));
+		expect((await bus.listEvents({ domain: "system", type: "client.mem.recovered" })).total).toBe(1);
+
+		// 再次越界 -> 立即重新触发
+		await probes.onHeartbeat(makeHb("gs-beijing", 91), new Date(t0.getTime() + 60_000));
+		expect((await bus.listEvents({ domain: "system", type: "client.mem.high" })).total).toBe(2);
+
+		// 手动清理 system/client.mem.high 噪点事件
+		const pruned = await bus.pruneEvents({ domain: "system", type: "client.mem.high" });
+		expect(pruned.deletedCount).toBe(2);
+		expect((await bus.listEvents({ domain: "system", type: "client.mem.high" })).total).toBe(0);
+		expect((await bus.listEvents({ domain: "system", type: "client.mem.recovered" })).total).toBe(1);
 	});
 });

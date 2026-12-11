@@ -233,4 +233,83 @@ describe("vcpdeck event CLI command", () => {
 			"POST /api/event-bus/deliveries/del-1/replay",
 		]);
 	});
+
+	it("supports probe get/set and prune subcommands", async () => {
+		const calls: Array<{ method: string; url: string; body: unknown }> = [];
+		const { port } = await listen(async (req, res) => {
+			let bodyStr = "";
+			for await (const chunk of req) bodyStr += chunk;
+			const body = bodyStr ? JSON.parse(bodyStr) : undefined;
+			calls.push({ method: req.method ?? "", url: req.url ?? "", body });
+			res.setHeader("content-type", "application/json");
+			if (req.url === "/api/event-bus/probe-config") {
+				res.end(
+					JSON.stringify({
+						enabled: true,
+						clientLifecycleEnabled: true,
+						cpuHighEnabled: true,
+						memHighEnabled: true,
+						cpuThreshold: 85,
+						cpuCriticalThreshold: 95,
+						memThreshold: 92,
+						memCriticalThreshold: 96,
+						hysteresisPercent: 3,
+						rearmCooldownSec: 600,
+						emitRecovered: true,
+						clientScope: "blacklist",
+						clientIds: ["c-noisy"],
+						systemRetentionDays: 7,
+						defaultRetentionDays: 30,
+						updatedAt: "2026-12-11T02:00:00.000Z",
+					}),
+				);
+				return;
+			}
+			if (req.url === "/api/event-bus/events/prune") {
+				res.end(JSON.stringify({ deletedCount: 1777 }));
+				return;
+			}
+			res.statusCode = 404;
+			res.end("{}");
+		});
+
+		const logs: string[] = [];
+		const log = (m: string) => logs.push(m);
+		const ctx = await fixture(port);
+
+		await runEventBusCommand("probe", ["get"], { ...ctx, log });
+		expect(logs.at(-1)).toContain("blacklist(1)");
+
+		await runEventBusCommand(
+			"probe",
+			[
+				"set",
+				"--scope=blacklist",
+				"--clients=c-noisy",
+				"--mem-threshold=92",
+				"--rearm-cooldown=600",
+			],
+			{ ...ctx, log },
+		);
+		expect(logs.at(-1)).toContain("scope=blacklist");
+
+		await runEventBusCommand(
+			"prune",
+			["--domain=system", "--type=client.mem.high", "--before-days=0"],
+			{ ...ctx, log },
+		);
+		expect(logs.at(-1)).toContain("1777");
+
+		expect(calls[1]?.body).toEqual({
+			clientScope: "blacklist",
+			clientIds: ["c-noisy"],
+			memThreshold: 92,
+			rearmCooldownSec: 600,
+		});
+		expect(calls[2]?.body).toEqual({
+			domain: "system",
+			type: "client.mem.high",
+			beforeDays: 0,
+		});
+	});
 });

@@ -5,6 +5,7 @@ import {
 	parseAckDeliveryInput,
 	parseCreateEventSubscriptionInput,
 	parseNackDeliveryInput,
+	parsePruneEventsInput,
 	parsePublishEventInput,
 	parsePullEventsInput,
 	parseUpdateEventSubscriptionInput,
@@ -19,6 +20,7 @@ import {
 	type EventTargetConfig,
 	type EventTargetType,
 	type PaginatedResult,
+	type PruneEventsResult,
 	type PublishEventResult,
 	type PullEventsResult,
 } from "@vcpdeck/shared";
@@ -909,5 +911,55 @@ export class EventBusService {
 			where: { createdAt: { lt: cutoff } },
 		});
 		return res.count;
+	}
+
+	/** 按域分档保留天数清理过期事件（system 监控域与常规业务域独立 TTL）。 */
+	async pruneByRetentionPolicy(
+		systemRetentionDays = 7,
+		defaultRetentionDays = 30,
+		now = new Date(),
+	): Promise<number> {
+		const sysCutoff = new Date(
+			now.getTime() - systemRetentionDays * 86400 * 1000,
+		);
+		const defCutoff = new Date(
+			now.getTime() - defaultRetentionDays * 86400 * 1000,
+		);
+		const [sysRes, defRes] = await Promise.all([
+			this.prisma.domainEvent.deleteMany({
+				where: { domain: "system", createdAt: { lt: sysCutoff } },
+			}),
+			this.prisma.domainEvent.deleteMany({
+				where: { domain: { not: "system" }, createdAt: { lt: defCutoff } },
+			}),
+		]);
+		return sysRes.count + defRes.count;
+	}
+
+	/** 按条件手动清理历史领域事件（用于治理噪点告警或过期流水）。 */
+	async pruneEvents(
+		rawInput: unknown,
+		now = new Date(),
+	): Promise<PruneEventsResult> {
+		const input = parsePruneEventsInput(rawInput);
+		if (
+			input.domain === undefined &&
+			input.type === undefined &&
+			input.beforeDays === undefined
+		) {
+			throw new EventBusProtocolError(
+				"清理历史事件必须至少指定 domain、type 或 beforeDays 之一",
+			);
+		}
+		const where: Record<string, unknown> = {};
+		if (input.domain !== undefined) where.domain = input.domain;
+		if (input.type !== undefined) where.type = input.type;
+		if (input.beforeDays !== undefined && input.beforeDays > 0) {
+			where.createdAt = {
+				lt: new Date(now.getTime() - input.beforeDays * 86400 * 1000),
+			};
+		}
+		const res = await this.prisma.domainEvent.deleteMany({ where });
+		return { deletedCount: res.count };
 	}
 }

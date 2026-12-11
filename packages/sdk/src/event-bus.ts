@@ -4,15 +4,19 @@ import type {
 	DomainEventInfo,
 	EventDeliveryInfo,
 	EventDeliveryStatus,
+	EventProbeConfig,
 	EventSeverity,
 	EventSubscriptionInfo,
 	EventTargetType,
 	NackDeliveryInput,
 	PaginatedResult,
+	PruneEventsInput,
+	PruneEventsResult,
 	PublishEventInput,
 	PublishEventResult,
 	PullEventsInput,
 	PullEventsResult,
+	UpdateEventProbeConfigInput,
 	UpdateEventSubscriptionInput,
 } from "@vcpdeck/shared";
 import type { VcpDeckClient } from "./client.js";
@@ -209,6 +213,33 @@ export function createEventBusApi(client: Pick<VcpDeckClient, "request">) {
 				"POST",
 				`/api/event-bus/deliveries/${encodeURIComponent(deliveryId)}/replay`,
 				undefined,
+				signal,
+			),
+
+		getProbeConfig: (signal?: AbortSignal) =>
+			client.request<EventProbeConfig>(
+				"GET",
+				"/api/event-bus/probe-config",
+				undefined,
+				signal,
+			),
+
+		updateProbeConfig: (
+			input: UpdateEventProbeConfigInput,
+			signal?: AbortSignal,
+		) =>
+			client.request<EventProbeConfig>(
+				"PATCH",
+				"/api/event-bus/probe-config",
+				input,
+				signal,
+			),
+
+		pruneEvents: (input: PruneEventsInput, signal?: AbortSignal) =>
+			client.request<PruneEventsResult>(
+				"POST",
+				"/api/event-bus/events/prune",
+				input,
 				signal,
 			),
 	};

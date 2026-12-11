@@ -1,16 +1,30 @@
 import {
 	Events,
+	type ClientInfo,
 	type CreateEventSubscriptionInput,
 	type DomainEventInfo,
 	type EventBusBroadcastPayload,
 	type EventDeliveryInfo,
 	type EventDeliveryStatus,
+	type EventProbeClientScope,
+	type EventProbeConfig,
 	type EventSeverity,
 	type EventSubscriptionInfo,
 	type EventTargetType,
 	type PaginatedResult,
 } from "@vcpdeck/shared";
-import { Plus, Radio, RefreshCw, RotateCcw, Send, Trash2 } from "lucide-react";
+import {
+	ChevronLeft,
+	ChevronRight,
+	Plus,
+	Radio,
+	RefreshCw,
+	RotateCcw,
+	Save,
+	Send,
+	SlidersHorizontal,
+	Trash2,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { io } from "socket.io-client";
 import { useSdk } from "@/api/context";
@@ -23,7 +37,9 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
-type TabId = "events" | "subscriptions" | "deliveries";
+type TabId = "events" | "subscriptions" | "deliveries" | "probes";
+
+const PAGE_SIZE_OPTIONS = [20, 50, 100] as const;
 
 const SEVERITY_TONE: Record<EventSeverity, "neutral" | "warning" | "danger"> = {
 	info: "neutral",
@@ -43,12 +59,119 @@ const DELIVERY_TONE: Record<
 	dead: "danger",
 };
 
+const DEFAULT_PROBE_CONFIG: EventProbeConfig = {
+	enabled: true,
+	clientLifecycleEnabled: true,
+	cpuHighEnabled: true,
+	memHighEnabled: true,
+	cpuThreshold: 85,
+	cpuCriticalThreshold: 95,
+	memThreshold: 90,
+	memCriticalThreshold: 95,
+	hysteresisPercent: 3,
+	rearmCooldownSec: 300,
+	emitRecovered: true,
+	clientScope: "all",
+	clientIds: [],
+	systemRetentionDays: 7,
+	defaultRetentionDays: 30,
+	updatedAt: "",
+};
+
 function formatTime(iso: string): string {
 	const d = new Date(iso);
 	return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
 }
 
-/** 领域事件总线控制台（ADR-0080）：实时事件流、订阅规则管理与投递/死信重放。 */
+interface PaginationBarProps {
+	page: number;
+	pageSize: number;
+	total: number;
+	totalPages: number;
+	onPageChange: (nextPage: number) => void;
+	onPageSizeChange: (nextSize: number) => void;
+}
+
+function PaginationBar({
+	page,
+	pageSize,
+	total,
+	totalPages,
+	onPageChange,
+	onPageSizeChange,
+}: PaginationBarProps) {
+	const safeTotalPages = Math.max(1, totalPages);
+	return (
+		<div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 text-xs text-muted-foreground">
+			<div>
+				第 <span className="font-medium text-foreground">{page}</span> /{" "}
+				<span className="font-medium text-foreground">{safeTotalPages}</span> 页 ·
+				共 <span className="font-medium text-foreground">{total}</span> 条
+			</div>
+			<div className="flex flex-wrap items-center gap-2">
+				<label className="flex items-center gap-1.5">
+					<span>每页</span>
+					<select
+						aria-label="每页条数"
+						className="h-7 rounded-md border bg-background px-2 text-xs text-foreground"
+						value={pageSize}
+						onChange={(e) => onPageSizeChange(Number(e.target.value))}
+					>
+						{PAGE_SIZE_OPTIONS.map((sz) => (
+							<option key={sz} value={sz}>
+								{sz} 条
+							</option>
+						))}
+					</select>
+				</label>
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					className="h-7 px-2 text-xs"
+					disabled={page <= 1}
+					onClick={() => onPageChange(1)}
+				>
+					首页
+				</Button>
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					className="h-7 px-2 text-xs"
+					disabled={page <= 1}
+					onClick={() => onPageChange(page - 1)}
+				>
+					<ChevronLeft className="mr-0.5 size-3.5" />
+					上一页
+				</Button>
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					className="h-7 px-2 text-xs"
+					disabled={page >= safeTotalPages}
+					onClick={() => onPageChange(page + 1)}
+				>
+					下一页
+					<ChevronRight className="ml-0.5 size-3.5" />
+				</Button>
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					className="h-7 px-2 text-xs"
+					disabled={page >= safeTotalPages}
+					onClick={() => onPageChange(safeTotalPages)}
+				>
+					末页
+				</Button>
+			</div>
+		</div>
+	);
+}
+
+/** 领域事件总线控制台（ADR-0080）：实时事件流、订阅规则管理、投递/死信重放与系统探针配置治理。 */
 export function EventBusPage() {
 	const sdk = useSdk();
 	const [tab, setTab] = useState<TabId>("events");
@@ -58,10 +181,18 @@ export function EventBusPage() {
 	const [deliveryStatusFilter, setDeliveryStatusFilter] = useState<
 		"" | EventDeliveryStatus
 	>("");
+
+	// 事件流与投递明细真实分页状态
+	const [eventsPage, setEventsPage] = useState(1);
+	const [eventsPageSize, setEventsPageSize] = useState<number>(20);
+	const [deliveriesPage, setDeliveriesPage] = useState(1);
+	const [deliveriesPageSize, setDeliveriesPageSize] = useState<number>(20);
+
 	const [liveConnected, setLiveConnected] = useState(false);
 	const [liveEvents, setLiveEvents] = useState<DomainEventInfo[]>([]);
 	const [busyId, setBusyId] = useState<string | null>(null);
 	const [actionError, setActionError] = useState<string | null>(null);
+	const [actionSuccess, setActionSuccess] = useState<string | null>(null);
 
 	// 快速发事件表单
 	const [showEmitForm, setShowEmitForm] = useState(false);
@@ -88,48 +219,86 @@ export function EventBusPage() {
 	const [subConsecutive, setSubConsecutive] = useState("1");
 	const [subOrdered, setSubOrdered] = useState(false);
 
+	// 探针配置表单状态
+	const [probeDraft, setProbeDraft] =
+		useState<EventProbeConfig>(DEFAULT_PROBE_CONFIG);
+	const [clientSearch, setClientSearch] = useState("");
+	const [manualClientId, setManualClientId] = useState("");
+
+	// 历史噪点清理表单状态
+	const [pruneDomain, setPruneDomain] = useState("system");
+	const [pruneType, setPruneType] = useState("client.mem.high");
+	const [pruneBeforeDays, setPruneBeforeDays] = useState("0");
+
 	const loadBundle = useCallback(
 		async (signal: AbortSignal) => {
-			const [events, subscriptions, deliveries] = await Promise.all([
-				sdk.eventBus.listEvents(
-					{
-						...(domainFilter.trim() ? { domain: domainFilter.trim() } : {}),
-						...(typeFilter.trim() ? { type: typeFilter.trim() } : {}),
-						...(severityFilter ? { severity: severityFilter } : {}),
-						page: 1,
-						pageSize: 50,
-					},
-					signal,
-				),
-				sdk.eventBus.listSubscriptions(
-					{
-						...(domainFilter.trim() ? { domain: domainFilter.trim() } : {}),
-					},
-					signal,
-				),
-				sdk.eventBus.listDeliveries(
-					{
-						...(deliveryStatusFilter ? { status: deliveryStatusFilter } : {}),
-						page: 1,
-						pageSize: 50,
-					},
-					signal,
-				),
-			]);
+			const [events, subscriptions, deliveries, probeConfig, clients] =
+				await Promise.all([
+					sdk.eventBus.listEvents(
+						{
+							...(domainFilter.trim() ? { domain: domainFilter.trim() } : {}),
+							...(typeFilter.trim() ? { type: typeFilter.trim() } : {}),
+							...(severityFilter ? { severity: severityFilter } : {}),
+							page: eventsPage,
+							pageSize: eventsPageSize,
+						},
+						signal,
+					),
+					sdk.eventBus.listSubscriptions(
+						{
+							...(domainFilter.trim() ? { domain: domainFilter.trim() } : {}),
+						},
+						signal,
+					),
+					sdk.eventBus.listDeliveries(
+						{
+							...(deliveryStatusFilter ? { status: deliveryStatusFilter } : {}),
+							page: deliveriesPage,
+							pageSize: deliveriesPageSize,
+						},
+						signal,
+					),
+					typeof sdk.eventBus.getProbeConfig === "function"
+						? sdk.eventBus.getProbeConfig(signal)
+						: Promise.resolve(DEFAULT_PROBE_CONFIG),
+					typeof sdk.clients?.list === "function"
+						? sdk.clients.list({ status: "all", signal }).catch(() => [])
+						: Promise.resolve([] as ClientInfo[]),
+				]);
 			return {
 				events,
 				subscriptions,
 				deliveries,
+				probeConfig,
+				clients,
 			} as {
 				events: PaginatedResult<DomainEventInfo>;
 				subscriptions: EventSubscriptionInfo[];
 				deliveries: PaginatedResult<EventDeliveryInfo>;
+				probeConfig: EventProbeConfig;
+				clients: ClientInfo[];
 			};
 		},
-		[sdk, domainFilter, typeFilter, severityFilter, deliveryStatusFilter],
+		[
+			sdk,
+			domainFilter,
+			typeFilter,
+			severityFilter,
+			deliveryStatusFilter,
+			eventsPage,
+			eventsPageSize,
+			deliveriesPage,
+			deliveriesPageSize,
+		],
 	);
 
 	const resource = useResource(loadBundle);
+
+	useEffect(() => {
+		if (resource.data?.probeConfig) {
+			setProbeDraft(resource.data.probeConfig);
+		}
+	}, [resource.data?.probeConfig]);
 
 	// 订阅 /app 实时事件推送（测试或无 socket 环境静默降级）
 	useEffect(() => {
@@ -159,20 +328,27 @@ export function EventBusPage() {
 		};
 	}, []);
 
-	const mergedEvents = useMemo(() => {
+	const filteredLiveEvents = useMemo(() => {
+		return liveEvents.filter((ev) => {
+			if (domainFilter.trim() && ev.domain !== domainFilter.trim()) return false;
+			if (typeFilter.trim() && !ev.type.includes(typeFilter.trim())) return false;
+			if (severityFilter && ev.severity !== severityFilter) return false;
+			return true;
+		});
+	}, [liveEvents, domainFilter, typeFilter, severityFilter]);
+
+	const displayedEvents = useMemo(() => {
 		const base = resource.data?.events.data ?? [];
+		if (eventsPage !== 1) return base;
 		const seen = new Set<string>();
 		const out: DomainEventInfo[] = [];
-		for (const ev of [...liveEvents, ...base]) {
+		for (const ev of [...filteredLiveEvents, ...base]) {
 			if (seen.has(ev.id)) continue;
-			if (domainFilter.trim() && ev.domain !== domainFilter.trim()) continue;
-			if (typeFilter.trim() && !ev.type.includes(typeFilter.trim())) continue;
-			if (severityFilter && ev.severity !== severityFilter) continue;
 			seen.add(ev.id);
 			out.push(ev);
 		}
-		return out;
-	}, [liveEvents, resource.data, domainFilter, typeFilter, severityFilter]);
+		return out.slice(0, eventsPageSize);
+	}, [filteredLiveEvents, resource.data, eventsPage, eventsPageSize]);
 
 	const stats = useMemo(() => {
 		const subs = resource.data?.subscriptions ?? [];
@@ -185,9 +361,22 @@ export function EventBusPage() {
 		};
 	}, [resource.data]);
 
+	const filteredClients = useMemo(() => {
+		const list = resource.data?.clients ?? [];
+		const q = clientSearch.trim().toLowerCase();
+		if (!q) return list;
+		return list.filter(
+			(c) =>
+				c.clientId.toLowerCase().includes(q) ||
+				(c.name ?? "").toLowerCase().includes(q) ||
+				c.hostname.toLowerCase().includes(q),
+		);
+	}, [resource.data?.clients, clientSearch]);
+
 	async function handleEmitEvent(e: React.FormEvent) {
 		e.preventDefault();
 		setActionError(null);
+		setActionSuccess(null);
 		setBusyId("emit");
 		try {
 			const parsedPayload = emitPayload.trim()
@@ -202,6 +391,7 @@ export function EventBusPage() {
 				payload: parsedPayload,
 			});
 			setShowEmitForm(false);
+			setEventsPage(1);
 			resource.reload();
 		} catch (err) {
 			setActionError(err instanceof Error ? err.message : String(err));
@@ -213,6 +403,7 @@ export function EventBusPage() {
 	async function handleCreateSubscription(e: React.FormEvent) {
 		e.preventDefault();
 		setActionError(null);
+		setActionSuccess(null);
 		setBusyId("create-sub");
 		try {
 			const topics = subTopics
@@ -256,6 +447,7 @@ export function EventBusPage() {
 
 	async function handleToggleSub(sub: EventSubscriptionInfo) {
 		setActionError(null);
+		setActionSuccess(null);
 		setBusyId(sub.id);
 		try {
 			await sdk.eventBus.updateSubscription(sub.id, { enabled: !sub.enabled });
@@ -269,6 +461,7 @@ export function EventBusPage() {
 
 	async function handleDeleteSub(sub: EventSubscriptionInfo) {
 		setActionError(null);
+		setActionSuccess(null);
 		setBusyId(sub.id);
 		try {
 			await sdk.eventBus.deleteSubscription(sub.id);
@@ -282,9 +475,91 @@ export function EventBusPage() {
 
 	async function handleReplayDelivery(deliveryId: string) {
 		setActionError(null);
+		setActionSuccess(null);
 		setBusyId(deliveryId);
 		try {
 			await sdk.eventBus.replay(deliveryId);
+			resource.reload();
+		} catch (err) {
+			setActionError(err instanceof Error ? err.message : String(err));
+		} finally {
+			setBusyId(null);
+		}
+	}
+
+	function toggleProbeClientId(clientId: string) {
+		setProbeDraft((prev) => {
+			const exists = prev.clientIds.includes(clientId);
+			return {
+				...prev,
+				clientIds: exists
+					? prev.clientIds.filter((id) => id !== clientId)
+					: [...prev.clientIds, clientId],
+			};
+		});
+	}
+
+	function handleAddManualClient() {
+		const trimmed = manualClientId.trim();
+		if (!trimmed) return;
+		setProbeDraft((prev) =>
+			prev.clientIds.includes(trimmed)
+				? prev
+				: { ...prev, clientIds: [...prev.clientIds, trimmed] },
+		);
+		setManualClientId("");
+	}
+
+	async function handleSaveProbeConfig(e: React.FormEvent) {
+		e.preventDefault();
+		setActionError(null);
+		setActionSuccess(null);
+		setBusyId("save-probe");
+		try {
+			const saved = await sdk.eventBus.updateProbeConfig({
+				enabled: probeDraft.enabled,
+				clientLifecycleEnabled: probeDraft.clientLifecycleEnabled,
+				cpuHighEnabled: probeDraft.cpuHighEnabled,
+				memHighEnabled: probeDraft.memHighEnabled,
+				cpuThreshold: Number(probeDraft.cpuThreshold),
+				cpuCriticalThreshold: Number(probeDraft.cpuCriticalThreshold),
+				memThreshold: Number(probeDraft.memThreshold),
+				memCriticalThreshold: Number(probeDraft.memCriticalThreshold),
+				hysteresisPercent: Number(probeDraft.hysteresisPercent),
+				rearmCooldownSec: Number(probeDraft.rearmCooldownSec),
+				emitRecovered: probeDraft.emitRecovered,
+				clientScope: probeDraft.clientScope,
+				clientIds: probeDraft.clientIds,
+				systemRetentionDays: Number(probeDraft.systemRetentionDays),
+				defaultRetentionDays: Number(probeDraft.defaultRetentionDays),
+			});
+			setProbeDraft(saved);
+			setActionSuccess("监控探针配置已保存并立即生效。");
+			resource.reload();
+		} catch (err) {
+			setActionError(err instanceof Error ? err.message : String(err));
+		} finally {
+			setBusyId(null);
+		}
+	}
+
+	async function handlePruneEvents(e: React.FormEvent) {
+		e.preventDefault();
+		setActionError(null);
+		setActionSuccess(null);
+		setBusyId("prune-events");
+		try {
+			const parsedDays = Number.parseInt(pruneBeforeDays, 10);
+			const res = await sdk.eventBus.pruneEvents({
+				...(pruneDomain.trim() ? { domain: pruneDomain.trim() } : {}),
+				...(pruneType.trim() ? { type: pruneType.trim() } : {}),
+				...(Number.isInteger(parsedDays) && parsedDays >= 0
+					? { beforeDays: parsedDays }
+					: {}),
+			});
+			setLiveEvents([]);
+			setEventsPage(1);
+			setActionSuccess(`已清理 ${res.deletedCount} 条历史领域事件。`);
 			resource.reload();
 		} catch (err) {
 			setActionError(err instanceof Error ? err.message : String(err));
@@ -304,11 +579,27 @@ export function EventBusPage() {
 		return <ErrorState message={errMsg} onRetry={resource.reload} />;
 	}
 
+	const probeCfg = resource.data?.probeConfig ?? DEFAULT_PROBE_CONFIG;
+	const eventsPagination = resource.data?.events ?? {
+		data: [],
+		total: 0,
+		page: eventsPage,
+		pageSize: eventsPageSize,
+		totalPages: 1,
+	};
+	const deliveriesPagination = resource.data?.deliveries ?? {
+		data: [],
+		total: 0,
+		page: deliveriesPage,
+		pageSize: deliveriesPageSize,
+		totalPages: 1,
+	};
+
 	return (
 		<div className="space-y-6">
 			<PageHeading
 				title="领域事件总线"
-				description="按业务区隔离的不可变事件流、规则扇出（A2A / Pull 队列 / Webhook）与死信重放。"
+				description="按业务区隔离的不可变事件流、规则扇出（A2A / Pull 队列 / Webhook）、系统探针治理与死信重放。"
 				actions={
 					<div className="flex items-center gap-2">
 						<StatusChip
@@ -346,6 +637,12 @@ export function EventBusPage() {
 				</div>
 			)}
 
+			{actionSuccess && (
+				<div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-sm text-emerald-700 dark:text-emerald-300">
+					{actionSuccess}
+				</div>
+			)}
+
 			<div className="grid gap-4 sm:grid-cols-3">
 				<Card>
 					<CardHeader className="pb-2">
@@ -370,11 +667,23 @@ export function EventBusPage() {
 				<Card>
 					<CardHeader className="pb-2">
 						<CardTitle className="text-xs font-medium text-muted-foreground">
-							死信投递（当前页）
+							系统探针状态
 						</CardTitle>
 					</CardHeader>
-					<CardContent className="text-2xl font-semibold">
-						{stats.deadCount}
+					<CardContent className="flex items-center justify-between gap-2 text-base font-semibold">
+						<span>
+							{probeCfg.enabled
+								? probeCfg.clientScope === "all"
+									? "全量监控中"
+									: probeCfg.clientScope === "whitelist"
+										? `白名单 (${probeCfg.clientIds.length} 台)`
+										: `黑名单排除 (${probeCfg.clientIds.length} 台)`
+								: "已总闸关闭"}
+						</span>
+						<StatusChip
+							label={probeCfg.enabled ? "已启用" : "已停用"}
+							tone={probeCfg.enabled ? "success" : "neutral"}
+						/>
 					</CardContent>
 				</Card>
 			</div>
@@ -456,7 +765,7 @@ export function EventBusPage() {
 			)}
 
 			<div className="flex flex-wrap items-center justify-between gap-3">
-				<div className="flex gap-2">
+				<div className="flex flex-wrap gap-2">
 					<Button
 						type="button"
 						size="sm"
@@ -482,32 +791,51 @@ export function EventBusPage() {
 					>
 						投递与死信
 					</Button>
+					<Button
+						type="button"
+						size="sm"
+						variant={tab === "probes" ? "default" : "outline"}
+						onClick={() => setTab("probes")}
+					>
+						<SlidersHorizontal className="mr-1.5 size-4" />
+						监控配置
+					</Button>
 				</div>
 
 				<div className="flex flex-wrap items-center gap-2">
-					<Input
-						aria-label="按业务区筛选"
-						placeholder="业务区 domain（如 system）"
-						value={domainFilter}
-						onChange={(e) => setDomainFilter(e.target.value)}
-						className="h-8 w-44"
-					/>
+					{tab !== "probes" && (
+						<Input
+							aria-label="按业务区筛选"
+							placeholder="业务区 domain（如 system）"
+							value={domainFilter}
+							onChange={(e) => {
+								setDomainFilter(e.target.value);
+								setEventsPage(1);
+								setDeliveriesPage(1);
+							}}
+							className="h-8 w-44"
+						/>
+					)}
 					{tab === "events" && (
 						<>
 							<Input
 								aria-label="按主题筛选"
 								placeholder="主题 type"
 								value={typeFilter}
-								onChange={(e) => setTypeFilter(e.target.value)}
+								onChange={(e) => {
+									setTypeFilter(e.target.value);
+									setEventsPage(1);
+								}}
 								className="h-8 w-40"
 							/>
 							<select
 								aria-label="按级别筛选"
 								className="h-8 rounded-md border bg-background px-2 text-xs"
 								value={severityFilter}
-								onChange={(e) =>
-									setSeverityFilter(e.target.value as "" | EventSeverity)
-								}
+								onChange={(e) => {
+									setSeverityFilter(e.target.value as "" | EventSeverity);
+									setEventsPage(1);
+								}}
 							>
 								<option value="">全部级别</option>
 								<option value="info">info</option>
@@ -521,11 +849,12 @@ export function EventBusPage() {
 							aria-label="按投递状态筛选"
 							className="h-8 rounded-md border bg-background px-2 text-xs"
 							value={deliveryStatusFilter}
-							onChange={(e) =>
+							onChange={(e) => {
 								setDeliveryStatusFilter(
 									e.target.value as "" | EventDeliveryStatus,
-								)
-							}
+								);
+								setDeliveriesPage(1);
+							}}
 						>
 							<option value="">全部状态</option>
 							<option value="pending">pending</option>
@@ -552,7 +881,28 @@ export function EventBusPage() {
 			{tab === "events" && (
 				<Card>
 					<CardContent className="p-0">
-						{mergedEvents.length === 0 ? (
+						{eventsPage > 1 && filteredLiveEvents.length > 0 && (
+							<div className="flex items-center justify-between border-b bg-muted/40 px-4 py-2 text-xs">
+								<span>
+									实时收到 {filteredLiveEvents.length} 条新事件（当前正在浏览第{" "}
+									{eventsPage} 页）
+								</span>
+								<Button
+									type="button"
+									variant="ghost"
+									size="sm"
+									className="h-auto px-2 py-0.5 text-xs underline"
+									onClick={() => {
+										setEventsPage(1);
+										resource.reload();
+									}}
+								>
+									返回第 1 页查看
+								</Button>
+							</div>
+						)}
+
+						{displayedEvents.length === 0 ? (
 							<div className="p-6">
 								<EmptyState
 									title="暂无领域事件"
@@ -560,35 +910,48 @@ export function EventBusPage() {
 								/>
 							</div>
 						) : (
-							<div className="divide-y">
-								{mergedEvents.map((ev) => (
-									<div key={ev.id} className="space-y-1.5 p-4 text-sm">
-										<div className="flex flex-wrap items-center justify-between gap-2">
-											<div className="flex flex-wrap items-center gap-2">
-												<StatusChip
-													label={ev.severity}
-													tone={SEVERITY_TONE[ev.severity]}
-												/>
-												<span className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">
-													{ev.domain}
-												</span>
-												<span className="font-mono font-medium">{ev.type}</span>
-												{ev.subject && (
-													<span className="text-xs text-muted-foreground">
-														subject={ev.subject}
+							<>
+								<div className="divide-y">
+									{displayedEvents.map((ev) => (
+										<div key={ev.id} className="space-y-1.5 p-4 text-sm">
+											<div className="flex flex-wrap items-center justify-between gap-2">
+												<div className="flex flex-wrap items-center gap-2">
+													<StatusChip
+														label={ev.severity}
+														tone={SEVERITY_TONE[ev.severity]}
+													/>
+													<span className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">
+														{ev.domain}
 													</span>
-												)}
+													<span className="font-mono font-medium">{ev.type}</span>
+													{ev.subject && (
+														<span className="text-xs text-muted-foreground">
+															subject={ev.subject}
+														</span>
+													)}
+												</div>
+												<span className="text-xs text-muted-foreground">
+													{formatTime(ev.occurredAt)} · {ev.source}
+												</span>
 											</div>
-											<span className="text-xs text-muted-foreground">
-												{formatTime(ev.occurredAt)} · {ev.source}
-											</span>
+											<pre className="overflow-x-auto rounded bg-muted/50 p-2 font-mono text-xs">
+												{JSON.stringify(ev.payload)}
+											</pre>
 										</div>
-										<pre className="overflow-x-auto rounded bg-muted/50 p-2 font-mono text-xs">
-											{JSON.stringify(ev.payload)}
-										</pre>
-									</div>
-								))}
-							</div>
+									))}
+								</div>
+								<PaginationBar
+									page={eventsPage}
+									pageSize={eventsPageSize}
+									total={eventsPagination.total}
+									totalPages={eventsPagination.totalPages}
+									onPageChange={(next) => setEventsPage(next)}
+									onPageSizeChange={(nextSize) => {
+										setEventsPageSize(nextSize);
+										setEventsPage(1);
+									}}
+								/>
+							</>
 						)}
 					</CardContent>
 				</Card>
@@ -822,57 +1185,481 @@ export function EventBusPage() {
 								/>
 							</div>
 						) : (
-							<div className="divide-y">
-								{(resource.data?.deliveries.data ?? []).map((del) => (
-									<div
-										key={del.id}
-										className="flex flex-wrap items-center justify-between gap-3 p-4 text-sm"
-									>
-										<div className="space-y-1">
-											<div className="flex flex-wrap items-center gap-2">
-												<StatusChip
-													label={del.status}
-													tone={DELIVERY_TONE[del.status]}
-												/>
-												<span className="font-medium">
-													{del.subscriptionName ?? del.subscriptionId}
-												</span>
-												<span className="rounded border px-1.5 py-0.5 font-mono text-xs">
-													{del.targetType}
-												</span>
-												<span className="font-mono text-xs text-muted-foreground">
-													event={del.eventId} · attempts={del.attempts}
-												</span>
+							<>
+								<div className="divide-y">
+									{(resource.data?.deliveries.data ?? []).map((del) => (
+										<div
+											key={del.id}
+											className="flex flex-wrap items-center justify-between gap-3 p-4 text-sm"
+										>
+											<div className="space-y-1">
+												<div className="flex flex-wrap items-center gap-2">
+													<StatusChip
+														label={del.status}
+														tone={DELIVERY_TONE[del.status]}
+													/>
+													<span className="font-medium">
+														{del.subscriptionName ?? del.subscriptionId}
+													</span>
+													<span className="rounded border px-1.5 py-0.5 font-mono text-xs">
+														{del.targetType}
+													</span>
+													<span className="font-mono text-xs text-muted-foreground">
+														event={del.eventId} · attempts={del.attempts}
+													</span>
+												</div>
+												{del.lastError && (
+													<div className="text-xs text-destructive">
+														{del.lastError}
+													</div>
+												)}
+												{del.responseSummary && (
+													<div className="text-xs text-muted-foreground">
+														{del.responseSummary}
+													</div>
+												)}
 											</div>
-											{del.lastError && (
-												<div className="text-xs text-destructive">
-													{del.lastError}
-												</div>
-											)}
-											{del.responseSummary && (
-												<div className="text-xs text-muted-foreground">
-													{del.responseSummary}
-												</div>
+											{(del.status === "dead" || del.status === "failed") && (
+												<Button
+													type="button"
+													size="sm"
+													variant="outline"
+													disabled={busyId === del.id}
+													onClick={() => handleReplayDelivery(del.id)}
+												>
+													<RotateCcw className="mr-1.5 size-3.5" />
+													重放
+												</Button>
 											)}
 										</div>
-										{(del.status === "dead" || del.status === "failed") && (
-											<Button
-												type="button"
-												size="sm"
-												variant="outline"
-												disabled={busyId === del.id}
-												onClick={() => handleReplayDelivery(del.id)}
-											>
-												<RotateCcw className="mr-1.5 size-3.5" />
-												重放
-											</Button>
-										)}
-									</div>
-								))}
-							</div>
+									))}
+								</div>
+								<PaginationBar
+									page={deliveriesPage}
+									pageSize={deliveriesPageSize}
+									total={deliveriesPagination.total}
+									totalPages={deliveriesPagination.totalPages}
+									onPageChange={(next) => setDeliveriesPage(next)}
+									onPageSizeChange={(nextSize) => {
+										setDeliveriesPageSize(nextSize);
+										setDeliveriesPage(1);
+									}}
+								/>
+							</>
 						)}
 					</CardContent>
 				</Card>
+			)}
+
+			{tab === "probes" && (
+				<div className="space-y-4">
+					<Card>
+						<CardHeader>
+							<CardTitle className="text-base">
+								内置系统探针与按机监控策略
+							</CardTitle>
+						</CardHeader>
+						<CardContent>
+							<form onSubmit={handleSaveProbeConfig} className="space-y-5">
+								<div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+									<label className="flex items-center gap-2 rounded-md border p-3 text-sm font-medium">
+										<input
+											type="checkbox"
+											checked={probeDraft.enabled}
+											onChange={(e) =>
+												setProbeDraft((p) => ({
+													...p,
+													enabled: e.target.checked,
+												}))
+											}
+										/>
+										启用内置系统探针（总开关）
+									</label>
+									<label className="flex items-center gap-2 rounded-md border p-3 text-sm">
+										<input
+											type="checkbox"
+											checked={probeDraft.clientLifecycleEnabled}
+											onChange={(e) =>
+												setProbeDraft((p) => ({
+													...p,
+													clientLifecycleEnabled: e.target.checked,
+												}))
+											}
+										/>
+										机器上下线探针（online / offline）
+									</label>
+									<label className="flex items-center gap-2 rounded-md border p-3 text-sm">
+										<input
+											type="checkbox"
+											checked={probeDraft.cpuHighEnabled}
+											onChange={(e) =>
+												setProbeDraft((p) => ({
+													...p,
+													cpuHighEnabled: e.target.checked,
+												}))
+											}
+										/>
+										CPU 过载探针（cpu.high）
+									</label>
+									<label className="flex items-center gap-2 rounded-md border p-3 text-sm">
+										<input
+											type="checkbox"
+											checked={probeDraft.memHighEnabled}
+											onChange={(e) =>
+												setProbeDraft((p) => ({
+													...p,
+													memHighEnabled: e.target.checked,
+												}))
+											}
+										/>
+										内存过载探针（mem.high）
+									</label>
+									<label className="flex items-center gap-2 rounded-md border p-3 text-sm">
+										<input
+											type="checkbox"
+											checked={probeDraft.emitRecovered}
+											onChange={(e) =>
+												setProbeDraft((p) => ({
+													...p,
+													emitRecovered: e.target.checked,
+												}))
+											}
+										/>
+										指标回落发出恢复事件（recovered）
+									</label>
+								</div>
+
+								<div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+									<div className="space-y-1">
+										<Label htmlFor="probe-cpu-warn">CPU 警告阈值（%）</Label>
+										<Input
+											id="probe-cpu-warn"
+											type="number"
+											min={1}
+											max={100}
+											value={probeDraft.cpuThreshold}
+											onChange={(e) =>
+												setProbeDraft((p) => ({
+													...p,
+													cpuThreshold: Number(e.target.value),
+												}))
+											}
+										/>
+									</div>
+									<div className="space-y-1">
+										<Label htmlFor="probe-cpu-crit">CPU 严重阈值（%）</Label>
+										<Input
+											id="probe-cpu-crit"
+											type="number"
+											min={1}
+											max={100}
+											value={probeDraft.cpuCriticalThreshold}
+											onChange={(e) =>
+												setProbeDraft((p) => ({
+													...p,
+													cpuCriticalThreshold: Number(e.target.value),
+												}))
+											}
+										/>
+									</div>
+									<div className="space-y-1">
+										<Label htmlFor="probe-mem-warn">内存警告阈值（%）</Label>
+										<Input
+											id="probe-mem-warn"
+											type="number"
+											min={1}
+											max={100}
+											value={probeDraft.memThreshold}
+											onChange={(e) =>
+												setProbeDraft((p) => ({
+													...p,
+													memThreshold: Number(e.target.value),
+												}))
+											}
+										/>
+									</div>
+									<div className="space-y-1">
+										<Label htmlFor="probe-mem-crit">内存严重阈值（%）</Label>
+										<Input
+											id="probe-mem-crit"
+											type="number"
+											min={1}
+											max={100}
+											value={probeDraft.memCriticalThreshold}
+											onChange={(e) =>
+												setProbeDraft((p) => ({
+													...p,
+													memCriticalThreshold: Number(e.target.value),
+												}))
+											}
+										/>
+									</div>
+									<div className="space-y-1">
+										<Label htmlFor="probe-hysteresis">
+											滞回恢复缓冲（%）
+										</Label>
+										<Input
+											id="probe-hysteresis"
+											type="number"
+											min={0}
+											max={50}
+											value={probeDraft.hysteresisPercent}
+											onChange={(e) =>
+												setProbeDraft((p) => ({
+													...p,
+													hysteresisPercent: Number(e.target.value),
+												}))
+											}
+										/>
+									</div>
+									<div className="space-y-1">
+										<Label htmlFor="probe-cooldown">
+											持续超标重报冷却（秒，0=不重报）
+										</Label>
+										<Input
+											id="probe-cooldown"
+											type="number"
+											min={0}
+											value={probeDraft.rearmCooldownSec}
+											onChange={(e) =>
+												setProbeDraft((p) => ({
+													...p,
+													rearmCooldownSec: Number(e.target.value),
+												}))
+											}
+										/>
+									</div>
+									<div className="space-y-1">
+										<Label htmlFor="probe-sys-ttl">
+											system 监控事件保留（天）
+										</Label>
+										<Input
+											id="probe-sys-ttl"
+											type="number"
+											min={1}
+											max={365}
+											value={probeDraft.systemRetentionDays}
+											onChange={(e) =>
+												setProbeDraft((p) => ({
+													...p,
+													systemRetentionDays: Number(e.target.value),
+												}))
+											}
+										/>
+									</div>
+									<div className="space-y-1">
+										<Label htmlFor="probe-def-ttl">
+											业务事件保留（天）
+										</Label>
+										<Input
+											id="probe-def-ttl"
+											type="number"
+											min={1}
+											max={365}
+											value={probeDraft.defaultRetentionDays}
+											onChange={(e) =>
+												setProbeDraft((p) => ({
+													...p,
+													defaultRetentionDays: Number(e.target.value),
+												}))
+											}
+										/>
+									</div>
+								</div>
+
+								<div className="space-y-3 rounded-lg border p-4">
+									<div className="flex flex-wrap items-center justify-between gap-2">
+										<div>
+											<div className="text-sm font-medium">监控机器范围</div>
+											<div className="text-xs text-muted-foreground">
+												可选择监控全部机器、仅监控勾选机器（白名单）或排除指定机器（黑名单）。
+											</div>
+										</div>
+										<select
+											aria-label="监控机器范围策略"
+											className="h-9 rounded-md border bg-background px-3 text-sm"
+											value={probeDraft.clientScope}
+											onChange={(e) =>
+												setProbeDraft((p) => ({
+													...p,
+													clientScope: e.target.value as EventProbeClientScope,
+												}))
+											}
+										>
+											<option value="all">全部机器（all）</option>
+											<option value="whitelist">
+												仅监控以下机器（whitelist）
+											</option>
+											<option value="blacklist">
+												排除以下机器（blacklist）
+											</option>
+										</select>
+									</div>
+
+									{probeDraft.clientScope !== "all" && (
+										<div className="space-y-3 pt-1">
+											<div className="flex flex-wrap items-center gap-2">
+												<Input
+													placeholder="搜索机器别名 / hostname / clientId"
+													value={clientSearch}
+													onChange={(e) => setClientSearch(e.target.value)}
+													className="h-8 w-64"
+												/>
+												<Button
+													type="button"
+													variant="outline"
+													size="sm"
+													className="h-8 text-xs"
+													onClick={() =>
+														setProbeDraft((p) => ({
+															...p,
+															clientIds: Array.from(
+																new Set([
+																	...p.clientIds,
+																	...(resource.data?.clients ?? []).map(
+																		(c) => c.clientId,
+																	),
+																]),
+															),
+														}))
+													}
+												>
+													全选当前列表
+												</Button>
+												<Button
+													type="button"
+													variant="ghost"
+													size="sm"
+													className="h-8 text-xs"
+													onClick={() =>
+														setProbeDraft((p) => ({ ...p, clientIds: [] }))
+													}
+												>
+													清空勾选
+												</Button>
+												<span className="text-xs text-muted-foreground">
+													已选 {probeDraft.clientIds.length} 台
+												</span>
+											</div>
+
+											{filteredClients.length > 0 && (
+												<div className="grid max-h-60 gap-2 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3">
+													{filteredClients.map((c) => {
+														const checked = probeDraft.clientIds.includes(
+															c.clientId,
+														);
+														return (
+															<label
+																key={c.clientId}
+																className="flex cursor-pointer items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs hover:bg-muted/40"
+															>
+																<span className="flex items-center gap-2 truncate">
+																	<input
+																		type="checkbox"
+																		checked={checked}
+																		onChange={() =>
+																			toggleProbeClientId(c.clientId)
+																		}
+																	/>
+																	<span className="truncate font-medium">
+																		{c.name || c.hostname}
+																	</span>
+																</span>
+																<StatusChip
+																	label={c.online ? "在线" : "离线"}
+																	tone={c.online ? "success" : "neutral"}
+																/>
+															</label>
+														);
+													})}
+												</div>
+											)}
+
+											<div className="flex flex-wrap items-center gap-2">
+												<Input
+													placeholder="手动补充 clientId（可选）"
+													value={manualClientId}
+													onChange={(e) => setManualClientId(e.target.value)}
+													className="h-8 w-72 font-mono text-xs"
+												/>
+												<Button
+													type="button"
+													variant="outline"
+													size="sm"
+													className="h-8 text-xs"
+													onClick={handleAddManualClient}
+												>
+													添加 ID
+												</Button>
+											</div>
+										</div>
+									)}
+								</div>
+
+								<div className="flex justify-end">
+									<Button type="submit" disabled={busyId === "save-probe"}>
+										<Save className="mr-1.5 size-4" />
+										保存监控配置
+									</Button>
+								</div>
+							</form>
+						</CardContent>
+					</Card>
+
+					<Card>
+						<CardHeader>
+							<CardTitle className="text-base">
+								历史事件噪点治理（按条件清理）
+							</CardTitle>
+						</CardHeader>
+						<CardContent>
+							<form
+								onSubmit={handlePruneEvents}
+								className="grid gap-3 sm:grid-cols-4"
+							>
+								<div className="space-y-1">
+									<Label htmlFor="prune-domain">业务区（domain）</Label>
+									<Input
+										id="prune-domain"
+										value={pruneDomain}
+										onChange={(e) => setPruneDomain(e.target.value)}
+										placeholder="system"
+									/>
+								</div>
+								<div className="space-y-1">
+									<Label htmlFor="prune-type">事件主题（type，可选）</Label>
+									<Input
+										id="prune-type"
+										value={pruneType}
+										onChange={(e) => setPruneType(e.target.value)}
+										placeholder="client.mem.high"
+									/>
+								</div>
+								<div className="space-y-1">
+									<Label htmlFor="prune-days">早于天数（0=全部匹配）</Label>
+									<Input
+										id="prune-days"
+										type="number"
+										min={0}
+										value={pruneBeforeDays}
+										onChange={(e) => setPruneBeforeDays(e.target.value)}
+									/>
+								</div>
+								<div className="flex items-end">
+									<Button
+										type="submit"
+										variant="destructive"
+										className="w-full"
+										disabled={busyId === "prune-events"}
+									>
+										<Trash2 className="mr-1.5 size-4" />
+										清理匹配事件
+									</Button>
+								</div>
+							</form>
+						</CardContent>
+					</Card>
+				</div>
 			)}
 		</div>
 	);

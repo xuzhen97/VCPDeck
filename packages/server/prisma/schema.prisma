@@ -1130,3 +1130,34 @@ model EventRuleState {
 
   @@id([subscriptionId, dedupeKey])
 }
+
+
+/// 领域事件内置系统探针配置表（单例 id="default"）：支持按机白/黑名单、动态阈值与边沿抑制。
+model EventProbeConfig {
+  id                     String   @id @default("default")
+  enabled                Boolean  @default(true)
+  clientLifecycleEnabled Boolean  @default(true)
+  cpuHighEnabled         Boolean  @default(true)
+  memHighEnabled         Boolean  @default(true)
+  cpuThreshold           Int      @default(85)
+  cpuCriticalThreshold   Int      @default(95)
+  memThreshold           Int      @default(90)
+  memCriticalThreshold   Int      @default(95)
+  hysteresisPercent      Int      @default(3)
+  rearmCooldownSec       Int      @default(300)
+  emitRecovered          Boolean  @default(true)
+  clientScope            String   @default("all") // all | whitelist | blacklist
+  clientIdsJson          String   @default("[]")
+  systemRetentionDays    Int      @default(7)
+  defaultRetentionDays   Int      @default(30)
+  updatedAt              DateTime @updatedAt
+}
+
+/// 领域事件内置系统探针状态表：记录边沿触发态（firing）与上次发报时间，跨重启防刷屏。
+model EventProbeState {
+  dedupeKey         String    @id
+  firing            Boolean   @default(false)
+  lastTriggeredAt   DateTime?
+  lastObservedValue Float?
+  updatedAt         DateTime  @updatedAt
+}
