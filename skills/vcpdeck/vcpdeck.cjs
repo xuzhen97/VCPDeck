@@ -40,7 +40,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.39.8";
+    exports2.VERSION = "0.40.0";
   }
 });
 
@@ -7741,6 +7741,391 @@ var require_event_bus = __commonJS({
   }
 });
 
+// ../shared/dist/notification.js
+var require_notification = __commonJS({
+  "../shared/dist/notification.js"(exports2) {
+    "use strict";
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.NotificationProtocolError = exports2.NOTIFICATION_LIMITS = exports2.NOTIFICATION_ERROR_CODES = exports2.NOTIFICATION_LOG_STATUSES = exports2.NTFY_PRIORITIES = exports2.NTFY_AUTH_TYPES = exports2.NOTIFICATION_LEVELS = exports2.NOTIFICATION_CHANNEL_KINDS = void 0;
+    exports2.parseNotificationSlug = parseNotificationSlug;
+    exports2.parseNotificationChannelKind = parseNotificationChannelKind;
+    exports2.parseNotificationLevel = parseNotificationLevel;
+    exports2.mapNotificationLevelToNtfyPriority = mapNotificationLevelToNtfyPriority;
+    exports2.parseNtfyChannelConfig = parseNtfyChannelConfig;
+    exports2.parseNtfyChannelSecret = parseNtfyChannelSecret;
+    exports2.parseNotificationChannelCreateInput = parseNotificationChannelCreateInput;
+    exports2.parseNotificationChannelUpdateInput = parseNotificationChannelUpdateInput;
+    exports2.parseSendNotificationInput = parseSendNotificationInput;
+    exports2.parseNotificationTestInput = parseNotificationTestInput;
+    exports2.redactNotificationText = redactNotificationText;
+    exports2.NOTIFICATION_CHANNEL_KINDS = ["ntfy"];
+    exports2.NOTIFICATION_LEVELS = [
+      "info",
+      "warn",
+      "error",
+      "urgent"
+    ];
+    exports2.NTFY_AUTH_TYPES = ["none", "bearer", "basic"];
+    exports2.NTFY_PRIORITIES = [1, 2, 3, 4, 5];
+    exports2.NOTIFICATION_LOG_STATUSES = ["sent", "failed"];
+    exports2.NOTIFICATION_ERROR_CODES = {
+      INVALID_INPUT: "NOTIFICATION_INVALID_INPUT",
+      NOT_FOUND: "NOTIFICATION_NOT_FOUND",
+      SLUG_CONFLICT: "NOTIFICATION_SLUG_CONFLICT",
+      CHANNEL_DISABLED: "NOTIFICATION_CHANNEL_DISABLED",
+      NO_DEFAULT_CHANNEL: "NOTIFICATION_NO_DEFAULT_CHANNEL",
+      UNSUPPORTED_KIND: "NOTIFICATION_UNSUPPORTED_KIND",
+      KEY_UNAVAILABLE: "NOTIFICATION_KEY_UNAVAILABLE",
+      PROXY_INVALID: "NOTIFICATION_PROXY_INVALID",
+      DELIVERY_FAILED: "NOTIFICATION_DELIVERY_FAILED",
+      ADMIN_REQUIRED: "NOTIFICATION_ADMIN_REQUIRED"
+    };
+    exports2.NOTIFICATION_LIMITS = {
+      slugPattern: /^[a-z][a-z0-9_-]{0,31}$/,
+      maxSlugLength: 32,
+      maxNameLength: 80,
+      maxDescriptionLength: 500,
+      maxTitleLength: 200,
+      maxBodyLength: 16e3,
+      maxTagsCount: 20,
+      maxTagLength: 64,
+      maxUrlLength: 2048,
+      maxTopicLength: 128,
+      maxUsernameLength: 128,
+      maxSecretLength: 1024,
+      defaultNtfyServerUrl: "https://ntfy.sh",
+      defaultTimeoutMs: 1e4,
+      minTimeoutMs: 1e3,
+      maxTimeoutMs: 6e4,
+      defaultLogRetentionDays: 30
+    };
+    var NotificationProtocolError = class extends Error {
+      code = exports2.NOTIFICATION_ERROR_CODES.INVALID_INPUT;
+      constructor(message) {
+        super(message);
+        this.name = "NotificationProtocolError";
+      }
+    };
+    exports2.NotificationProtocolError = NotificationProtocolError;
+    function isPlainObject(value2) {
+      return typeof value2 === "object" && value2 !== null && !Array.isArray(value2);
+    }
+    function requireNonEmptyString(value2, field, maxLength) {
+      if (typeof value2 !== "string") {
+        throw new NotificationProtocolError(`${field} \u5FC5\u987B\u4E3A\u5B57\u7B26\u4E32`);
+      }
+      const trimmed = value2.trim();
+      if (!trimmed) {
+        throw new NotificationProtocolError(`${field} \u4E0D\u80FD\u4E3A\u7A7A`);
+      }
+      if (trimmed.length > maxLength) {
+        throw new NotificationProtocolError(`${field} \u957F\u5EA6\u4E0D\u80FD\u8D85\u8FC7 ${maxLength} \u4E2A\u5B57\u7B26`);
+      }
+      return trimmed;
+    }
+    function optionalString(value2, field, maxLength) {
+      if (value2 === void 0 || value2 === null)
+        return void 0;
+      if (typeof value2 !== "string") {
+        throw new NotificationProtocolError(`${field} \u5FC5\u987B\u4E3A\u5B57\u7B26\u4E32`);
+      }
+      const trimmed = value2.trim();
+      if (!trimmed)
+        return void 0;
+      if (trimmed.length > maxLength) {
+        throw new NotificationProtocolError(`${field} \u957F\u5EA6\u4E0D\u80FD\u8D85\u8FC7 ${maxLength} \u4E2A\u5B57\u7B26`);
+      }
+      return trimmed;
+    }
+    function parseHttpUrl(value2, field) {
+      const raw = requireNonEmptyString(value2, field, exports2.NOTIFICATION_LIMITS.maxUrlLength);
+      let parsed;
+      try {
+        parsed = new URL(raw);
+      } catch {
+        throw new NotificationProtocolError(`${field} URL \u683C\u5F0F\u65E0\u6548`);
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        throw new NotificationProtocolError(`${field} \u4EC5\u652F\u6301 http \u6216 https \u534F\u8BAE`);
+      }
+      if (parsed.username || parsed.password) {
+        throw new NotificationProtocolError(`${field} \u4E0D\u5141\u8BB8\u5728 URL \u4E2D\u5185\u5D4C\u7528\u6237\u540D\u6216\u5BC6\u7801`);
+      }
+      return parsed.toString().replace(/\/+$/, "");
+    }
+    function parseTags(value2, field) {
+      if (value2 === void 0 || value2 === null)
+        return void 0;
+      const list = Array.isArray(value2) ? value2 : typeof value2 === "string" ? value2.split(",") : null;
+      if (!list) {
+        throw new NotificationProtocolError(`${field} \u5FC5\u987B\u4E3A\u5B57\u7B26\u4E32\u6570\u7EC4\u6216\u9017\u53F7\u5206\u9694\u6587\u672C`);
+      }
+      const result = [];
+      for (const item of list) {
+        if (typeof item !== "string") {
+          throw new NotificationProtocolError(`${field} \u5143\u7D20\u5FC5\u987B\u4E3A\u5B57\u7B26\u4E32`);
+        }
+        const trimmed = item.trim();
+        if (!trimmed)
+          continue;
+        if (trimmed.length > exports2.NOTIFICATION_LIMITS.maxTagLength) {
+          throw new NotificationProtocolError(`${field} \u5355\u4E2A\u6807\u7B7E\u957F\u5EA6\u4E0D\u80FD\u8D85\u8FC7 ${exports2.NOTIFICATION_LIMITS.maxTagLength}`);
+        }
+        if (!result.includes(trimmed)) {
+          result.push(trimmed);
+        }
+      }
+      if (result.length > exports2.NOTIFICATION_LIMITS.maxTagsCount) {
+        throw new NotificationProtocolError(`${field} \u6700\u591A\u652F\u6301 ${exports2.NOTIFICATION_LIMITS.maxTagsCount} \u4E2A\u6807\u7B7E`);
+      }
+      return result.length > 0 ? result : void 0;
+    }
+    function parseNotificationSlug(raw) {
+      const slug = requireNonEmptyString(raw, "slug", exports2.NOTIFICATION_LIMITS.maxSlugLength);
+      if (!exports2.NOTIFICATION_LIMITS.slugPattern.test(slug)) {
+        throw new NotificationProtocolError("slug \u5FC5\u987B\u4EE5\u5C0F\u5199\u5B57\u6BCD\u5F00\u5934\uFF0C\u4EC5\u5305\u542B\u5C0F\u5199\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u4E0B\u5212\u7EBF\u6216\u77ED\u6A2A\u7EBF\uFF081\u201332 \u4F4D\uFF09");
+      }
+      return slug;
+    }
+    function parseNotificationChannelKind(raw) {
+      if (typeof raw !== "string" || !exports2.NOTIFICATION_CHANNEL_KINDS.includes(raw)) {
+        throw new NotificationProtocolError(`\u4E0D\u652F\u6301\u7684\u6E20\u9053\u7C7B\u578B: ${String(raw)}\uFF08\u5F53\u524D\u652F\u6301: ${exports2.NOTIFICATION_CHANNEL_KINDS.join(", ")}\uFF09`);
+      }
+      return raw;
+    }
+    function parseNotificationLevel(raw) {
+      if (raw === void 0 || raw === null || raw === "") {
+        return "info";
+      }
+      if (typeof raw !== "string" || !exports2.NOTIFICATION_LEVELS.includes(raw)) {
+        throw new NotificationProtocolError(`\u65E0\u6548\u7684\u901A\u77E5\u7EA7\u522B: ${String(raw)}\uFF08\u53EF\u9009: ${exports2.NOTIFICATION_LEVELS.join(", ")}\uFF09`);
+      }
+      return raw;
+    }
+    function mapNotificationLevelToNtfyPriority(level) {
+      switch (level) {
+        case "info":
+          return 3;
+        case "warn":
+          return 4;
+        case "error":
+        case "urgent":
+          return 5;
+      }
+    }
+    function parseNtfyChannelConfig(raw) {
+      if (!isPlainObject(raw)) {
+        throw new NotificationProtocolError("ntfy config \u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const serverUrl = parseHttpUrl(raw.serverUrl ?? exports2.NOTIFICATION_LIMITS.defaultNtfyServerUrl, "config.serverUrl");
+      const topic = requireNonEmptyString(raw.topic, "config.topic", exports2.NOTIFICATION_LIMITS.maxTopicLength);
+      if (/[\s/\\?#\r\n]/.test(topic)) {
+        throw new NotificationProtocolError("config.topic \u4E0D\u80FD\u5305\u542B\u7A7A\u767D\u5B57\u7B26\u3001\u659C\u6760\u3001# \u6216 ? \u7B49 URL \u4FDD\u7559\u5B57\u7B26");
+      }
+      const rawAuthType = raw.authType ?? "none";
+      if (typeof rawAuthType !== "string" || !exports2.NTFY_AUTH_TYPES.includes(rawAuthType)) {
+        throw new NotificationProtocolError(`config.authType \u5FC5\u987B\u4E3A ${exports2.NTFY_AUTH_TYPES.join(" | ")}`);
+      }
+      const authType = rawAuthType;
+      const username = optionalString(raw.username, "config.username", exports2.NOTIFICATION_LIMITS.maxUsernameLength);
+      if (authType === "basic" && !username) {
+        throw new NotificationProtocolError("authType \u4E3A basic \u65F6\u5FC5\u987B\u586B\u5199 config.username");
+      }
+      let defaultPriority;
+      if (raw.defaultPriority !== void 0 && raw.defaultPriority !== null && raw.defaultPriority !== "") {
+        const num = typeof raw.defaultPriority === "number" ? raw.defaultPriority : Number(raw.defaultPriority);
+        if (!Number.isInteger(num) || num < 1 || num > 5) {
+          throw new NotificationProtocolError("config.defaultPriority \u5FC5\u987B\u4E3A 1 \u5230 5 \u7684\u6574\u6570");
+        }
+        defaultPriority = num;
+      }
+      const defaultTags = parseTags(raw.defaultTags, "config.defaultTags");
+      let timeoutMs;
+      if (raw.timeoutMs !== void 0 && raw.timeoutMs !== null && raw.timeoutMs !== "") {
+        const num = typeof raw.timeoutMs === "number" ? raw.timeoutMs : Number(raw.timeoutMs);
+        if (!Number.isInteger(num) || num < exports2.NOTIFICATION_LIMITS.minTimeoutMs || num > exports2.NOTIFICATION_LIMITS.maxTimeoutMs) {
+          throw new NotificationProtocolError(`config.timeoutMs \u5FC5\u987B\u4E3A ${exports2.NOTIFICATION_LIMITS.minTimeoutMs} \u5230 ${exports2.NOTIFICATION_LIMITS.maxTimeoutMs} \u7684\u6574\u6570`);
+        }
+        timeoutMs = num;
+      }
+      return {
+        serverUrl,
+        topic,
+        authType,
+        ...authType === "basic" && username ? { username } : {},
+        ...defaultPriority !== void 0 ? { defaultPriority } : {},
+        ...defaultTags ? { defaultTags } : {},
+        ...timeoutMs !== void 0 ? { timeoutMs } : {}
+      };
+    }
+    function parseNtfyChannelSecret(raw, authType, requirePresent) {
+      if (raw === null) {
+        if (requirePresent && authType !== "none") {
+          throw new NotificationProtocolError(`authType \u4E3A ${authType} \u65F6\u5FC5\u987B\u63D0\u4F9B\u5BF9\u5E94\u51ED\u636E`);
+        }
+        return null;
+      }
+      if (raw === void 0) {
+        if (requirePresent && authType !== "none") {
+          throw new NotificationProtocolError(`authType \u4E3A ${authType} \u65F6\u5FC5\u987B\u63D0\u4F9B\u5BF9\u5E94\u51ED\u636E`);
+        }
+        return null;
+      }
+      if (!isPlainObject(raw)) {
+        throw new NotificationProtocolError("secret \u5FC5\u987B\u4E3A\u5BF9\u8C61\u6216 null");
+      }
+      if (authType === "none") {
+        return null;
+      }
+      if (authType === "bearer") {
+        const token = optionalString(raw.token, "secret.token", exports2.NOTIFICATION_LIMITS.maxSecretLength);
+        if (!token) {
+          if (requirePresent) {
+            throw new NotificationProtocolError("authType \u4E3A bearer \u65F6\u5FC5\u987B\u586B\u5199 secret.token");
+          }
+          return null;
+        }
+        return { token };
+      }
+      const password = optionalString(raw.password, "secret.password", exports2.NOTIFICATION_LIMITS.maxSecretLength);
+      if (!password) {
+        if (requirePresent) {
+          throw new NotificationProtocolError("authType \u4E3A basic \u65F6\u5FC5\u987B\u586B\u5199 secret.password");
+        }
+        return null;
+      }
+      return { password };
+    }
+    function parseNotificationChannelCreateInput(raw) {
+      if (!isPlainObject(raw)) {
+        throw new NotificationProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u4E3A JSON \u5BF9\u8C61");
+      }
+      const slug = parseNotificationSlug(raw.slug);
+      const name = requireNonEmptyString(raw.name, "name", exports2.NOTIFICATION_LIMITS.maxNameLength);
+      const description = optionalString(raw.description, "description", exports2.NOTIFICATION_LIMITS.maxDescriptionLength) ?? "";
+      const kind = parseNotificationChannelKind(raw.kind);
+      const enabled = raw.enabled === void 0 ? true : Boolean(raw.enabled);
+      const isDefault = raw.isDefault === void 0 ? false : Boolean(raw.isDefault);
+      const proxyId = raw.proxyId === void 0 || raw.proxyId === null || raw.proxyId === "" ? null : requireNonEmptyString(raw.proxyId, "proxyId", 128);
+      const config = parseNtfyChannelConfig(raw.config);
+      const secret = parseNtfyChannelSecret(raw.secret, config.authType, true);
+      return {
+        slug,
+        name,
+        description,
+        kind,
+        enabled,
+        isDefault,
+        config,
+        secret,
+        proxyId
+      };
+    }
+    function parseNotificationChannelUpdateInput(raw) {
+      if (!isPlainObject(raw)) {
+        throw new NotificationProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u4E3A JSON \u5BF9\u8C61");
+      }
+      const out = {};
+      if (raw.name !== void 0) {
+        out.name = requireNonEmptyString(raw.name, "name", exports2.NOTIFICATION_LIMITS.maxNameLength);
+      }
+      if (raw.description !== void 0) {
+        if (typeof raw.description !== "string") {
+          throw new NotificationProtocolError("description \u5FC5\u987B\u4E3A\u5B57\u7B26\u4E32");
+        }
+        const trimmed = raw.description.trim();
+        if (trimmed.length > exports2.NOTIFICATION_LIMITS.maxDescriptionLength) {
+          throw new NotificationProtocolError(`description \u957F\u5EA6\u4E0D\u80FD\u8D85\u8FC7 ${exports2.NOTIFICATION_LIMITS.maxDescriptionLength} \u4E2A\u5B57\u7B26`);
+        }
+        out.description = trimmed;
+      }
+      if (raw.enabled !== void 0) {
+        out.enabled = Boolean(raw.enabled);
+      }
+      if (raw.isDefault !== void 0) {
+        out.isDefault = Boolean(raw.isDefault);
+      }
+      if (raw.proxyId !== void 0) {
+        out.proxyId = raw.proxyId === null || raw.proxyId === "" ? null : requireNonEmptyString(raw.proxyId, "proxyId", 128);
+      }
+      if (raw.config !== void 0) {
+        out.config = parseNtfyChannelConfig(raw.config);
+      }
+      if (raw.secret !== void 0) {
+        if (raw.secret === null) {
+          out.secret = null;
+        } else {
+          if (!isPlainObject(raw.secret)) {
+            throw new NotificationProtocolError("secret \u5FC5\u987B\u4E3A\u5BF9\u8C61\u6216 null");
+          }
+          const token = optionalString(raw.secret.token, "secret.token", exports2.NOTIFICATION_LIMITS.maxSecretLength);
+          const password = optionalString(raw.secret.password, "secret.password", exports2.NOTIFICATION_LIMITS.maxSecretLength);
+          if (!token && !password) {
+            out.secret = null;
+          } else {
+            out.secret = {
+              ...token ? { token } : {},
+              ...password ? { password } : {}
+            };
+          }
+        }
+      }
+      return out;
+    }
+    function parseSendNotificationInput(raw) {
+      if (!isPlainObject(raw)) {
+        throw new NotificationProtocolError("\u53D1\u9001\u901A\u77E5\u5165\u53C2\u5FC5\u987B\u4E3A JSON \u5BF9\u8C61");
+      }
+      const channel = optionalString(raw.channel, "channel", 128);
+      const title = optionalString(raw.title, "title", exports2.NOTIFICATION_LIMITS.maxTitleLength);
+      const body = requireNonEmptyString(raw.body, "body", exports2.NOTIFICATION_LIMITS.maxBodyLength);
+      const level = parseNotificationLevel(raw.level);
+      const tags = parseTags(raw.tags, "tags");
+      const clickUrl = raw.clickUrl !== void 0 && raw.clickUrl !== null && raw.clickUrl !== "" ? parseHttpUrl(raw.clickUrl, "clickUrl") : void 0;
+      const markdown = raw.markdown === void 0 ? void 0 : Boolean(raw.markdown);
+      let extras;
+      if (raw.extras !== void 0 && raw.extras !== null) {
+        if (!isPlainObject(raw.extras)) {
+          throw new NotificationProtocolError("extras \u5FC5\u987B\u4E3A\u5BF9\u8C61");
+        }
+        extras = raw.extras;
+      }
+      return {
+        ...channel ? { channel } : {},
+        ...title ? { title } : {},
+        body,
+        level,
+        ...tags ? { tags } : {},
+        ...clickUrl ? { clickUrl } : {},
+        ...markdown !== void 0 ? { markdown } : {},
+        ...extras ? { extras } : {}
+      };
+    }
+    function parseNotificationTestInput(raw) {
+      if (raw === void 0 || raw === null)
+        return {};
+      if (!isPlainObject(raw)) {
+        throw new NotificationProtocolError("\u6D4B\u8BD5\u901A\u77E5\u53C2\u6570\u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const title = optionalString(raw.title, "title", exports2.NOTIFICATION_LIMITS.maxTitleLength);
+      const body = optionalString(raw.body, "body", exports2.NOTIFICATION_LIMITS.maxBodyLength);
+      return {
+        ...title ? { title } : {},
+        ...body ? { body } : {}
+      };
+    }
+    function redactNotificationText(text, secrets) {
+      let result = text;
+      for (const s of secrets) {
+        if (typeof s === "string" && s.length > 0) {
+          result = result.split(s).join("***");
+        }
+      }
+      return result;
+    }
+  }
+});
+
 // ../shared/dist/index.js
 var require_dist = __commonJS({
   "../shared/dist/index.js"(exports2) {
@@ -8365,6 +8750,7 @@ var require_dist = __commonJS({
     __exportStar(require_local_client(), exports2);
     __exportStar(require_vcp_hook_core(), exports2);
     __exportStar(require_event_bus(), exports2);
+    __exportStar(require_notification(), exports2);
   }
 });
 
@@ -9412,6 +9798,48 @@ var init_event_bus = __esm({
   }
 });
 
+// ../sdk/dist/notifications.js
+function createNotificationsApi(client) {
+  return {
+    listKinds: (signal) => client.request("GET", "/api/notifications/kinds", void 0, signal),
+    listChannels: (options, signal) => {
+      const params = new URLSearchParams();
+      if (options?.page)
+        params.set("page", String(options.page));
+      if (options?.pageSize)
+        params.set("pageSize", String(options.pageSize));
+      const qs = params.toString();
+      return client.request("GET", `/api/notifications/channels${qs ? `?${qs}` : ""}`, void 0, signal);
+    },
+    getChannel: (idOrSlug, signal) => client.request("GET", `/api/notifications/channels/${encodeURIComponent(idOrSlug)}`, void 0, signal),
+    createChannel: (input, signal) => client.request("POST", "/api/notifications/channels", input, signal),
+    updateChannel: (idOrSlug, input, signal) => client.request("PATCH", `/api/notifications/channels/${encodeURIComponent(idOrSlug)}`, input, signal),
+    deleteChannel: (idOrSlug, signal) => client.request("DELETE", `/api/notifications/channels/${encodeURIComponent(idOrSlug)}`, void 0, signal),
+    testChannel: (idOrSlug, input, signal) => client.request("POST", `/api/notifications/channels/${encodeURIComponent(idOrSlug)}/test`, input ?? {}, signal),
+    send: (input, signal) => client.request("POST", "/api/notifications/send", input, signal),
+    listLogs: (options, signal) => {
+      const params = new URLSearchParams();
+      if (options?.channel)
+        params.set("channel", options.channel);
+      if (options?.status)
+        params.set("status", options.status);
+      if (options?.source)
+        params.set("source", options.source);
+      if (options?.page)
+        params.set("page", String(options.page));
+      if (options?.pageSize)
+        params.set("pageSize", String(options.pageSize));
+      const qs = params.toString();
+      return client.request("GET", `/api/notifications/logs${qs ? `?${qs}` : ""}`, void 0, signal);
+    }
+  };
+}
+var init_notifications = __esm({
+  "../sdk/dist/notifications.js"() {
+    "use strict";
+  }
+});
+
 // ../sdk/dist/client.js
 function throwNormalizedApiError(response, parsed) {
   const details = isRecord2(parsed) ? parsed : void 0;
@@ -9454,6 +9882,7 @@ var init_client = __esm({
     init_proxies();
     init_vcp_bridge();
     init_event_bus();
+    init_notifications();
     VcpDeckApiError = class extends Error {
       status;
       code;
@@ -9502,6 +9931,8 @@ var init_client = __esm({
       vcpBridge;
       /** 领域事件总线（ADR-0080）。 */
       eventBus;
+      /** 统一消息通知系统（ADR-0081）。 */
+      notifications;
       /** Remote Dev Session（ADR-0058）。 */
       health = {
         get: (signal) => this.request("GET", "/api/health", void 0, signal)
@@ -9532,6 +9963,7 @@ var init_client = __esm({
         this.projectforge = createProjectForgeApi(this);
         this.vcpBridge = createVcpBridgeApi(this);
         this.eventBus = createEventBusApi(this);
+        this.notifications = createNotificationsApi(this);
       }
       /** 当前客户端绑定的 VCPDeck Server Origin（规范化无尾斜杠）。 */
       get serverOrigin() {
@@ -9619,6 +10051,7 @@ var init_dist = __esm({
     init_proxies();
     init_vcp_bridge();
     init_event_bus();
+    init_notifications();
   }
 });
 
@@ -23970,6 +24403,368 @@ var init_event_bus_command = __esm({
   }
 });
 
+// dist/notify-command.js
+var notify_command_exports = {};
+__export(notify_command_exports, {
+  runNotifyCommand: () => runNotifyCommand
+});
+function notifyUsage() {
+  return [
+    "\u7528\u6CD5:",
+    "  vcpdeck notify send --body=<text> [--title=<text>] [--channel=<slug|id>] [--level=info|warn|error|urgent] [--tags=a,b] [--click=<url>] [--markdown] [--env=<name>] [--json]",
+    "  vcpdeck notify kinds [--env=<name>] [--json]",
+    "  vcpdeck notify channel list [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
+    "  vcpdeck notify channel get <slug|id> [--env=<name>] [--json]",
+    "  vcpdeck notify channel add --slug=<slug> --name=<name> --topic=<topic> [--kind=ntfy] [--server-url=<url>] [--auth=none|bearer|basic] [--username=<user>] [--token=<tok>] [--password=<pwd>] [--priority=1..5] [--tags=a,b] [--proxy=<id|slug>] [--default] [--disabled] [--description=<text>] [--env=<name>] [--json]",
+    "  vcpdeck notify channel update <slug|id> [--name=<name>] [--description=<text>] [--server-url=<url>] [--topic=<topic>] [--auth=none|bearer|basic] [--username=<user>] [--token=<tok>] [--password=<pwd>] [--clear-secret] [--priority=1..5] [--tags=a,b] [--proxy=<id|slug>] [--clear-proxy] [--default|--no-default] [--enable|--disable] [--env=<name>] [--json]",
+    "  vcpdeck notify channel delete <slug|id> [--env=<name>] [--json]",
+    "  vcpdeck notify channel test <slug|id> [--title=<text>] [--body=<text>] [--env=<name>] [--json]",
+    "  vcpdeck notify logs [--channel=<slug|id>] [--status=sent|failed] [--source=<src>] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]"
+  ].join("\n");
+}
+function envOption3(options) {
+  return stringOption(options, "env") ?? stringOption(options, "environment");
+}
+async function resolveClient3(options, context, quiet) {
+  if (context.client)
+    return context.client;
+  const environment = await resolveEnvironment({
+    environment: envOption3(options),
+    server: stringOption(options, "server"),
+    username: stringOption(options, "client-username"),
+    password: stringOption(options, "client-password"),
+    paths: context.paths,
+    processEnv: context.processEnv
+  });
+  if (!quiet) {
+    (context.log ?? console.log)(formatEnvironmentSummary(environment));
+  }
+  return createAuthenticatedClient(environment);
+}
+function parseOptionalInt(raw, field) {
+  if (raw === void 0)
+    return void 0;
+  const n = Number(raw);
+  if (!Number.isInteger(n)) {
+    throw new Error(`${field} \u5FC5\u987B\u4E3A\u6574\u6570`);
+  }
+  return n;
+}
+function parseNotifyArgs(args) {
+  return parseCommandArgs(args, {
+    value: [
+      "env",
+      "environment",
+      "server",
+      "client-username",
+      "client-password",
+      "channel",
+      "title",
+      "body",
+      "level",
+      "tags",
+      "click",
+      "slug",
+      "name",
+      "description",
+      "kind",
+      "server-url",
+      "topic",
+      "auth",
+      "username",
+      "token",
+      "password",
+      "priority",
+      "timeout",
+      "proxy",
+      "status",
+      "source",
+      "page",
+      "page-size"
+    ],
+    boolean: [
+      "json",
+      "markdown",
+      "default",
+      "no-default",
+      "enable",
+      "disable",
+      "disabled",
+      "clear-secret",
+      "clear-proxy",
+      "help",
+      "h"
+    ]
+  });
+}
+async function runNotifyCommand(subcommand, rest, context = {}) {
+  const log = context.log ?? console.log;
+  if (!subcommand || subcommand === "help" || subcommand === "--help" || subcommand === "-h") {
+    log(notifyUsage());
+    return;
+  }
+  if (subcommand === "kinds") {
+    const parsed = parseNotifyArgs(rest);
+    const json = parsed.options.json === true;
+    const client = await resolveClient3(parsed.options, context, json);
+    const kinds = await client.notifications.listKinds();
+    if (json) {
+      log(JSON.stringify(kinds, null, 2));
+      return;
+    }
+    log(formatTable3(kinds.map((k) => ({
+      kind: k.kind,
+      name: k.displayName,
+      markdown: k.supportsMarkdown ? "yes" : "no",
+      tags: k.supportsTags ? "yes" : "no",
+      click: k.supportsClickUrl ? "yes" : "no",
+      description: k.description
+    })), ["kind", "name", "markdown", "tags", "click", "description"]));
+    return;
+  }
+  if (subcommand === "send") {
+    const parsed = parseNotifyArgs(rest);
+    const json = parsed.options.json === true;
+    const body = stringOption(parsed.options, "body") ?? parsed.positionals[0];
+    if (!body) {
+      throw new Error("\u7F3A\u5C11 --body=<text> \u53C2\u6570");
+    }
+    const levelRaw = stringOption(parsed.options, "level");
+    if (levelRaw && !import_shared17.NOTIFICATION_LEVELS.includes(levelRaw)) {
+      throw new Error(`\u65E0\u6548 --level: ${levelRaw}`);
+    }
+    const tagsRaw = stringOption(parsed.options, "tags");
+    const tags = tagsRaw ? tagsRaw.split(",").map((t) => t.trim()).filter(Boolean) : void 0;
+    const client = await resolveClient3(parsed.options, context, json);
+    const res = await client.notifications.send({
+      channel: stringOption(parsed.options, "channel"),
+      title: stringOption(parsed.options, "title"),
+      body,
+      level: levelRaw,
+      tags,
+      clickUrl: stringOption(parsed.options, "click"),
+      markdown: parsed.options.markdown === true ? true : void 0
+    });
+    if (json) {
+      log(JSON.stringify(res, null, 2));
+      return;
+    }
+    log(res.ok ? `\u5DF2\u53D1\u9001\u901A\u77E5: channel=${res.channelSlug} status=${res.statusCode ?? 200} latency=${res.latencyMs}ms id=${res.providerMessageId ?? "-"}` : `\u901A\u77E5\u53D1\u9001\u5931\u8D25: channel=${res.channelSlug} error=${res.errorMessage ?? "unknown"}`);
+    return;
+  }
+  if (subcommand === "logs") {
+    const parsed = parseNotifyArgs(rest);
+    const json = parsed.options.json === true;
+    const page = parseOptionalInt(stringOption(parsed.options, "page"), "--page");
+    const pageSize = parseOptionalInt(stringOption(parsed.options, "page-size"), "--page-size");
+    const client = await resolveClient3(parsed.options, context, json);
+    const res = await client.notifications.listLogs({
+      channel: stringOption(parsed.options, "channel"),
+      status: stringOption(parsed.options, "status"),
+      source: stringOption(parsed.options, "source"),
+      page,
+      pageSize
+    });
+    if (json) {
+      log(JSON.stringify(res, null, 2));
+      return;
+    }
+    if (res.items.length === 0) {
+      log("\u6682\u65E0\u901A\u77E5\u53D1\u9001\u65E5\u5FD7\u3002");
+      return;
+    }
+    log(formatTable3(res.items.map((item) => ({
+      time: item.createdAt,
+      channel: item.channelSlug,
+      source: item.source,
+      level: item.level,
+      status: item.status,
+      latency: item.latencyMs !== null ? `${item.latencyMs}ms` : "-",
+      detail: item.errorMessage || item.title || "-"
+    })), ["time", "channel", "source", "level", "status", "latency", "detail"]));
+    return;
+  }
+  if (subcommand === "channel" || subcommand === "channels") {
+    const [action, ...actionRest] = rest;
+    if (!action || action === "help" || action === "--help") {
+      log(notifyUsage());
+      return;
+    }
+    const parsed = parseNotifyArgs(actionRest);
+    const json = parsed.options.json === true;
+    const client = await resolveClient3(parsed.options, context, json);
+    if (action === "list") {
+      const page = parseOptionalInt(stringOption(parsed.options, "page"), "--page");
+      const pageSize = parseOptionalInt(stringOption(parsed.options, "page-size"), "--page-size");
+      const res = await client.notifications.listChannels({ page, pageSize });
+      if (json) {
+        log(JSON.stringify(res, null, 2));
+        return;
+      }
+      if (res.items.length === 0) {
+        log("\u6682\u65E0\u901A\u77E5\u6E20\u9053\u3002");
+        return;
+      }
+      log(formatTable3(res.items.map((c) => ({
+        slug: c.slug,
+        name: c.name,
+        kind: c.kind,
+        default: c.isDefault ? "yes" : "no",
+        enabled: c.enabled ? "yes" : "no",
+        auth: c.config.authType,
+        topic: c.config.topic,
+        test: c.lastTestOk === null ? "-" : c.lastTestOk ? "ok" : `fail(${c.lastTestError ?? ""})`
+      })), ["slug", "name", "kind", "default", "enabled", "auth", "topic", "test"]));
+      return;
+    }
+    if (action === "get") {
+      const target = parsed.positionals[0];
+      if (!target)
+        throw new Error("\u7F3A\u5C11\u6E20\u9053 <slug|id>");
+      const ch = await client.notifications.getChannel(target);
+      log(JSON.stringify(ch, null, 2));
+      return;
+    }
+    if (action === "add") {
+      const slug = stringOption(parsed.options, "slug");
+      const name = stringOption(parsed.options, "name") ?? slug;
+      const topic = stringOption(parsed.options, "topic");
+      if (!slug)
+        throw new Error("\u7F3A\u5C11 --slug");
+      if (!name)
+        throw new Error("\u7F3A\u5C11 --name");
+      if (!topic)
+        throw new Error("\u7F3A\u5C11 --topic");
+      const kind = stringOption(parsed.options, "kind") ?? "ntfy";
+      const authRaw = stringOption(parsed.options, "auth") ?? "none";
+      if (!import_shared17.NTFY_AUTH_TYPES.includes(authRaw)) {
+        throw new Error(`\u65E0\u6548 --auth: ${authRaw}`);
+      }
+      const priorityRaw = parseOptionalInt(stringOption(parsed.options, "priority"), "--priority");
+      const timeoutRaw = parseOptionalInt(stringOption(parsed.options, "timeout"), "--timeout");
+      const tagsRaw = stringOption(parsed.options, "tags");
+      const defaultTags = tagsRaw ? tagsRaw.split(",").map((t) => t.trim()).filter(Boolean) : void 0;
+      const config = {
+        serverUrl: stringOption(parsed.options, "server-url") ?? "https://ntfy.sh",
+        topic,
+        authType: authRaw,
+        username: stringOption(parsed.options, "username"),
+        defaultPriority: priorityRaw,
+        defaultTags,
+        timeoutMs: timeoutRaw
+      };
+      const token = stringOption(parsed.options, "token");
+      const password = stringOption(parsed.options, "password");
+      const secret = authRaw === "bearer" ? { token } : authRaw === "basic" ? { password } : null;
+      const created = await client.notifications.createChannel({
+        slug,
+        name,
+        description: stringOption(parsed.options, "description"),
+        kind,
+        enabled: parsed.options.disabled === true ? false : true,
+        isDefault: parsed.options.default === true,
+        config,
+        secret,
+        proxyId: stringOption(parsed.options, "proxy") ?? null
+      });
+      if (json) {
+        log(JSON.stringify(created, null, 2));
+        return;
+      }
+      log(`\u5DF2\u521B\u5EFA\u901A\u77E5\u6E20\u9053: ${created.slug} (${created.id})`);
+      return;
+    }
+    if (action === "update") {
+      const target = parsed.positionals[0];
+      if (!target)
+        throw new Error("\u7F3A\u5C11\u6E20\u9053 <slug|id>");
+      const existing = await client.notifications.getChannel(target);
+      const hasConfigChanges = parsed.options["server-url"] !== void 0 || parsed.options.topic !== void 0 || parsed.options.auth !== void 0 || parsed.options.username !== void 0 || parsed.options.priority !== void 0 || parsed.options.tags !== void 0 || parsed.options.timeout !== void 0;
+      let nextConfig;
+      if (hasConfigChanges) {
+        const tagsRaw = stringOption(parsed.options, "tags");
+        nextConfig = {
+          serverUrl: stringOption(parsed.options, "server-url") ?? existing.config.serverUrl,
+          topic: stringOption(parsed.options, "topic") ?? existing.config.topic,
+          authType: stringOption(parsed.options, "auth") ?? existing.config.authType,
+          username: stringOption(parsed.options, "username") ?? existing.config.username,
+          defaultPriority: parseOptionalInt(stringOption(parsed.options, "priority"), "--priority") ?? existing.config.defaultPriority,
+          defaultTags: tagsRaw ? tagsRaw.split(",").map((t) => t.trim()).filter(Boolean) : existing.config.defaultTags,
+          timeoutMs: parseOptionalInt(stringOption(parsed.options, "timeout"), "--timeout") ?? existing.config.timeoutMs
+        };
+      }
+      let nextSecret;
+      if (parsed.options["clear-secret"] === true) {
+        nextSecret = null;
+      } else if (parsed.options.token !== void 0 || parsed.options.password !== void 0) {
+        nextSecret = {
+          ...stringOption(parsed.options, "token") ? { token: stringOption(parsed.options, "token") } : {},
+          ...stringOption(parsed.options, "password") ? { password: stringOption(parsed.options, "password") } : {}
+        };
+      }
+      const updated = await client.notifications.updateChannel(target, {
+        name: stringOption(parsed.options, "name"),
+        description: stringOption(parsed.options, "description"),
+        enabled: parsed.options.enable === true ? true : parsed.options.disable === true ? false : void 0,
+        isDefault: parsed.options.default === true ? true : parsed.options["no-default"] === true ? false : void 0,
+        config: nextConfig,
+        secret: nextSecret,
+        proxyId: parsed.options["clear-proxy"] === true ? null : stringOption(parsed.options, "proxy")
+      });
+      if (json) {
+        log(JSON.stringify(updated, null, 2));
+        return;
+      }
+      log(`\u5DF2\u66F4\u65B0\u901A\u77E5\u6E20\u9053: ${updated.slug}`);
+      return;
+    }
+    if (action === "delete") {
+      const target = parsed.positionals[0];
+      if (!target)
+        throw new Error("\u7F3A\u5C11\u6E20\u9053 <slug|id>");
+      const res = await client.notifications.deleteChannel(target);
+      if (json) {
+        log(JSON.stringify(res, null, 2));
+        return;
+      }
+      log(`\u5DF2\u5220\u9664\u901A\u77E5\u6E20\u9053: ${target}`);
+      return;
+    }
+    if (action === "test") {
+      const target = parsed.positionals[0];
+      if (!target)
+        throw new Error("\u7F3A\u5C11\u6E20\u9053 <slug|id>");
+      const res = await client.notifications.testChannel(target, {
+        title: stringOption(parsed.options, "title"),
+        body: stringOption(parsed.options, "body")
+      });
+      if (json) {
+        log(JSON.stringify(res, null, 2));
+        return;
+      }
+      log(res.ok ? `\u6D4B\u8BD5\u901A\u77E5\u53D1\u9001\u6210\u529F: channel=${res.channelSlug} latency=${res.latencyMs}ms` : `\u6D4B\u8BD5\u901A\u77E5\u53D1\u9001\u5931\u8D25: ${res.errorMessage ?? "unknown"}`);
+      return;
+    }
+    throw new Error(`\u672A\u77E5 channel \u5B50\u547D\u4EE4: ${action}
+
+${notifyUsage()}`);
+  }
+  throw new Error(`\u672A\u77E5 notify \u5B50\u547D\u4EE4: ${subcommand}
+
+${notifyUsage()}`);
+}
+var import_shared17;
+var init_notify_command = __esm({
+  "dist/notify-command.js"() {
+    "use strict";
+    import_shared17 = __toESM(require_dist(), 1);
+    init_arguments();
+    init_authenticated_client();
+    init_environment();
+    init_table();
+  }
+});
+
 // dist/index.js
 var index_exports = {};
 __export(index_exports, {
@@ -23977,7 +24772,7 @@ __export(index_exports, {
   run: () => run
 });
 module.exports = __toCommonJS(index_exports);
-var import_shared17 = __toESM(require_dist(), 1);
+var import_shared18 = __toESM(require_dist(), 1);
 
 // dist/env-command.js
 init_authenticated_client();
@@ -26715,7 +27510,7 @@ async function run(argv, context = {}) {
   const [command, subcommand, ...rest] = argv;
   try {
     if (command === "version" || command === "--version" || command === "-v") {
-      log(import_shared17.VERSION);
+      log(import_shared18.VERSION);
       return 0;
     }
     if (command === "env") {
@@ -26800,6 +27595,11 @@ async function run(argv, context = {}) {
     if (command === "event" || command === "events") {
       const { runEventBusCommand: runEventBusCommand2 } = await Promise.resolve().then(() => (init_event_bus_command(), event_bus_command_exports));
       await runEventBusCommand2(subcommand, rest, { log });
+      return 0;
+    }
+    if (command === "notify" || command === "notification") {
+      const { runNotifyCommand: runNotifyCommand2 } = await Promise.resolve().then(() => (init_notify_command(), notify_command_exports));
+      await runNotifyCommand2(subcommand, rest, { log });
       return 0;
     }
     if (command === "release") {
@@ -26933,6 +27733,11 @@ function helpText() {
     "  vcpdeck event deliveries [--event-id=<id>] [--sub-id=<id>] [--status=<st>] [--env=<name>] [--json]",
     "  vcpdeck event pull <queue> [--limit=<n>] [--lease=<sec>] [--consumer=<name>] [--env=<name>] [--json]",
     "  vcpdeck event ack|nack|replay <deliveryId> [...] [--env=<name>] [--json]",
+    "",
+    "\u6D88\u606F\u901A\u77E5\uFF08ADR-0081\uFF09:",
+    "  vcpdeck notify send --body=<text> [--title=<text>] [--channel=<slug|id>] [--level=info|warn|error|urgent] [--tags=a,b] [--click=<url>] [--markdown] [--env=<name>] [--json]",
+    "  vcpdeck notify channel list|get|add|update|delete|test [...] [--env=<name>] [--json]",
+    "  vcpdeck notify logs [--channel=<slug|id>] [--status=sent|failed] [--source=<src>] [--env=<name>] [--json]",
     "",
     "Terminal:",
     "  vcpdeck terminal new <client> [--shell=<id>] [--cols=<n>] [--rows=<n>] [--env=<name>] [--json]",
