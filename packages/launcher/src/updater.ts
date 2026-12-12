@@ -60,6 +60,12 @@ export interface UpdaterDeps {
 	ensureArtifactDeps?: (version: string) => Promise<void>;
 	/** 准备完成与停旧进程前都要验证目标（签名/完整性/平台/role/runtime）。 */
 	validatePreparedTarget?: (version: string) => Promise<void>;
+	/**
+	 * 停旧进程后、切换版本前执行（如数据库迁移）。
+	 * 此时旧进程已退出、数据库无运行连接，迁移可取得独占锁；
+	 * 失败时拉起旧版本，避免迁移失败演变为停机。
+	 */
+	beforeSwitch?: (version: string) => Promise<void>;
 	/** 可选结构化日志回调（写入滚动日志文件，便于 Windows 排障）。 */
 	log?: (msg: string) => void;
 }
@@ -501,6 +507,15 @@ export class Updater {
 		// 停旧进程前再验证一次：两阶段之间目标可能被改动，先停就等于先失去服务。
 		await this.deps.validatePreparedTarget?.(version);
 		await this.deps.stopProcess();
+		if (this.deps.beforeSwitch) {
+			try {
+				await this.deps.beforeSwitch(version);
+			} catch (err) {
+				// 迁移失败时 current 仍指 previous：直接拉起旧版本，不让失败的升级变成停机。
+				if (previous) await this.deps.startProcess();
+				throw err;
+			}
+		}
 		await this.deps.versions.switchTo(version);
 		await this.deps.startProcess();
 

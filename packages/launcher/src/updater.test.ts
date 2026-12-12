@@ -604,6 +604,45 @@ describe("Updater", () => {
 			expect(order).toEqual([...order].sort((a, b) => a - b));
 		});
 
+		it("beforeSwitch 在停旧进程后、切换版本前执行", async () => {
+			const deps = makeDeps();
+			deps.versions.currentVersion.mockResolvedValue("1.1.0");
+			deps.probe.mockResolvedValue(true);
+			const beforeSwitch = vi.fn(async () => undefined);
+			const updater = new Updater({
+				...deps,
+				beforeSwitch,
+			} as unknown as UpdaterDeps);
+
+			await updater.apply("1.2.1");
+
+			expect(beforeSwitch).toHaveBeenCalledWith("1.2.1");
+			const order = [
+				deps.stopProcess.mock.invocationCallOrder[0],
+				beforeSwitch.mock.invocationCallOrder[0],
+				deps.versions.switchTo.mock.invocationCallOrder[0],
+				deps.startProcess.mock.invocationCallOrder[0],
+			];
+			expect(order).toEqual([...order].sort((a, b) => a - b));
+		});
+
+		it("beforeSwitch 失败 → 不切换版本，拉起旧版本并抛出原错误", async () => {
+			const deps = makeDeps();
+			deps.versions.currentVersion.mockResolvedValue("1.1.0");
+			const beforeSwitch = vi
+				.fn()
+				.mockRejectedValue(new Error("db push failed"));
+			const updater = new Updater({
+				...deps,
+				beforeSwitch,
+			} as unknown as UpdaterDeps);
+
+			await expect(updater.apply("1.2.1")).rejects.toThrow("db push failed");
+
+			expect(deps.versions.switchTo).not.toHaveBeenCalled();
+			expect(deps.startProcess).toHaveBeenCalledTimes(1);
+		});
+
 		it("探活成功后通知成功切换版本和 previous", async () => {
 			const deps = makeDeps();
 			deps.versions.currentVersion.mockResolvedValue("1.1.0");

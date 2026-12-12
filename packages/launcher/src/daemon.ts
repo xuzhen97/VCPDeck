@@ -620,21 +620,10 @@ export class Daemon {
 		process.exit(0);
 	}
 
-	/** 更新流程：preStart 钩子 → stop/switch/start/probe/回退 */
+	/** 更新流程：stop → preStart（迁移）→ switch/start/probe/回退 */
 	private async applyUpdate(version: string): Promise<void> {
 		// apply 全程保留 pendingVersion，避免启动补扫删除正在切换的目标。
-		const versionDir = join(this.appDir, "apps", version);
-		const manifest = readManifest(versionDir);
-		const artifact = manifest?.artifacts[this.artifact];
 		try {
-			// preStart 仅 server 构件支持（如 prisma db push）
-			const preStart =
-				this.artifact === "server"
-					? manifest?.artifacts.server?.preStart
-					: undefined;
-			if (artifact && preStart) {
-				await runPreStart(preStart, join(versionDir, artifact.dir));
-			}
 			await this.updater.apply(version);
 		} finally {
 			if (this.pendingVersion === version) this.pendingVersion = null;
@@ -966,6 +955,19 @@ export class Daemon {
 			acceptsDelta: () => shouldAcceptDelta(this.appDir),
 			ensureArtifactDeps: (version) => this.ensureDepsForVersion(version),
 			validatePreparedTarget: (version) => this.validatePreparedTarget(version),
+			// preStart（如 prisma db push）必须等旧进程退出后再跑：
+			// 运行中的连接持有 SQLite 锁，迁移拿不到独占锁必然 SQLITE_BUSY。
+			beforeSwitch: async (version) => {
+				if (this.artifact !== "server") return;
+				const versionDir = join(this.appDir, "apps", version);
+				const artifact = readManifest(versionDir)?.artifacts.server;
+				if (artifact?.preStart) {
+					await runPreStart(
+						artifact.preStart,
+						join(versionDir, artifact.dir),
+					);
+				}
+			},
 			onSuccessfulApply: (version, previous) =>
 				this.onSuccessfulApply(version, previous),
 			log: this.log,
