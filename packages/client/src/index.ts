@@ -389,7 +389,10 @@ export function connect(): Socket {
 	if (tailnetBridge) {
 		setTailnetSecretBridge(tailnetBridge);
 		socket.on("ack", (payload: { event?: string }) => {
-			if (payload?.event === Events.REGISTER) tailnetBridge.onRegistered();
+			if (payload?.event === Events.REGISTER) {
+				setTailnetSecretBridge(tailnetBridge);
+				tailnetBridge.onRegistered();
+			}
 		});
 		socket.on("disconnect", () => {
 			tailnetBridge.onDisconnected();

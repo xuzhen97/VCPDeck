@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+## [0.39.7] - 2026-12-12
+
+### Fixed
+
+- **修复 Client 断线重连后 Tailnet 密钥请求被拒绝（`TAILNET_SECRET_DENIED`）**：
+  - `@vcpdeck/client`（[`index.ts`](packages/client/src/index.ts)）在 `Events.REGISTER` 的 `ack` 回调中同步恢复 `setTailnetSecretBridge(tailnetBridge)`，解决此前 `disconnect` 将模块级 `secretBridge` 置空后重连仅恢复内部 `registered` 状态、导致后续 `tailnet.manage` 入网请求持续报错 `TAILNET_SECRET_DENIED` 的问题。
+
 ## [0.39.6] - 2026-12-11
 
 ### Fixed
