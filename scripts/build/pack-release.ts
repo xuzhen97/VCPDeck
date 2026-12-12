@@ -1709,7 +1709,7 @@ async function main(): Promise<void> {
 		run(["pnpm", "--filter", "@vcpdeck/launcher", "build"], "Launcher 构建");
 		run(["pnpm", "--filter", "@vcpdeck/frontend", "build"], "frontend 构建");
 		run(
-			["npx", "tsx", "scripts/build/download-frp.ts", `--platform=${PLATFORMS}`],
+			["pnpm", "exec", "tsx", "scripts/build/download-frp.ts", `--platform=${PLATFORMS}`],
 			"多平台 frp 下载",
 		);
 
