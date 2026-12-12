@@ -1,6 +1,6 @@
 {
   "name": "@vcpdeck/agy-plugin",
-  "version": "0.39.6",
+  "version": "0.39.7",
   "private": true,
   "type": "module",
   "main": "./dist/mcp/server.js",
