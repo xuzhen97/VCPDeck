@@ -12,6 +12,8 @@ import type {
 	EventTargetType,
 	NackDeliveryInput,
 	PaginatedResult,
+	PreviewSubscriptionInput,
+	PreviewSubscriptionResult,
 	PruneEventsInput,
 	PruneEventsResult,
 	PublishEventInput,
@@ -261,6 +263,17 @@ export function createEventBusApi(client: Pick<VcpDeckClient, "request">) {
 			client.request<EventCatalogAnnotationInfo>(
 				"PUT",
 				"/api/event-bus/catalog/annotations",
+				input,
+				signal,
+			),
+
+		previewSubscription: (
+			input: PreviewSubscriptionInput,
+			signal?: AbortSignal,
+		) =>
+			client.request<PreviewSubscriptionResult>(
+				"POST",
+				"/api/event-bus/subscriptions/preview",
 				input,
 				signal,
 			),

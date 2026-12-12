@@ -358,7 +358,7 @@ pnpm \
 - `frp/storage` 覆盖实例/映射表格与过滤、凭据字段脱敏、TCP/HTTP/HTTPS create、完整 Job 等待、delete、timeout、JSON 和后端状态输出；
 - `terminal shells/list/close` 覆盖 shell 探测、会话列表 `--status` 本地过滤和关闭流程（先取详情再删除）；
 - `completions bash/powershell` 覆盖命令树与环境名嵌入、配置缺失降级、未知类型拒绝和用法输出；
-- `event emit/list/get/sub/deliveries/pull/ack/nack/replay`（[ADR-0080](../adr/0080-domain-event-bus.md)）覆盖领域事件发布、订阅规则 CRUD/启停、Pull 队列拉取、ACK/NACK 与死信重放，复用意图一致的 CLI Key / Bearer 环境鉴权与 `--json` 输出。
+- `event emit/list/get/sub/deliveries/pull/ack/nack/replay`（[ADR-0080](../adr/0080-domain-event-bus.md)、[ADR-0082](../adr/0082-event-bus-notification-consumer.md)）覆盖领域事件发布、订阅规则 CRUD/启停、Pull 队列拉取、ACK/NACK 与死信重放，复用意图一致的 CLI Key / Bearer 环境鉴权与 `--json` 输出。其中 `vcpdeck event sub create --target notification` 支持 `--channel`、`--level`、`--title-template`、`--body-template`、`--maps`（内联 JSON 或 `@path` 文件）、`--tags`、`--click-url-template`、`--markdown`、`--skip-if-empty-body`；`vcpdeck event sub preview [--event-id <id> | --sample-event <json>]` 支持本地试跑匹配与模板渲染预览。
 
 补更相关命令的可见性与人工兜底：
 

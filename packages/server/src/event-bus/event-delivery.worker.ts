@@ -7,10 +7,12 @@ import {
 } from "@nestjs/common";
 import type {
 	A2aAgentTargetConfig,
+	NotificationTargetConfig,
 	WebhookTargetConfig,
 } from "@vcpdeck/shared";
 import { PrismaService } from "../prisma/prisma.service.js";
 import { A2aDispatcher } from "./dispatchers/a2a.dispatcher.js";
+import { NotificationDispatcher } from "./dispatchers/notification.dispatcher.js";
 import { WebhookDispatcher } from "./dispatchers/webhook.dispatcher.js";
 import {
 	EventBusService,
@@ -39,10 +41,12 @@ export class EventDeliveryWorker implements OnModuleInit, OnModuleDestroy {
 		@Inject(WebhookDispatcher)
 		private readonly webhookDispatcher: WebhookDispatcher,
 		@Optional()
+		@Inject(NotificationDispatcher)
+		private readonly notificationDispatcher?: NotificationDispatcher,
+		@Optional()
 		@Inject(EventProbesService)
 		private readonly probes?: EventProbesService,
 	) {}
-
 	onModuleInit(): void {
 		this.eventBus.bindWakeWorker(() => this.scheduleWake());
 		if (process.env.VCPDECK_EVENT_BUS_DISABLE_WORKER === "1") return;
@@ -103,7 +107,7 @@ export class EventDeliveryWorker implements OnModuleInit, OnModuleDestroy {
 	async drainPushDeliveries(now = new Date()): Promise<number> {
 		const candidates = await this.prisma.eventDelivery.findMany({
 			where: {
-				targetType: { in: ["a2a_agent", "webhook"] },
+				targetType: { in: ["a2a_agent", "webhook", "notification"] },
 				status: "pending",
 				OR: [{ nextRetryAt: null }, { nextRetryAt: { lte: now } }],
 			},
@@ -216,6 +220,20 @@ export class EventDeliveryWorker implements OnModuleInit, OnModuleDestroy {
 			taskId = res.taskId;
 			summary = res.summary;
 			errorMsg = res.error;
+		} else if (item.targetType === "notification") {
+			if (!this.notificationDispatcher) {
+				errorMsg = "NotificationDispatcher not available";
+			} else {
+				const res = await this.notificationDispatcher.dispatch(
+					item.id,
+					sub.name,
+					event,
+					sub.targetConfig as NotificationTargetConfig,
+				);
+				ok = res.ok;
+				summary = res.summary;
+				errorMsg = res.error;
+			}
 		} else {
 			errorMsg = `Unsupported push targetType: ${item.targetType}`;
 		}

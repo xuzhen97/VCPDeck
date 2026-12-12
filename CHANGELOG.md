@@ -2,6 +2,16 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
+## [0.41.0] - 2026-12-12
+
+### Added
+
+- **领域事件总线原生通知消费端与模板预览（[ADR-0082](docs/adr/0082-event-bus-notification-consumer.md)）**：
+  - `@vcpdeck/shared`（[`event-bus.ts`](packages/shared/src/event-bus.ts)）新增 `targetType="notification"`、`NotificationTargetConfig`、`inIgnoreCase` 大小写无关条件操作符、`PreviewSubscriptionInput` / `PreviewSubscriptionResult` 及严格校验 parser（零 Prisma schema 变更）；
+  - `@vcpdeck/server`（[`event-matcher.ts`](packages/server/src/event-bus/event-matcher.ts)、[`notification.dispatcher.ts`](packages/server/src/event-bus/dispatchers/notification.dispatcher.ts)、[`event-bus.service.ts`](packages/server/src/event-bus/event-bus.service.ts)、[`event-bus.controller.ts`](packages/server/src/event-bus/event-bus.controller.ts)、[`event-delivery.worker.ts`](packages/server/src/event-bus/event-delivery.worker.ts)）新增零依赖无 `eval` 模板引擎（`??` 回退链、`lower`/`upper`/`trim`/`map:<tableName>`/`duration`/`time`/`time:datetime` 管道与 `{{#if}}...{{else}}...{{/if}}` 条件块）、`NotificationDispatcher`（自动映射 `level="auto"` 与 `skipIfEmptyBody` 跳过，留痕 `source="event-bus"` 并复用退避重试/冷却防抖/死信队列）及 `POST /api/event-bus/subscriptions/preview` Dry-Run 预览接口；
+  - `@vcpdeck/sdk`（[`event-bus.ts`](packages/sdk/src/event-bus.ts)）与 `@vcpdeck/cli`（[`event-bus-command.ts`](packages/cli/src/event-bus-command.ts)）新增 `previewSubscription`、`vcpdeck event sub create --target notification` 与 `vcpdeck event sub preview`；
+  - `@vcpdeck/frontend`（[`event-bus-page.tsx`](packages/frontend/src/pages/event-bus-page.tsx)）新增消息通知目标配置表单、可视化 `maps` 字典编辑器、一键预设模板（含「局域网设备上下线（MAC->人名）」）与真实事件实时预览面板。
+
 ## [0.40.0] - 2026-12-12
 
 ### Added

@@ -8,6 +8,9 @@ import type {
 	EventSeverity,
 	EventTargetConfig,
 	EventTargetType,
+	NotificationLevel,
+	NotificationTargetConfig,
+	PreviewSubscriptionInput,
 	PublishEventInput,
 	UpdateEventProbeConfigInput,
 	UpdateEventSubscriptionInput,
@@ -38,13 +41,16 @@ function eventUsage(): string {
 		"  vcpdeck event list [--domain=<d>] [--type=<t>] [--source=<src>] [--subject=<subj>]",
 		"      [--severity=info|warn|critical] [--since=<ISO>] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
 		"  vcpdeck event get <eventId> [--env=<name>] [--json]",
-		"  vcpdeck event sub list [--domain=<d>] [--target-type=a2a_agent|pull_queue|webhook] [--enabled|--disabled] [--env=<name>] [--json]",
+		"  vcpdeck event sub list [--domain=<d>] [--target-type=a2a_agent|pull_queue|webhook|notification] [--enabled|--disabled] [--env=<name>] [--json]",
 		"  vcpdeck event sub get <idOrName> [--env=<name>] [--json]",
-		"  vcpdeck event sub create <name> --topics=<a,b> --target-type=a2a_agent|pull_queue|webhook",
+		"  vcpdeck event sub create <name> --topics=<a,b> --target-type=a2a_agent|pull_queue|webhook|notification",
 		"      [--domain=<d>] [--condition=<json>] [--cooldown=<sec>] [--consecutive=<n>] [--ordered] [--max-attempts=<n>] [--disabled]",
 		"      [--agent-id=<id>] [--agent-placement-id=<id>] [--prompt=<tpl> | --prompt-file=<path>]",
-		"      [--lease=<sec>] [--url=<url>] [--secret=<sec>] [--headers=<json>] [--timeout-ms=<ms>] [--env=<name>] [--json]",
-		"  vcpdeck event sub update <idOrName> [--name=<new>] [--domain=<d>] [--topics=<a,b>] [--condition=<json>]",
+		"      [--lease=<sec>] [--url=<url>] [--secret=<sec>] [--headers=<json>] [--timeout-ms=<ms>]",
+		"      [--channel=<slug>] [--level=auto|info|warn|error|urgent] [--title-template=<tpl>] --body-template=<tpl>",
+		"      [--maps=<json|@file>] [--tags=<a,b>] [--click-url-template=<tpl>] [--markdown] [--skip-if-empty-body] [--env=<name>] [--json]",
+		"  vcpdeck event sub preview [--event-id=<id> | --sample-event=<json|@file>] [--domain=<d>] [--topics=<a,b>] [--condition=<json>]",
+		"      [--target-type=notification|a2a_agent|pull_queue|webhook] [target options...] [--env=<name>] [--json]",
 		"      [--cooldown=<sec>] [--consecutive=<n>] [--ordered|--unordered] [--max-attempts=<n>] [--enable|--disable]",
 		"      [--target-config=<json>] [--env=<name>] [--json]",
 		"  vcpdeck event sub delete <idOrName> [--env=<name>] [--json]",
@@ -158,6 +164,15 @@ const SUB_OPTION_SCHEMA = {
 		"secret",
 		"headers",
 		"timeout-ms",
+		"channel",
+		"level",
+		"title-template",
+		"body-template",
+		"maps",
+		"tags",
+		"click-url-template",
+		"event-id",
+		"sample-event",
 	],
 	boolean: [
 		"json",
@@ -167,9 +182,10 @@ const SUB_OPTION_SCHEMA = {
 		"disable",
 		"ordered",
 		"unordered",
+		"markdown",
+		"skip-if-empty-body",
 	],
 } as const;
-
 const EVENT_OPTION_SCHEMA = {
 	value: [
 		"env",
@@ -240,6 +256,100 @@ const EVENT_OPTION_SCHEMA = {
 		"register",
 	],
 } as const;
+
+async function parseJsonOrAtFile(
+	raw: string,
+	flagName: string,
+): Promise<Record<string, unknown>> {
+	const rawText = raw.startsWith("@")
+		? await readFile(raw.slice(1), "utf8")
+		: raw;
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(rawText);
+	} catch (err) {
+		throw new Error(`--${flagName} 不是合法 JSON: ${(err as Error).message}`);
+	}
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+		throw new Error(`--${flagName} 必须是 JSON 对象`);
+	}
+	return parsed as Record<string, unknown>;
+}
+
+async function resolveTargetConfig(
+	targetType: EventTargetType,
+	options: Record<string, string | true>,
+): Promise<EventTargetConfig> {
+	const explicitTargetConfig = await parseJsonObjectOption(
+		options,
+		"target-config",
+	);
+	if (explicitTargetConfig) {
+		return explicitTargetConfig as unknown as EventTargetConfig;
+	}
+	if (targetType === "a2a_agent") {
+		const promptFile = stringOption(options, "prompt-file");
+		const promptTemplate = promptFile
+			? await readFile(promptFile, "utf8")
+			: stringOption(options, "prompt");
+		if (!promptTemplate) {
+			throw new Error("a2a_agent 订阅必须提供 --prompt=<tpl> 或 --prompt-file=<path>");
+		}
+		return {
+			agentId: stringOption(options, "agent-id"),
+			agentPlacementId: stringOption(options, "agent-placement-id"),
+			promptTemplate,
+		};
+	}
+	if (targetType === "pull_queue") {
+		return {
+			leaseSec: parseIntOption(options, "lease"),
+		};
+	}
+	if (targetType === "webhook") {
+		const url = stringOption(options, "url");
+		if (!url) throw new Error("webhook 订阅必须提供 --url=<url>");
+		const headers = (await parseJsonObjectOption(
+			options,
+			"headers",
+		)) as Record<string, string> | undefined;
+		return {
+			url,
+			secret: stringOption(options, "secret"),
+			headers,
+			timeoutMs: parseIntOption(options, "timeout-ms"),
+		};
+	}
+	if (targetType === "notification") {
+		const bodyTemplate = stringOption(options, "body-template");
+		if (!bodyTemplate) {
+			throw new Error("notification 订阅必须提供 --body-template=<tpl>（或 --target-config=<json>）");
+		}
+		const rawMaps = stringOption(options, "maps");
+		const maps = rawMaps
+			? ((await parseJsonOrAtFile(rawMaps, "maps")) as Record<
+					string,
+					Record<string, string>
+				>)
+			: undefined;
+		const config: NotificationTargetConfig = {
+			channel: stringOption(options, "channel"),
+			level: stringOption(options, "level") as
+				| NotificationLevel
+				| "auto"
+				| undefined,
+			titleTemplate: stringOption(options, "title-template"),
+			bodyTemplate,
+			tags: splitCsv(stringOption(options, "tags")),
+			clickUrlTemplate: stringOption(options, "click-url-template"),
+			...(options.markdown ? { markdown: true } : {}),
+			...(options["skip-if-empty-body"] ? { skipIfEmptyBody: true } : {}),
+			...(maps ? { maps } : {}),
+		};
+		return config;
+	}
+	throw new Error(`不支持的 targetType: ${String(targetType)}`);
+}
 
 async function runSubCommand(
 	action: string | undefined,
@@ -314,55 +424,14 @@ async function runSubCommand(
 			| EventTargetType
 			| undefined;
 		if (!targetType) {
-			throw new Error("缺少 --target-type=a2a_agent|pull_queue|webhook");
+			throw new Error("缺少 --target-type=a2a_agent|pull_queue|webhook|notification");
 		}
 
 		const condition = (await parseJsonObjectOption(
 			parsed.options,
 			"condition",
 		)) as EventCondition | undefined;
-		const explicitTargetConfig = await parseJsonObjectOption(
-			parsed.options,
-			"target-config",
-		);
-
-		let targetConfig: EventTargetConfig;
-		if (explicitTargetConfig) {
-			targetConfig = explicitTargetConfig as unknown as EventTargetConfig;
-		} else if (targetType === "a2a_agent") {
-			const promptFile = stringOption(parsed.options, "prompt-file");
-			const promptTemplate = promptFile
-				? await readFile(promptFile, "utf8")
-				: stringOption(parsed.options, "prompt");
-			if (!promptTemplate) {
-				throw new Error("a2a_agent 订阅必须提供 --prompt=<tpl> 或 --prompt-file=<path>");
-			}
-			targetConfig = {
-				agentId: stringOption(parsed.options, "agent-id"),
-				agentPlacementId: stringOption(parsed.options, "agent-placement-id"),
-				promptTemplate,
-			};
-		} else if (targetType === "pull_queue") {
-			targetConfig = {
-				leaseSec: parseIntOption(parsed.options, "lease"),
-			};
-		} else if (targetType === "webhook") {
-			const url = stringOption(parsed.options, "url");
-			if (!url) throw new Error("webhook 订阅必须提供 --url=<url>");
-			const headers = (await parseJsonObjectOption(
-				parsed.options,
-				"headers",
-			)) as Record<string, string> | undefined;
-			targetConfig = {
-				url,
-				secret: stringOption(parsed.options, "secret"),
-				headers,
-				timeoutMs: parseIntOption(parsed.options, "timeout-ms"),
-			};
-		} else {
-			throw new Error(`不支持的 targetType: ${String(targetType)}`);
-		}
-
+		const targetConfig = await resolveTargetConfig(targetType, parsed.options);
 		const input: CreateEventSubscriptionInput = {
 			name,
 			enabled: parsed.options.disabled ? false : true,
@@ -441,6 +510,55 @@ async function runSubCommand(
 		return;
 	}
 
+	if (action === "preview") {
+		const eventId = stringOption(parsed.options, "event-id");
+		const rawSampleEvent = stringOption(parsed.options, "sample-event");
+		const sampleEvent = rawSampleEvent
+			? ((await parseJsonOrAtFile(
+					rawSampleEvent,
+					"sample-event",
+				)) as PreviewSubscriptionInput["sampleEvent"])
+			: undefined;
+		if (!eventId && !sampleEvent) {
+			throw new Error("用法: vcpdeck event sub preview [--event-id=<id> | --sample-event=<json|@file>] ...");
+		}
+		const targetType = (stringOption(parsed.options, "target-type") as
+			| EventTargetType
+			| undefined) ?? "notification";
+		const topicPatterns = splitCsv(stringOption(parsed.options, "topics")) ?? ["*"];
+		const condition = (await parseJsonObjectOption(
+			parsed.options,
+			"condition",
+		)) as EventCondition | undefined;
+		const targetConfig = await resolveTargetConfig(targetType, parsed.options);
+		const result = await client.eventBus.previewSubscription({
+			...(eventId ? { eventId } : {}),
+			...(sampleEvent ? { sampleEvent } : {}),
+			domain: stringOption(parsed.options, "domain"),
+			topicPatterns,
+			condition,
+			targetType,
+			targetConfig,
+		});
+		if (asJson) {
+			log(JSON.stringify(result, null, 2));
+			return;
+		}
+		log(
+			`匹配结果: ${result.matched ? "MATCHED" : "NOT MATCHED"} (domain=${result.domainMatched}, topic=${result.topicMatched}, condition=${result.conditionMatched})`,
+		);
+		if (result.renderedNotification) {
+			const n = result.renderedNotification;
+			log(`通知渠道: ${n.channel} | 级别: ${n.level}${n.skipped ? " | [SKIPPED: empty body]" : ""}`);
+			if (n.title) log(`标题: ${n.title}`);
+			log(`正文: ${n.body}`);
+			if (n.tags?.length) log(`标签: ${n.tags.join(", ")}`);
+			if (n.clickUrl) log(`跳转: ${n.clickUrl}`);
+		} else if (result.renderedPrompt !== undefined) {
+			log(`渲染 Prompt: ${result.renderedPrompt}`);
+		}
+		return;
+	}
 	throw new Error(`未知 event sub 子命令: ${action}\n\n${eventUsage()}`);
 }
 

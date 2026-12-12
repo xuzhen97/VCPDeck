@@ -40,7 +40,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.40.0";
+    exports2.VERSION = "0.41.0";
   }
 });
 
@@ -7249,498 +7249,6 @@ ${cleanUser}` : envelope;
   }
 });
 
-// ../shared/dist/event-bus.js
-var require_event_bus = __commonJS({
-  "../shared/dist/event-bus.js"(exports2) {
-    "use strict";
-    Object.defineProperty(exports2, "__esModule", { value: true });
-    exports2.EVENT_CATALOG_TARGET_TYPES = exports2.EVENT_PROBE_CLIENT_SCOPES = exports2.EventBusProtocolError = exports2.EVENT_BUS_ERROR_CODES = exports2.EVENT_BUS_LIMITS = exports2.EVENT_DELIVERY_STATUSES = exports2.EVENT_TARGET_TYPES = exports2.EVENT_SEVERITIES = void 0;
-    exports2.isEventSeverity = isEventSeverity;
-    exports2.isEventTargetType = isEventTargetType;
-    exports2.isEventDeliveryStatus = isEventDeliveryStatus;
-    exports2.parsePublishEventInput = parsePublishEventInput;
-    exports2.parseTargetConfig = parseTargetConfig;
-    exports2.parseCreateEventSubscriptionInput = parseCreateEventSubscriptionInput;
-    exports2.parseUpdateEventSubscriptionInput = parseUpdateEventSubscriptionInput;
-    exports2.parsePullEventsInput = parsePullEventsInput;
-    exports2.parseAckDeliveryInput = parseAckDeliveryInput;
-    exports2.parseNackDeliveryInput = parseNackDeliveryInput;
-    exports2.isEventProbeClientScope = isEventProbeClientScope;
-    exports2.parseUpdateEventProbeConfigInput = parseUpdateEventProbeConfigInput;
-    exports2.parsePruneEventsInput = parsePruneEventsInput;
-    exports2.isEventCatalogTargetType = isEventCatalogTargetType;
-    exports2.parseUpsertEventAnnotationInput = parseUpsertEventAnnotationInput;
-    exports2.EVENT_SEVERITIES = ["info", "warn", "critical"];
-    exports2.EVENT_TARGET_TYPES = [
-      "a2a_agent",
-      "pull_queue",
-      "webhook"
-    ];
-    exports2.EVENT_DELIVERY_STATUSES = [
-      "pending",
-      "leased",
-      "running",
-      "acked",
-      "failed",
-      "dead"
-    ];
-    exports2.EVENT_BUS_LIMITS = {
-      DOMAIN_MAX_LENGTH: 64,
-      TYPE_MAX_LENGTH: 128,
-      SOURCE_MAX_LENGTH: 128,
-      SUBJECT_MAX_LENGTH: 256,
-      DEDUPE_KEY_MAX_LENGTH: 256,
-      IDEMPOTENCY_KEY_MAX_LENGTH: 128,
-      SUBSCRIPTION_NAME_MAX_LENGTH: 64,
-      TOPIC_PATTERNS_MAX: 32,
-      PAYLOAD_MAX_BYTES: 64 * 1024,
-      MAX_HOP_COUNT: 3,
-      PULL_LIMIT_DEFAULT: 10,
-      PULL_LIMIT_MAX: 50,
-      LEASE_SEC_DEFAULT: 60,
-      LEASE_SEC_MIN: 5,
-      LEASE_SEC_MAX: 3600,
-      COOLDOWN_SEC_MAX: 86400 * 7,
-      CONSECUTIVE_HITS_MAX: 100,
-      MAX_ATTEMPTS_MIN: 1,
-      MAX_ATTEMPTS_MAX: 20,
-      WEBHOOK_TIMEOUT_MS_DEFAULT: 1e4,
-      WEBHOOK_TIMEOUT_MS_MIN: 1e3,
-      WEBHOOK_TIMEOUT_MS_MAX: 6e4
-    };
-    exports2.EVENT_BUS_ERROR_CODES = [
-      "EVENT_BUS_INVALID_INPUT",
-      "EVENT_SUBSCRIPTION_NOT_FOUND",
-      "EVENT_SUBSCRIPTION_CONFLICT",
-      "EVENT_SUBSCRIPTION_TYPE_MISMATCH",
-      "EVENT_DELIVERY_NOT_FOUND",
-      "EVENT_DELIVERY_STATE_INVALID",
-      "EVENT_NOT_FOUND"
-    ];
-    var EventBusProtocolError = class extends Error {
-      code;
-      constructor(message, code = "EVENT_BUS_INVALID_INPUT") {
-        super(message);
-        this.name = "EventBusProtocolError";
-        this.code = code;
-      }
-    };
-    exports2.EventBusProtocolError = EventBusProtocolError;
-    exports2.EVENT_PROBE_CLIENT_SCOPES = [
-      "all",
-      "whitelist",
-      "blacklist"
-    ];
-    exports2.EVENT_CATALOG_TARGET_TYPES = ["domain", "source", "type"];
-    var DOMAIN_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-    var SUBSCRIPTION_DOMAIN_RE = /^(\*|[a-z0-9][a-z0-9._-]{0,63})$/;
-    var TYPE_RE = /^[a-z0-9][a-z0-9._:-]{0,127}$/;
-    var TOPIC_PATTERN_RE = /^[a-z0-9*][a-z0-9._:*-]{0,127}$/;
-    var SUB_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-    function assertPlainObject(value2, label) {
-      if (!value2 || typeof value2 !== "object" || Array.isArray(value2)) {
-        throw new EventBusProtocolError(`${label} \u5FC5\u987B\u662F JSON \u5BF9\u8C61`);
-      }
-      return value2;
-    }
-    function reqString(value2, field, maxLength, pattern) {
-      if (typeof value2 !== "string") {
-        throw new EventBusProtocolError(`${field} \u5FC5\u987B\u662F\u975E\u7A7A\u5B57\u7B26\u4E32`);
-      }
-      const trimmed = value2.trim();
-      if (trimmed.length < 1 || trimmed.length > maxLength) {
-        throw new EventBusProtocolError(`${field} \u957F\u5EA6\u5FC5\u987B\u5728 1\u2013${maxLength} \u4E4B\u95F4`);
-      }
-      if (pattern && !pattern.test(trimmed)) {
-        throw new EventBusProtocolError(`${field} \u683C\u5F0F\u65E0\u6548: ${trimmed}`);
-      }
-      return trimmed;
-    }
-    function optString(value2, field, maxLength, pattern) {
-      if (value2 === void 0 || value2 === null || value2 === "")
-        return void 0;
-      return reqString(value2, field, maxLength, pattern);
-    }
-    function optInt(value2, field, min, max) {
-      if (value2 === void 0 || value2 === null)
-        return void 0;
-      if (typeof value2 !== "number" || !Number.isInteger(value2) || value2 < min || value2 > max) {
-        throw new EventBusProtocolError(`${field} \u5FC5\u987B\u662F ${min}\u2013${max} \u7684\u6574\u6570`);
-      }
-      return value2;
-    }
-    function isEventSeverity(value2) {
-      return typeof value2 === "string" && exports2.EVENT_SEVERITIES.includes(value2);
-    }
-    function isEventTargetType(value2) {
-      return typeof value2 === "string" && exports2.EVENT_TARGET_TYPES.includes(value2);
-    }
-    function isEventDeliveryStatus(value2) {
-      return typeof value2 === "string" && exports2.EVENT_DELIVERY_STATUSES.includes(value2);
-    }
-    function parsePublishEventInput(value2) {
-      const input = assertPlainObject(value2, "\u4E8B\u4EF6\u53D1\u5E03\u8BF7\u6C42");
-      const domain = optString(input.domain, "domain", exports2.EVENT_BUS_LIMITS.DOMAIN_MAX_LENGTH, DOMAIN_RE) ?? "default";
-      const type = reqString(input.type, "type", exports2.EVENT_BUS_LIMITS.TYPE_MAX_LENGTH, TYPE_RE);
-      const source = reqString(input.source, "source", exports2.EVENT_BUS_LIMITS.SOURCE_MAX_LENGTH);
-      let severity = "info";
-      if (input.severity !== void 0) {
-        if (!isEventSeverity(input.severity)) {
-          throw new EventBusProtocolError(`severity \u5FC5\u987B\u662F ${exports2.EVENT_SEVERITIES.join(" / ")}`);
-        }
-        severity = input.severity;
-      }
-      const subject = optString(input.subject, "subject", exports2.EVENT_BUS_LIMITS.SUBJECT_MAX_LENGTH);
-      const dedupeKey = optString(input.dedupeKey, "dedupeKey", exports2.EVENT_BUS_LIMITS.DEDUPE_KEY_MAX_LENGTH);
-      const idempotencyKey = optString(input.idempotencyKey, "idempotencyKey", exports2.EVENT_BUS_LIMITS.IDEMPOTENCY_KEY_MAX_LENGTH);
-      const correlationId = optString(input.correlationId, "correlationId", 128);
-      const causationId = optString(input.causationId, "causationId", 128);
-      const hopCount = optInt(input.hopCount, "hopCount", 0, 16) ?? 0;
-      let payload = {};
-      if (input.payload !== void 0) {
-        payload = assertPlainObject(input.payload, "payload");
-        const serialized = JSON.stringify(payload);
-        if (serialized.length > exports2.EVENT_BUS_LIMITS.PAYLOAD_MAX_BYTES) {
-          throw new EventBusProtocolError(`payload \u4F53\u79EF\u8D85\u8FC7\u4E0A\u9650 ${exports2.EVENT_BUS_LIMITS.PAYLOAD_MAX_BYTES} \u5B57\u8282`);
-        }
-      }
-      let occurredAt;
-      if (input.occurredAt !== void 0 && input.occurredAt !== null) {
-        if (typeof input.occurredAt !== "string") {
-          throw new EventBusProtocolError("occurredAt \u5FC5\u987B\u662F ISO \u65F6\u95F4\u5B57\u7B26\u4E32");
-        }
-        const ts = Date.parse(input.occurredAt);
-        if (Number.isNaN(ts)) {
-          throw new EventBusProtocolError("occurredAt \u4E0D\u662F\u5408\u6CD5\u7684\u65F6\u95F4\u5B57\u7B26\u4E32");
-        }
-        occurredAt = new Date(ts).toISOString();
-      }
-      return {
-        domain,
-        type,
-        source,
-        severity,
-        ...subject !== void 0 ? { subject } : {},
-        ...dedupeKey !== void 0 ? { dedupeKey } : {},
-        ...idempotencyKey !== void 0 ? { idempotencyKey } : {},
-        ...correlationId !== void 0 ? { correlationId } : {},
-        ...causationId !== void 0 ? { causationId } : {},
-        hopCount,
-        payload,
-        ...occurredAt !== void 0 ? { occurredAt } : {}
-      };
-    }
-    function parseTopicPatterns(value2) {
-      if (!Array.isArray(value2) || value2.length === 0) {
-        throw new EventBusProtocolError("topicPatterns \u5FC5\u987B\u662F\u975E\u7A7A\u5B57\u7B26\u4E32\u6570\u7EC4");
-      }
-      if (value2.length > exports2.EVENT_BUS_LIMITS.TOPIC_PATTERNS_MAX) {
-        throw new EventBusProtocolError(`topicPatterns \u6570\u91CF\u4E0D\u5F97\u8D85\u8FC7 ${exports2.EVENT_BUS_LIMITS.TOPIC_PATTERNS_MAX}`);
-      }
-      const out = [];
-      const seen = /* @__PURE__ */ new Set();
-      for (const item of value2) {
-        const p = reqString(item, "topicPatterns[]", exports2.EVENT_BUS_LIMITS.TYPE_MAX_LENGTH, TOPIC_PATTERN_RE);
-        if (!seen.has(p)) {
-          seen.add(p);
-          out.push(p);
-        }
-      }
-      return out;
-    }
-    function parseCondition(value2) {
-      if (value2 === void 0 || value2 === null)
-        return {};
-      const obj = assertPlainObject(value2, "condition");
-      const serialized = JSON.stringify(obj);
-      if (serialized.length > 8192) {
-        throw new EventBusProtocolError("condition \u4F53\u79EF\u8D85\u8FC7 8192 \u5B57\u8282\u4E0A\u9650");
-      }
-      return obj;
-    }
-    function parseTargetConfig(targetType, value2) {
-      const cfg = assertPlainObject(value2 ?? {}, "targetConfig");
-      if (targetType === "a2a_agent") {
-        const agentId = optString(cfg.agentId, "targetConfig.agentId", 128);
-        const agentPlacementId = optString(cfg.agentPlacementId, "targetConfig.agentPlacementId", 128);
-        if (!agentId && !agentPlacementId) {
-          throw new EventBusProtocolError("a2a_agent \u8BA2\u9605\u5FC5\u987B\u6307\u5B9A agentId \u6216 agentPlacementId");
-        }
-        const promptTemplate = reqString(cfg.promptTemplate, "targetConfig.promptTemplate", 8192);
-        return {
-          ...agentId ? { agentId } : {},
-          ...agentPlacementId ? { agentPlacementId } : {},
-          promptTemplate
-        };
-      }
-      if (targetType === "pull_queue") {
-        const leaseSec = optInt(cfg.leaseSec, "targetConfig.leaseSec", exports2.EVENT_BUS_LIMITS.LEASE_SEC_MIN, exports2.EVENT_BUS_LIMITS.LEASE_SEC_MAX);
-        return { ...leaseSec !== void 0 ? { leaseSec } : {} };
-      }
-      const url2 = reqString(cfg.url, "targetConfig.url", 2048);
-      let parsedUrl;
-      try {
-        parsedUrl = new URL(url2);
-      } catch {
-        throw new EventBusProtocolError("targetConfig.url \u4E0D\u662F\u5408\u6CD5 URL");
-      }
-      if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
-        throw new EventBusProtocolError("targetConfig.url \u4EC5\u652F\u6301 http/https");
-      }
-      const secret = optString(cfg.secret, "targetConfig.secret", 256);
-      const timeoutMs = optInt(cfg.timeoutMs, "targetConfig.timeoutMs", exports2.EVENT_BUS_LIMITS.WEBHOOK_TIMEOUT_MS_MIN, exports2.EVENT_BUS_LIMITS.WEBHOOK_TIMEOUT_MS_MAX);
-      let headers;
-      if (cfg.headers !== void 0) {
-        const raw = assertPlainObject(cfg.headers, "targetConfig.headers");
-        headers = {};
-        for (const [k, v] of Object.entries(raw)) {
-          if (typeof v !== "string") {
-            throw new EventBusProtocolError(`targetConfig.headers.${k} \u5FC5\u987B\u662F\u5B57\u7B26\u4E32`);
-          }
-          headers[k] = v;
-        }
-      }
-      return {
-        url: url2,
-        ...secret ? { secret } : {},
-        ...headers ? { headers } : {},
-        ...timeoutMs !== void 0 ? { timeoutMs } : {}
-      };
-    }
-    function parseCreateEventSubscriptionInput(value2) {
-      const input = assertPlainObject(value2, "\u521B\u5EFA\u8BA2\u9605\u8BF7\u6C42");
-      const name = reqString(input.name, "name", exports2.EVENT_BUS_LIMITS.SUBSCRIPTION_NAME_MAX_LENGTH, SUB_NAME_RE);
-      if (!isEventTargetType(input.targetType)) {
-        throw new EventBusProtocolError(`targetType \u5FC5\u987B\u662F ${exports2.EVENT_TARGET_TYPES.join(" / ")}`);
-      }
-      const domain = optString(input.domain, "domain", exports2.EVENT_BUS_LIMITS.DOMAIN_MAX_LENGTH, SUBSCRIPTION_DOMAIN_RE) ?? "*";
-      const topicPatterns = parseTopicPatterns(input.topicPatterns);
-      const condition = parseCondition(input.condition);
-      const cooldownSec = optInt(input.cooldownSec, "cooldownSec", 0, exports2.EVENT_BUS_LIMITS.COOLDOWN_SEC_MAX) ?? 0;
-      const consecutiveHits = optInt(input.consecutiveHits, "consecutiveHits", 1, exports2.EVENT_BUS_LIMITS.CONSECUTIVE_HITS_MAX) ?? 1;
-      const maxAttempts = optInt(input.maxAttempts, "maxAttempts", exports2.EVENT_BUS_LIMITS.MAX_ATTEMPTS_MIN, exports2.EVENT_BUS_LIMITS.MAX_ATTEMPTS_MAX) ?? 5;
-      const enabled = input.enabled === void 0 ? true : Boolean(input.enabled);
-      const orderedBySubject = input.orderedBySubject === void 0 ? false : Boolean(input.orderedBySubject);
-      const targetConfig = parseTargetConfig(input.targetType, input.targetConfig);
-      return {
-        name,
-        enabled,
-        domain,
-        topicPatterns,
-        condition,
-        cooldownSec,
-        consecutiveHits,
-        orderedBySubject,
-        targetType: input.targetType,
-        targetConfig,
-        maxAttempts
-      };
-    }
-    function parseUpdateEventSubscriptionInput(value2, existingTargetType) {
-      const input = assertPlainObject(value2, "\u66F4\u65B0\u8BA2\u9605\u8BF7\u6C42");
-      const out = {};
-      if (input.name !== void 0) {
-        out.name = reqString(input.name, "name", exports2.EVENT_BUS_LIMITS.SUBSCRIPTION_NAME_MAX_LENGTH, SUB_NAME_RE);
-      }
-      if (input.enabled !== void 0) {
-        out.enabled = Boolean(input.enabled);
-      }
-      if (input.domain !== void 0) {
-        out.domain = reqString(input.domain, "domain", exports2.EVENT_BUS_LIMITS.DOMAIN_MAX_LENGTH, SUBSCRIPTION_DOMAIN_RE);
-      }
-      if (input.topicPatterns !== void 0) {
-        out.topicPatterns = parseTopicPatterns(input.topicPatterns);
-      }
-      if (input.condition !== void 0) {
-        out.condition = parseCondition(input.condition);
-      }
-      if (input.cooldownSec !== void 0) {
-        out.cooldownSec = optInt(input.cooldownSec, "cooldownSec", 0, exports2.EVENT_BUS_LIMITS.COOLDOWN_SEC_MAX);
-      }
-      if (input.consecutiveHits !== void 0) {
-        out.consecutiveHits = optInt(input.consecutiveHits, "consecutiveHits", 1, exports2.EVENT_BUS_LIMITS.CONSECUTIVE_HITS_MAX);
-      }
-      if (input.orderedBySubject !== void 0) {
-        out.orderedBySubject = Boolean(input.orderedBySubject);
-      }
-      if (input.maxAttempts !== void 0) {
-        out.maxAttempts = optInt(input.maxAttempts, "maxAttempts", exports2.EVENT_BUS_LIMITS.MAX_ATTEMPTS_MIN, exports2.EVENT_BUS_LIMITS.MAX_ATTEMPTS_MAX);
-      }
-      if (input.targetConfig !== void 0) {
-        out.targetConfig = parseTargetConfig(existingTargetType, input.targetConfig);
-      }
-      return out;
-    }
-    function parsePullEventsInput(value2) {
-      if (value2 === void 0 || value2 === null)
-        return {};
-      const input = assertPlainObject(value2, "\u62C9\u53D6\u4E8B\u4EF6\u8BF7\u6C42");
-      const limit = optInt(input.limit, "limit", 1, exports2.EVENT_BUS_LIMITS.PULL_LIMIT_MAX);
-      const leaseSec = optInt(input.leaseSec, "leaseSec", exports2.EVENT_BUS_LIMITS.LEASE_SEC_MIN, exports2.EVENT_BUS_LIMITS.LEASE_SEC_MAX);
-      const consumer = optString(input.consumer, "consumer", 128);
-      return {
-        ...limit !== void 0 ? { limit } : {},
-        ...leaseSec !== void 0 ? { leaseSec } : {},
-        ...consumer !== void 0 ? { consumer } : {}
-      };
-    }
-    function parseAckDeliveryInput(value2) {
-      if (value2 === void 0 || value2 === null)
-        return {};
-      const input = assertPlainObject(value2, "ACK \u8BF7\u6C42");
-      const summary = optString(input.summary, "summary", 2e3);
-      return { ...summary !== void 0 ? { summary } : {} };
-    }
-    function parseNackDeliveryInput(value2) {
-      if (value2 === void 0 || value2 === null)
-        return {};
-      const input = assertPlainObject(value2, "NACK \u8BF7\u6C42");
-      const error = optString(input.error, "error", 2e3);
-      const retryAfterSec = optInt(input.retryAfterSec, "retryAfterSec", 0, 86400);
-      const dead = input.dead === void 0 ? void 0 : Boolean(input.dead);
-      return {
-        ...error !== void 0 ? { error } : {},
-        ...retryAfterSec !== void 0 ? { retryAfterSec } : {},
-        ...dead !== void 0 ? { dead } : {}
-      };
-    }
-    function isEventProbeClientScope(value2) {
-      return typeof value2 === "string" && exports2.EVENT_PROBE_CLIENT_SCOPES.includes(value2);
-    }
-    function parseUpdateEventProbeConfigInput(value2) {
-      const input = assertPlainObject(value2, "\u66F4\u65B0\u76D1\u63A7\u63A2\u9488\u914D\u7F6E\u8BF7\u6C42");
-      const out = {};
-      if (input.enabled !== void 0)
-        out.enabled = Boolean(input.enabled);
-      if (input.clientLifecycleEnabled !== void 0) {
-        out.clientLifecycleEnabled = Boolean(input.clientLifecycleEnabled);
-      }
-      if (input.cpuHighEnabled !== void 0) {
-        out.cpuHighEnabled = Boolean(input.cpuHighEnabled);
-      }
-      if (input.memHighEnabled !== void 0) {
-        out.memHighEnabled = Boolean(input.memHighEnabled);
-      }
-      if (input.diskHighEnabled !== void 0) {
-        out.diskHighEnabled = Boolean(input.diskHighEnabled);
-      }
-      if (input.cpuThreshold !== void 0) {
-        out.cpuThreshold = optInt(input.cpuThreshold, "cpuThreshold", 1, 100);
-      }
-      if (input.cpuCriticalThreshold !== void 0) {
-        out.cpuCriticalThreshold = optInt(input.cpuCriticalThreshold, "cpuCriticalThreshold", 1, 100);
-      }
-      if (input.memThreshold !== void 0) {
-        out.memThreshold = optInt(input.memThreshold, "memThreshold", 1, 100);
-      }
-      if (input.memCriticalThreshold !== void 0) {
-        out.memCriticalThreshold = optInt(input.memCriticalThreshold, "memCriticalThreshold", 1, 100);
-      }
-      if (input.diskThreshold !== void 0) {
-        out.diskThreshold = optInt(input.diskThreshold, "diskThreshold", 1, 100);
-      }
-      if (input.diskCriticalThreshold !== void 0) {
-        out.diskCriticalThreshold = optInt(input.diskCriticalThreshold, "diskCriticalThreshold", 1, 100);
-      }
-      if (input.diskMinTotalMB !== void 0) {
-        out.diskMinTotalMB = optInt(input.diskMinTotalMB, "diskMinTotalMB", 0, 1e8);
-      }
-      if (input.diskIgnoreMounts !== void 0) {
-        if (!Array.isArray(input.diskIgnoreMounts)) {
-          throw new EventBusProtocolError("diskIgnoreMounts \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6570\u7EC4");
-        }
-        const seen = /* @__PURE__ */ new Set();
-        const mounts = [];
-        for (const raw of input.diskIgnoreMounts) {
-          const m = reqString(raw, "diskIgnoreMounts[]", 256);
-          if (!seen.has(m)) {
-            seen.add(m);
-            mounts.push(m);
-          }
-        }
-        out.diskIgnoreMounts = mounts;
-      }
-      if (input.diskRearmCooldownSec !== void 0) {
-        out.diskRearmCooldownSec = optInt(input.diskRearmCooldownSec, "diskRearmCooldownSec", 0, 86400 * 30);
-      }
-      if (input.hysteresisPercent !== void 0) {
-        out.hysteresisPercent = optInt(input.hysteresisPercent, "hysteresisPercent", 0, 50);
-      }
-      if (input.rearmCooldownSec !== void 0) {
-        out.rearmCooldownSec = optInt(input.rearmCooldownSec, "rearmCooldownSec", 0, 86400 * 7);
-      }
-      if (input.emitRecovered !== void 0) {
-        out.emitRecovered = Boolean(input.emitRecovered);
-      }
-      if (input.clientScope !== void 0) {
-        if (!isEventProbeClientScope(input.clientScope)) {
-          throw new EventBusProtocolError(`clientScope \u5FC5\u987B\u662F ${exports2.EVENT_PROBE_CLIENT_SCOPES.join(" / ")}`);
-        }
-        out.clientScope = input.clientScope;
-      }
-      if (input.clientIds !== void 0) {
-        if (!Array.isArray(input.clientIds)) {
-          throw new EventBusProtocolError("clientIds \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6570\u7EC4");
-        }
-        const seen = /* @__PURE__ */ new Set();
-        const list = [];
-        for (const raw of input.clientIds) {
-          const id = reqString(raw, "clientIds[]", 128);
-          if (!seen.has(id)) {
-            seen.add(id);
-            list.push(id);
-          }
-        }
-        out.clientIds = list;
-      }
-      if (input.systemRetentionDays !== void 0) {
-        out.systemRetentionDays = optInt(input.systemRetentionDays, "systemRetentionDays", 1, 365);
-      }
-      if (input.defaultRetentionDays !== void 0) {
-        out.defaultRetentionDays = optInt(input.defaultRetentionDays, "defaultRetentionDays", 1, 365);
-      }
-      return out;
-    }
-    function parsePruneEventsInput(value2) {
-      if (value2 === void 0 || value2 === null)
-        return {};
-      const input = assertPlainObject(value2, "\u6E05\u7406\u5386\u53F2\u4E8B\u4EF6\u8BF7\u6C42");
-      const domain = optString(input.domain, "domain", exports2.EVENT_BUS_LIMITS.DOMAIN_MAX_LENGTH, DOMAIN_RE);
-      const type = optString(input.type, "type", exports2.EVENT_BUS_LIMITS.TYPE_MAX_LENGTH, TYPE_RE);
-      const beforeDays = optInt(input.beforeDays, "beforeDays", 0, 3650);
-      return {
-        ...domain !== void 0 ? { domain } : {},
-        ...type !== void 0 ? { type } : {},
-        ...beforeDays !== void 0 ? { beforeDays } : {}
-      };
-    }
-    function isEventCatalogTargetType(value2) {
-      return typeof value2 === "string" && exports2.EVENT_CATALOG_TARGET_TYPES.includes(value2);
-    }
-    function parseUpsertEventAnnotationInput(value2) {
-      const input = assertPlainObject(value2, "\u66F4\u65B0\u76EE\u5F55\u5907\u6CE8\u8BF7\u6C42");
-      if (!isEventCatalogTargetType(input.targetType)) {
-        throw new EventBusProtocolError(`targetType \u5FC5\u987B\u662F ${exports2.EVENT_CATALOG_TARGET_TYPES.join(" / ")}`);
-      }
-      const targetKey = reqString(input.targetKey, "targetKey", 256);
-      if (typeof input.description !== "string") {
-        throw new EventBusProtocolError("description \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
-      }
-      const description = input.description.trim();
-      if (description.length > 500) {
-        throw new EventBusProtocolError("description \u957F\u5EA6\u4E0D\u5F97\u8D85\u8FC7 500 \u5B57\u7B26");
-      }
-      const keepEmpty = input.keepEmpty === void 0 ? void 0 : Boolean(input.keepEmpty);
-      return {
-        targetType: input.targetType,
-        targetKey,
-        description,
-        ...keepEmpty !== void 0 ? { keepEmpty } : {}
-      };
-    }
-  }
-});
-
 // ../shared/dist/notification.js
 var require_notification = __commonJS({
   "../shared/dist/notification.js"(exports2) {
@@ -8122,6 +7630,631 @@ var require_notification = __commonJS({
         }
       }
       return result;
+    }
+  }
+});
+
+// ../shared/dist/event-bus.js
+var require_event_bus = __commonJS({
+  "../shared/dist/event-bus.js"(exports2) {
+    "use strict";
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.EVENT_CATALOG_TARGET_TYPES = exports2.EVENT_PROBE_CLIENT_SCOPES = exports2.EventBusProtocolError = exports2.EVENT_BUS_ERROR_CODES = exports2.EVENT_BUS_LIMITS = exports2.EVENT_DELIVERY_STATUSES = exports2.EVENT_TARGET_TYPES = exports2.EVENT_SEVERITIES = void 0;
+    exports2.isEventSeverity = isEventSeverity;
+    exports2.isEventTargetType = isEventTargetType;
+    exports2.isEventDeliveryStatus = isEventDeliveryStatus;
+    exports2.parsePublishEventInput = parsePublishEventInput;
+    exports2.parseTargetConfig = parseTargetConfig;
+    exports2.parseCreateEventSubscriptionInput = parseCreateEventSubscriptionInput;
+    exports2.parseUpdateEventSubscriptionInput = parseUpdateEventSubscriptionInput;
+    exports2.parsePreviewSubscriptionInput = parsePreviewSubscriptionInput;
+    exports2.parsePullEventsInput = parsePullEventsInput;
+    exports2.parseAckDeliveryInput = parseAckDeliveryInput;
+    exports2.parseNackDeliveryInput = parseNackDeliveryInput;
+    exports2.isEventProbeClientScope = isEventProbeClientScope;
+    exports2.parseUpdateEventProbeConfigInput = parseUpdateEventProbeConfigInput;
+    exports2.parsePruneEventsInput = parsePruneEventsInput;
+    exports2.isEventCatalogTargetType = isEventCatalogTargetType;
+    exports2.parseUpsertEventAnnotationInput = parseUpsertEventAnnotationInput;
+    var notification_js_1 = require_notification();
+    exports2.EVENT_SEVERITIES = ["info", "warn", "critical"];
+    exports2.EVENT_TARGET_TYPES = [
+      "a2a_agent",
+      "pull_queue",
+      "webhook",
+      "notification"
+    ];
+    exports2.EVENT_DELIVERY_STATUSES = [
+      "pending",
+      "leased",
+      "running",
+      "acked",
+      "failed",
+      "dead"
+    ];
+    exports2.EVENT_BUS_LIMITS = {
+      DOMAIN_MAX_LENGTH: 64,
+      TYPE_MAX_LENGTH: 128,
+      SOURCE_MAX_LENGTH: 128,
+      SUBJECT_MAX_LENGTH: 256,
+      DEDUPE_KEY_MAX_LENGTH: 256,
+      IDEMPOTENCY_KEY_MAX_LENGTH: 128,
+      SUBSCRIPTION_NAME_MAX_LENGTH: 64,
+      TOPIC_PATTERNS_MAX: 32,
+      PAYLOAD_MAX_BYTES: 64 * 1024,
+      MAX_HOP_COUNT: 3,
+      PULL_LIMIT_DEFAULT: 10,
+      PULL_LIMIT_MAX: 50,
+      LEASE_SEC_DEFAULT: 60,
+      LEASE_SEC_MIN: 5,
+      LEASE_SEC_MAX: 3600,
+      COOLDOWN_SEC_MAX: 86400 * 7,
+      CONSECUTIVE_HITS_MAX: 100,
+      MAX_ATTEMPTS_MIN: 1,
+      MAX_ATTEMPTS_MAX: 20,
+      WEBHOOK_TIMEOUT_MS_DEFAULT: 1e4,
+      WEBHOOK_TIMEOUT_MS_MIN: 1e3,
+      WEBHOOK_TIMEOUT_MS_MAX: 6e4,
+      NOTIFICATION_TITLE_TEMPLATE_MAX_LENGTH: 512,
+      NOTIFICATION_BODY_TEMPLATE_MAX_LENGTH: 8192,
+      NOTIFICATION_CLICK_URL_TEMPLATE_MAX_LENGTH: 2048,
+      NOTIFICATION_MAPS_MAX_TABLES: 16,
+      NOTIFICATION_MAPS_MAX_ENTRIES_PER_TABLE: 256,
+      NOTIFICATION_TAGS_MAX: 16,
+      CONDITION_IN_MAX_ITEMS: 128
+    };
+    exports2.EVENT_BUS_ERROR_CODES = [
+      "EVENT_BUS_INVALID_INPUT",
+      "EVENT_SUBSCRIPTION_NOT_FOUND",
+      "EVENT_SUBSCRIPTION_CONFLICT",
+      "EVENT_SUBSCRIPTION_TYPE_MISMATCH",
+      "EVENT_DELIVERY_NOT_FOUND",
+      "EVENT_DELIVERY_STATE_INVALID",
+      "EVENT_NOT_FOUND"
+    ];
+    var EventBusProtocolError = class extends Error {
+      code;
+      constructor(message, code = "EVENT_BUS_INVALID_INPUT") {
+        super(message);
+        this.name = "EventBusProtocolError";
+        this.code = code;
+      }
+    };
+    exports2.EventBusProtocolError = EventBusProtocolError;
+    exports2.EVENT_PROBE_CLIENT_SCOPES = [
+      "all",
+      "whitelist",
+      "blacklist"
+    ];
+    exports2.EVENT_CATALOG_TARGET_TYPES = ["domain", "source", "type"];
+    var DOMAIN_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+    var SUBSCRIPTION_DOMAIN_RE = /^(\*|[a-z0-9][a-z0-9._-]{0,63})$/;
+    var TYPE_RE = /^[a-z0-9][a-z0-9._:-]{0,127}$/;
+    var TOPIC_PATTERN_RE = /^[a-z0-9*][a-z0-9._:*-]{0,127}$/;
+    var SUB_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+    var NOTIFICATION_MAP_TABLE_RE = /^[a-zA-Z0-9_-]{1,32}$/;
+    function assertPlainObject(value2, label) {
+      if (!value2 || typeof value2 !== "object" || Array.isArray(value2)) {
+        throw new EventBusProtocolError(`${label} \u5FC5\u987B\u662F JSON \u5BF9\u8C61`);
+      }
+      return value2;
+    }
+    function reqString(value2, field, maxLength, pattern) {
+      if (typeof value2 !== "string") {
+        throw new EventBusProtocolError(`${field} \u5FC5\u987B\u662F\u975E\u7A7A\u5B57\u7B26\u4E32`);
+      }
+      const trimmed = value2.trim();
+      if (trimmed.length < 1 || trimmed.length > maxLength) {
+        throw new EventBusProtocolError(`${field} \u957F\u5EA6\u5FC5\u987B\u5728 1\u2013${maxLength} \u4E4B\u95F4`);
+      }
+      if (pattern && !pattern.test(trimmed)) {
+        throw new EventBusProtocolError(`${field} \u683C\u5F0F\u65E0\u6548: ${trimmed}`);
+      }
+      return trimmed;
+    }
+    function optString(value2, field, maxLength, pattern) {
+      if (value2 === void 0 || value2 === null || value2 === "")
+        return void 0;
+      return reqString(value2, field, maxLength, pattern);
+    }
+    function optInt(value2, field, min, max) {
+      if (value2 === void 0 || value2 === null)
+        return void 0;
+      if (typeof value2 !== "number" || !Number.isInteger(value2) || value2 < min || value2 > max) {
+        throw new EventBusProtocolError(`${field} \u5FC5\u987B\u662F ${min}\u2013${max} \u7684\u6574\u6570`);
+      }
+      return value2;
+    }
+    function isEventSeverity(value2) {
+      return typeof value2 === "string" && exports2.EVENT_SEVERITIES.includes(value2);
+    }
+    function isEventTargetType(value2) {
+      return typeof value2 === "string" && exports2.EVENT_TARGET_TYPES.includes(value2);
+    }
+    function isEventDeliveryStatus(value2) {
+      return typeof value2 === "string" && exports2.EVENT_DELIVERY_STATUSES.includes(value2);
+    }
+    function parsePublishEventInput(value2) {
+      const input = assertPlainObject(value2, "\u4E8B\u4EF6\u53D1\u5E03\u8BF7\u6C42");
+      const domain = optString(input.domain, "domain", exports2.EVENT_BUS_LIMITS.DOMAIN_MAX_LENGTH, DOMAIN_RE) ?? "default";
+      const type = reqString(input.type, "type", exports2.EVENT_BUS_LIMITS.TYPE_MAX_LENGTH, TYPE_RE);
+      const source = reqString(input.source, "source", exports2.EVENT_BUS_LIMITS.SOURCE_MAX_LENGTH);
+      let severity = "info";
+      if (input.severity !== void 0) {
+        if (!isEventSeverity(input.severity)) {
+          throw new EventBusProtocolError(`severity \u5FC5\u987B\u662F ${exports2.EVENT_SEVERITIES.join(" / ")}`);
+        }
+        severity = input.severity;
+      }
+      const subject = optString(input.subject, "subject", exports2.EVENT_BUS_LIMITS.SUBJECT_MAX_LENGTH);
+      const dedupeKey = optString(input.dedupeKey, "dedupeKey", exports2.EVENT_BUS_LIMITS.DEDUPE_KEY_MAX_LENGTH);
+      const idempotencyKey = optString(input.idempotencyKey, "idempotencyKey", exports2.EVENT_BUS_LIMITS.IDEMPOTENCY_KEY_MAX_LENGTH);
+      const correlationId = optString(input.correlationId, "correlationId", 128);
+      const causationId = optString(input.causationId, "causationId", 128);
+      const hopCount = optInt(input.hopCount, "hopCount", 0, 16) ?? 0;
+      let payload = {};
+      if (input.payload !== void 0) {
+        payload = assertPlainObject(input.payload, "payload");
+        const serialized = JSON.stringify(payload);
+        if (serialized.length > exports2.EVENT_BUS_LIMITS.PAYLOAD_MAX_BYTES) {
+          throw new EventBusProtocolError(`payload \u4F53\u79EF\u8D85\u8FC7\u4E0A\u9650 ${exports2.EVENT_BUS_LIMITS.PAYLOAD_MAX_BYTES} \u5B57\u8282`);
+        }
+      }
+      let occurredAt;
+      if (input.occurredAt !== void 0 && input.occurredAt !== null) {
+        if (typeof input.occurredAt !== "string") {
+          throw new EventBusProtocolError("occurredAt \u5FC5\u987B\u662F ISO \u65F6\u95F4\u5B57\u7B26\u4E32");
+        }
+        const ts = Date.parse(input.occurredAt);
+        if (Number.isNaN(ts)) {
+          throw new EventBusProtocolError("occurredAt \u4E0D\u662F\u5408\u6CD5\u7684\u65F6\u95F4\u5B57\u7B26\u4E32");
+        }
+        occurredAt = new Date(ts).toISOString();
+      }
+      return {
+        domain,
+        type,
+        source,
+        severity,
+        ...subject !== void 0 ? { subject } : {},
+        ...dedupeKey !== void 0 ? { dedupeKey } : {},
+        ...idempotencyKey !== void 0 ? { idempotencyKey } : {},
+        ...correlationId !== void 0 ? { correlationId } : {},
+        ...causationId !== void 0 ? { causationId } : {},
+        hopCount,
+        payload,
+        ...occurredAt !== void 0 ? { occurredAt } : {}
+      };
+    }
+    function parseTopicPatterns(value2) {
+      if (!Array.isArray(value2) || value2.length === 0) {
+        throw new EventBusProtocolError("topicPatterns \u5FC5\u987B\u662F\u975E\u7A7A\u5B57\u7B26\u4E32\u6570\u7EC4");
+      }
+      if (value2.length > exports2.EVENT_BUS_LIMITS.TOPIC_PATTERNS_MAX) {
+        throw new EventBusProtocolError(`topicPatterns \u6570\u91CF\u4E0D\u5F97\u8D85\u8FC7 ${exports2.EVENT_BUS_LIMITS.TOPIC_PATTERNS_MAX}`);
+      }
+      const out = [];
+      const seen = /* @__PURE__ */ new Set();
+      for (const item of value2) {
+        const p = reqString(item, "topicPatterns[]", exports2.EVENT_BUS_LIMITS.TYPE_MAX_LENGTH, TOPIC_PATTERN_RE);
+        if (!seen.has(p)) {
+          seen.add(p);
+          out.push(p);
+        }
+      }
+      return out;
+    }
+    function parseCondition(value2) {
+      if (value2 === void 0 || value2 === null)
+        return {};
+      const obj = assertPlainObject(value2, "condition");
+      const serialized = JSON.stringify(obj);
+      if (serialized.length > 8192) {
+        throw new EventBusProtocolError("condition \u4F53\u79EF\u8D85\u8FC7 8192 \u5B57\u8282\u4E0A\u9650");
+      }
+      for (const [field, condVal] of Object.entries(obj)) {
+        if (condVal && typeof condVal === "object" && !Array.isArray(condVal) && "inIgnoreCase" in condVal) {
+          const rawList = condVal.inIgnoreCase;
+          if (!Array.isArray(rawList) || rawList.length === 0) {
+            throw new EventBusProtocolError(`condition.${field}.inIgnoreCase \u5FC5\u987B\u662F\u975E\u7A7A\u5B57\u7B26\u4E32\u6570\u7EC4`);
+          }
+          if (rawList.length > exports2.EVENT_BUS_LIMITS.CONDITION_IN_MAX_ITEMS) {
+            throw new EventBusProtocolError(`condition.${field}.inIgnoreCase \u6570\u91CF\u4E0D\u5F97\u8D85\u8FC7 ${exports2.EVENT_BUS_LIMITS.CONDITION_IN_MAX_ITEMS}`);
+          }
+          for (const item of rawList) {
+            if (typeof item !== "string" || item.trim().length === 0 || item.length > 256) {
+              throw new EventBusProtocolError(`condition.${field}.inIgnoreCase \u5143\u7D20\u5FC5\u987B\u662F 1\u2013256 \u5B57\u7B26\u7684\u975E\u7A7A\u5B57\u7B26\u4E32`);
+            }
+          }
+        }
+      }
+      return obj;
+    }
+    function parseTargetConfig(targetType, value2) {
+      const cfg = assertPlainObject(value2 ?? {}, "targetConfig");
+      if (targetType === "a2a_agent") {
+        const agentId = optString(cfg.agentId, "targetConfig.agentId", 128);
+        const agentPlacementId = optString(cfg.agentPlacementId, "targetConfig.agentPlacementId", 128);
+        if (!agentId && !agentPlacementId) {
+          throw new EventBusProtocolError("a2a_agent \u8BA2\u9605\u5FC5\u987B\u6307\u5B9A agentId \u6216 agentPlacementId");
+        }
+        const promptTemplate = reqString(cfg.promptTemplate, "targetConfig.promptTemplate", 8192);
+        return {
+          ...agentId ? { agentId } : {},
+          ...agentPlacementId ? { agentPlacementId } : {},
+          promptTemplate
+        };
+      }
+      if (targetType === "pull_queue") {
+        const leaseSec = optInt(cfg.leaseSec, "targetConfig.leaseSec", exports2.EVENT_BUS_LIMITS.LEASE_SEC_MIN, exports2.EVENT_BUS_LIMITS.LEASE_SEC_MAX);
+        return { ...leaseSec !== void 0 ? { leaseSec } : {} };
+      }
+      if (targetType === "notification") {
+        const channel = optString(cfg.channel, "targetConfig.channel", 128);
+        let level;
+        if (cfg.level !== void 0 && cfg.level !== null && cfg.level !== "") {
+          if (typeof cfg.level !== "string" || cfg.level !== "auto" && !notification_js_1.NOTIFICATION_LEVELS.includes(cfg.level)) {
+            throw new EventBusProtocolError(`targetConfig.level \u5FC5\u987B\u662F auto / ${notification_js_1.NOTIFICATION_LEVELS.join(" / ")}`);
+          }
+          level = cfg.level;
+        }
+        const titleTemplate = optString(cfg.titleTemplate, "targetConfig.titleTemplate", exports2.EVENT_BUS_LIMITS.NOTIFICATION_TITLE_TEMPLATE_MAX_LENGTH);
+        const bodyTemplate = reqString(cfg.bodyTemplate, "targetConfig.bodyTemplate", exports2.EVENT_BUS_LIMITS.NOTIFICATION_BODY_TEMPLATE_MAX_LENGTH);
+        let tags;
+        if (cfg.tags !== void 0 && cfg.tags !== null) {
+          if (!Array.isArray(cfg.tags)) {
+            throw new EventBusProtocolError("targetConfig.tags \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6570\u7EC4");
+          }
+          if (cfg.tags.length > exports2.EVENT_BUS_LIMITS.NOTIFICATION_TAGS_MAX) {
+            throw new EventBusProtocolError(`targetConfig.tags \u6570\u91CF\u4E0D\u5F97\u8D85\u8FC7 ${exports2.EVENT_BUS_LIMITS.NOTIFICATION_TAGS_MAX}`);
+          }
+          const parsedTags = [];
+          for (const item of cfg.tags) {
+            const t = reqString(item, "targetConfig.tags[]", 64);
+            if (!parsedTags.includes(t))
+              parsedTags.push(t);
+          }
+          if (parsedTags.length > 0)
+            tags = parsedTags;
+        }
+        const clickUrlTemplate = optString(cfg.clickUrlTemplate, "targetConfig.clickUrlTemplate", exports2.EVENT_BUS_LIMITS.NOTIFICATION_CLICK_URL_TEMPLATE_MAX_LENGTH);
+        const markdown = cfg.markdown === void 0 ? void 0 : Boolean(cfg.markdown);
+        const skipIfEmptyBody = cfg.skipIfEmptyBody === void 0 ? void 0 : Boolean(cfg.skipIfEmptyBody);
+        let maps;
+        if (cfg.maps !== void 0 && cfg.maps !== null) {
+          const rawMaps = assertPlainObject(cfg.maps, "targetConfig.maps");
+          const tableEntries = Object.entries(rawMaps);
+          if (tableEntries.length > exports2.EVENT_BUS_LIMITS.NOTIFICATION_MAPS_MAX_TABLES) {
+            throw new EventBusProtocolError(`targetConfig.maps \u6700\u591A\u652F\u6301 ${exports2.EVENT_BUS_LIMITS.NOTIFICATION_MAPS_MAX_TABLES} \u5F20\u6620\u5C04\u8868`);
+          }
+          maps = {};
+          for (const [tableName, rawTable] of tableEntries) {
+            if (!NOTIFICATION_MAP_TABLE_RE.test(tableName)) {
+              throw new EventBusProtocolError(`targetConfig.maps \u8868\u540D\u65E0\u6548: ${tableName}\uFF08\u4EC5\u652F\u6301\u5B57\u6BCD/\u6570\u5B57/\u4E0B\u5212\u7EBF/\u77ED\u6A2A\u7EBF\uFF0C1\u201332 \u5B57\u7B26\uFF09`);
+            }
+            const tableObj = assertPlainObject(rawTable, `targetConfig.maps.${tableName}`);
+            const entries = Object.entries(tableObj);
+            if (entries.length > exports2.EVENT_BUS_LIMITS.NOTIFICATION_MAPS_MAX_ENTRIES_PER_TABLE) {
+              throw new EventBusProtocolError(`targetConfig.maps.${tableName} \u6761\u76EE\u6570\u4E0D\u5F97\u8D85\u8FC7 ${exports2.EVENT_BUS_LIMITS.NOTIFICATION_MAPS_MAX_ENTRIES_PER_TABLE}`);
+            }
+            const cleanTable = {};
+            for (const [k, v] of entries) {
+              if (k.length === 0 || k.length > 256) {
+                throw new EventBusProtocolError(`targetConfig.maps.${tableName} \u7684 key \u957F\u5EA6\u5FC5\u987B\u5728 1\u2013256 \u4E4B\u95F4`);
+              }
+              if (typeof v !== "string" || v.length > 512) {
+                throw new EventBusProtocolError(`targetConfig.maps.${tableName}.${k} \u7684\u503C\u5FC5\u987B\u662F \u2264512 \u5B57\u7B26\u7684\u5B57\u7B26\u4E32`);
+              }
+              cleanTable[k] = v;
+            }
+            maps[tableName] = cleanTable;
+          }
+        }
+        return {
+          ...channel ? { channel } : {},
+          ...level ? { level } : {},
+          ...titleTemplate ? { titleTemplate } : {},
+          bodyTemplate,
+          ...tags ? { tags } : {},
+          ...clickUrlTemplate ? { clickUrlTemplate } : {},
+          ...markdown !== void 0 ? { markdown } : {},
+          ...maps ? { maps } : {},
+          ...skipIfEmptyBody !== void 0 ? { skipIfEmptyBody } : {}
+        };
+      }
+      const url2 = reqString(cfg.url, "targetConfig.url", 2048);
+      let parsedUrl;
+      try {
+        parsedUrl = new URL(url2);
+      } catch {
+        throw new EventBusProtocolError("targetConfig.url \u4E0D\u662F\u5408\u6CD5 URL");
+      }
+      if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+        throw new EventBusProtocolError("targetConfig.url \u4EC5\u652F\u6301 http/https");
+      }
+      const secret = optString(cfg.secret, "targetConfig.secret", 256);
+      const timeoutMs = optInt(cfg.timeoutMs, "targetConfig.timeoutMs", exports2.EVENT_BUS_LIMITS.WEBHOOK_TIMEOUT_MS_MIN, exports2.EVENT_BUS_LIMITS.WEBHOOK_TIMEOUT_MS_MAX);
+      let headers;
+      if (cfg.headers !== void 0) {
+        const raw = assertPlainObject(cfg.headers, "targetConfig.headers");
+        headers = {};
+        for (const [k, v] of Object.entries(raw)) {
+          if (typeof v !== "string") {
+            throw new EventBusProtocolError(`targetConfig.headers.${k} \u5FC5\u987B\u662F\u5B57\u7B26\u4E32`);
+          }
+          headers[k] = v;
+        }
+      }
+      return {
+        url: url2,
+        ...secret ? { secret } : {},
+        ...headers ? { headers } : {},
+        ...timeoutMs !== void 0 ? { timeoutMs } : {}
+      };
+    }
+    function parseCreateEventSubscriptionInput(value2) {
+      const input = assertPlainObject(value2, "\u521B\u5EFA\u8BA2\u9605\u8BF7\u6C42");
+      const name = reqString(input.name, "name", exports2.EVENT_BUS_LIMITS.SUBSCRIPTION_NAME_MAX_LENGTH, SUB_NAME_RE);
+      if (!isEventTargetType(input.targetType)) {
+        throw new EventBusProtocolError(`targetType \u5FC5\u987B\u662F ${exports2.EVENT_TARGET_TYPES.join(" / ")}`);
+      }
+      const domain = optString(input.domain, "domain", exports2.EVENT_BUS_LIMITS.DOMAIN_MAX_LENGTH, SUBSCRIPTION_DOMAIN_RE) ?? "*";
+      const topicPatterns = parseTopicPatterns(input.topicPatterns);
+      const condition = parseCondition(input.condition);
+      const cooldownSec = optInt(input.cooldownSec, "cooldownSec", 0, exports2.EVENT_BUS_LIMITS.COOLDOWN_SEC_MAX) ?? 0;
+      const consecutiveHits = optInt(input.consecutiveHits, "consecutiveHits", 1, exports2.EVENT_BUS_LIMITS.CONSECUTIVE_HITS_MAX) ?? 1;
+      const maxAttempts = optInt(input.maxAttempts, "maxAttempts", exports2.EVENT_BUS_LIMITS.MAX_ATTEMPTS_MIN, exports2.EVENT_BUS_LIMITS.MAX_ATTEMPTS_MAX) ?? 5;
+      const enabled = input.enabled === void 0 ? true : Boolean(input.enabled);
+      const orderedBySubject = input.orderedBySubject === void 0 ? false : Boolean(input.orderedBySubject);
+      const targetConfig = parseTargetConfig(input.targetType, input.targetConfig);
+      return {
+        name,
+        enabled,
+        domain,
+        topicPatterns,
+        condition,
+        cooldownSec,
+        consecutiveHits,
+        orderedBySubject,
+        targetType: input.targetType,
+        targetConfig,
+        maxAttempts
+      };
+    }
+    function parseUpdateEventSubscriptionInput(value2, existingTargetType) {
+      const input = assertPlainObject(value2, "\u66F4\u65B0\u8BA2\u9605\u8BF7\u6C42");
+      const out = {};
+      if (input.name !== void 0) {
+        out.name = reqString(input.name, "name", exports2.EVENT_BUS_LIMITS.SUBSCRIPTION_NAME_MAX_LENGTH, SUB_NAME_RE);
+      }
+      if (input.enabled !== void 0) {
+        out.enabled = Boolean(input.enabled);
+      }
+      if (input.domain !== void 0) {
+        out.domain = reqString(input.domain, "domain", exports2.EVENT_BUS_LIMITS.DOMAIN_MAX_LENGTH, SUBSCRIPTION_DOMAIN_RE);
+      }
+      if (input.topicPatterns !== void 0) {
+        out.topicPatterns = parseTopicPatterns(input.topicPatterns);
+      }
+      if (input.condition !== void 0) {
+        out.condition = parseCondition(input.condition);
+      }
+      if (input.cooldownSec !== void 0) {
+        out.cooldownSec = optInt(input.cooldownSec, "cooldownSec", 0, exports2.EVENT_BUS_LIMITS.COOLDOWN_SEC_MAX);
+      }
+      if (input.consecutiveHits !== void 0) {
+        out.consecutiveHits = optInt(input.consecutiveHits, "consecutiveHits", 1, exports2.EVENT_BUS_LIMITS.CONSECUTIVE_HITS_MAX);
+      }
+      if (input.orderedBySubject !== void 0) {
+        out.orderedBySubject = Boolean(input.orderedBySubject);
+      }
+      if (input.maxAttempts !== void 0) {
+        out.maxAttempts = optInt(input.maxAttempts, "maxAttempts", exports2.EVENT_BUS_LIMITS.MAX_ATTEMPTS_MIN, exports2.EVENT_BUS_LIMITS.MAX_ATTEMPTS_MAX);
+      }
+      if (input.targetConfig !== void 0) {
+        out.targetConfig = parseTargetConfig(existingTargetType, input.targetConfig);
+      }
+      return out;
+    }
+    function parsePreviewSubscriptionInput(value2) {
+      const input = assertPlainObject(value2, "\u8BA2\u9605\u9884\u89C8\u8BF7\u6C42");
+      const eventId = optString(input.eventId, "eventId", 128);
+      let sampleEvent;
+      if (!eventId) {
+        if (input.sampleEvent === void 0 || input.sampleEvent === null) {
+          throw new EventBusProtocolError("\u9884\u89C8\u8BF7\u6C42\u5FC5\u987B\u63D0\u4F9B eventId \u6216 sampleEvent");
+        }
+        const rawSample = assertPlainObject(input.sampleEvent, "sampleEvent");
+        const parsed = parsePublishEventInput({
+          domain: "default",
+          source: "preview",
+          ...rawSample
+        });
+        sampleEvent = parsed;
+      }
+      if (!isEventTargetType(input.targetType)) {
+        throw new EventBusProtocolError(`targetType \u5FC5\u987B\u662F ${exports2.EVENT_TARGET_TYPES.join(" / ")}`);
+      }
+      const domain = optString(input.domain, "domain", exports2.EVENT_BUS_LIMITS.DOMAIN_MAX_LENGTH, SUBSCRIPTION_DOMAIN_RE) ?? "*";
+      const topicPatterns = parseTopicPatterns(input.topicPatterns);
+      const condition = parseCondition(input.condition);
+      const targetConfig = parseTargetConfig(input.targetType, input.targetConfig);
+      return {
+        ...eventId ? { eventId } : {},
+        ...sampleEvent ? { sampleEvent } : {},
+        domain,
+        topicPatterns,
+        condition,
+        targetType: input.targetType,
+        targetConfig
+      };
+    }
+    function parsePullEventsInput(value2) {
+      if (value2 === void 0 || value2 === null)
+        return {};
+      const input = assertPlainObject(value2, "\u62C9\u53D6\u4E8B\u4EF6\u8BF7\u6C42");
+      const limit = optInt(input.limit, "limit", 1, exports2.EVENT_BUS_LIMITS.PULL_LIMIT_MAX);
+      const leaseSec = optInt(input.leaseSec, "leaseSec", exports2.EVENT_BUS_LIMITS.LEASE_SEC_MIN, exports2.EVENT_BUS_LIMITS.LEASE_SEC_MAX);
+      const consumer = optString(input.consumer, "consumer", 128);
+      return {
+        ...limit !== void 0 ? { limit } : {},
+        ...leaseSec !== void 0 ? { leaseSec } : {},
+        ...consumer !== void 0 ? { consumer } : {}
+      };
+    }
+    function parseAckDeliveryInput(value2) {
+      if (value2 === void 0 || value2 === null)
+        return {};
+      const input = assertPlainObject(value2, "ACK \u8BF7\u6C42");
+      const summary = optString(input.summary, "summary", 2e3);
+      return { ...summary !== void 0 ? { summary } : {} };
+    }
+    function parseNackDeliveryInput(value2) {
+      if (value2 === void 0 || value2 === null)
+        return {};
+      const input = assertPlainObject(value2, "NACK \u8BF7\u6C42");
+      const error = optString(input.error, "error", 2e3);
+      const retryAfterSec = optInt(input.retryAfterSec, "retryAfterSec", 0, 86400);
+      const dead = input.dead === void 0 ? void 0 : Boolean(input.dead);
+      return {
+        ...error !== void 0 ? { error } : {},
+        ...retryAfterSec !== void 0 ? { retryAfterSec } : {},
+        ...dead !== void 0 ? { dead } : {}
+      };
+    }
+    function isEventProbeClientScope(value2) {
+      return typeof value2 === "string" && exports2.EVENT_PROBE_CLIENT_SCOPES.includes(value2);
+    }
+    function parseUpdateEventProbeConfigInput(value2) {
+      const input = assertPlainObject(value2, "\u66F4\u65B0\u76D1\u63A7\u63A2\u9488\u914D\u7F6E\u8BF7\u6C42");
+      const out = {};
+      if (input.enabled !== void 0)
+        out.enabled = Boolean(input.enabled);
+      if (input.clientLifecycleEnabled !== void 0) {
+        out.clientLifecycleEnabled = Boolean(input.clientLifecycleEnabled);
+      }
+      if (input.cpuHighEnabled !== void 0) {
+        out.cpuHighEnabled = Boolean(input.cpuHighEnabled);
+      }
+      if (input.memHighEnabled !== void 0) {
+        out.memHighEnabled = Boolean(input.memHighEnabled);
+      }
+      if (input.diskHighEnabled !== void 0) {
+        out.diskHighEnabled = Boolean(input.diskHighEnabled);
+      }
+      if (input.cpuThreshold !== void 0) {
+        out.cpuThreshold = optInt(input.cpuThreshold, "cpuThreshold", 1, 100);
+      }
+      if (input.cpuCriticalThreshold !== void 0) {
+        out.cpuCriticalThreshold = optInt(input.cpuCriticalThreshold, "cpuCriticalThreshold", 1, 100);
+      }
+      if (input.memThreshold !== void 0) {
+        out.memThreshold = optInt(input.memThreshold, "memThreshold", 1, 100);
+      }
+      if (input.memCriticalThreshold !== void 0) {
+        out.memCriticalThreshold = optInt(input.memCriticalThreshold, "memCriticalThreshold", 1, 100);
+      }
+      if (input.diskThreshold !== void 0) {
+        out.diskThreshold = optInt(input.diskThreshold, "diskThreshold", 1, 100);
+      }
+      if (input.diskCriticalThreshold !== void 0) {
+        out.diskCriticalThreshold = optInt(input.diskCriticalThreshold, "diskCriticalThreshold", 1, 100);
+      }
+      if (input.diskMinTotalMB !== void 0) {
+        out.diskMinTotalMB = optInt(input.diskMinTotalMB, "diskMinTotalMB", 0, 1e8);
+      }
+      if (input.diskIgnoreMounts !== void 0) {
+        if (!Array.isArray(input.diskIgnoreMounts)) {
+          throw new EventBusProtocolError("diskIgnoreMounts \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6570\u7EC4");
+        }
+        const seen = /* @__PURE__ */ new Set();
+        const mounts = [];
+        for (const raw of input.diskIgnoreMounts) {
+          const m = reqString(raw, "diskIgnoreMounts[]", 256);
+          if (!seen.has(m)) {
+            seen.add(m);
+            mounts.push(m);
+          }
+        }
+        out.diskIgnoreMounts = mounts;
+      }
+      if (input.diskRearmCooldownSec !== void 0) {
+        out.diskRearmCooldownSec = optInt(input.diskRearmCooldownSec, "diskRearmCooldownSec", 0, 86400 * 30);
+      }
+      if (input.hysteresisPercent !== void 0) {
+        out.hysteresisPercent = optInt(input.hysteresisPercent, "hysteresisPercent", 0, 50);
+      }
+      if (input.rearmCooldownSec !== void 0) {
+        out.rearmCooldownSec = optInt(input.rearmCooldownSec, "rearmCooldownSec", 0, 86400 * 7);
+      }
+      if (input.emitRecovered !== void 0) {
+        out.emitRecovered = Boolean(input.emitRecovered);
+      }
+      if (input.clientScope !== void 0) {
+        if (!isEventProbeClientScope(input.clientScope)) {
+          throw new EventBusProtocolError(`clientScope \u5FC5\u987B\u662F ${exports2.EVENT_PROBE_CLIENT_SCOPES.join(" / ")}`);
+        }
+        out.clientScope = input.clientScope;
+      }
+      if (input.clientIds !== void 0) {
+        if (!Array.isArray(input.clientIds)) {
+          throw new EventBusProtocolError("clientIds \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6570\u7EC4");
+        }
+        const seen = /* @__PURE__ */ new Set();
+        const list = [];
+        for (const raw of input.clientIds) {
+          const id = reqString(raw, "clientIds[]", 128);
+          if (!seen.has(id)) {
+            seen.add(id);
+            list.push(id);
+          }
+        }
+        out.clientIds = list;
+      }
+      if (input.systemRetentionDays !== void 0) {
+        out.systemRetentionDays = optInt(input.systemRetentionDays, "systemRetentionDays", 1, 365);
+      }
+      if (input.defaultRetentionDays !== void 0) {
+        out.defaultRetentionDays = optInt(input.defaultRetentionDays, "defaultRetentionDays", 1, 365);
+      }
+      return out;
+    }
+    function parsePruneEventsInput(value2) {
+      if (value2 === void 0 || value2 === null)
+        return {};
+      const input = assertPlainObject(value2, "\u6E05\u7406\u5386\u53F2\u4E8B\u4EF6\u8BF7\u6C42");
+      const domain = optString(input.domain, "domain", exports2.EVENT_BUS_LIMITS.DOMAIN_MAX_LENGTH, DOMAIN_RE);
+      const type = optString(input.type, "type", exports2.EVENT_BUS_LIMITS.TYPE_MAX_LENGTH, TYPE_RE);
+      const beforeDays = optInt(input.beforeDays, "beforeDays", 0, 3650);
+      return {
+        ...domain !== void 0 ? { domain } : {},
+        ...type !== void 0 ? { type } : {},
+        ...beforeDays !== void 0 ? { beforeDays } : {}
+      };
+    }
+    function isEventCatalogTargetType(value2) {
+      return typeof value2 === "string" && exports2.EVENT_CATALOG_TARGET_TYPES.includes(value2);
+    }
+    function parseUpsertEventAnnotationInput(value2) {
+      const input = assertPlainObject(value2, "\u66F4\u65B0\u76EE\u5F55\u5907\u6CE8\u8BF7\u6C42");
+      if (!isEventCatalogTargetType(input.targetType)) {
+        throw new EventBusProtocolError(`targetType \u5FC5\u987B\u662F ${exports2.EVENT_CATALOG_TARGET_TYPES.join(" / ")}`);
+      }
+      const targetKey = reqString(input.targetKey, "targetKey", 256);
+      if (typeof input.description !== "string") {
+        throw new EventBusProtocolError("description \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+      }
+      const description = input.description.trim();
+      if (description.length > 500) {
+        throw new EventBusProtocolError("description \u957F\u5EA6\u4E0D\u5F97\u8D85\u8FC7 500 \u5B57\u7B26");
+      }
+      const keepEmpty = input.keepEmpty === void 0 ? void 0 : Boolean(input.keepEmpty);
+      return {
+        targetType: input.targetType,
+        targetKey,
+        description,
+        ...keepEmpty !== void 0 ? { keepEmpty } : {}
+      };
     }
   }
 });
@@ -9789,7 +9922,8 @@ function createEventBusApi(client) {
     updateProbeConfig: (input, signal) => client.request("PATCH", "/api/event-bus/probe-config", input, signal),
     pruneEvents: (input, signal) => client.request("POST", "/api/event-bus/events/prune", input, signal),
     getCatalog: (signal) => client.request("GET", "/api/event-bus/catalog", void 0, signal),
-    upsertCatalogAnnotation: (input, signal) => client.request("PUT", "/api/event-bus/catalog/annotations", input, signal)
+    upsertCatalogAnnotation: (input, signal) => client.request("PUT", "/api/event-bus/catalog/annotations", input, signal),
+    previewSubscription: (input, signal) => client.request("POST", "/api/event-bus/subscriptions/preview", input, signal)
   };
 }
 var init_event_bus = __esm({
@@ -23628,13 +23762,16 @@ function eventUsage() {
     "  vcpdeck event list [--domain=<d>] [--type=<t>] [--source=<src>] [--subject=<subj>]",
     "      [--severity=info|warn|critical] [--since=<ISO>] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
     "  vcpdeck event get <eventId> [--env=<name>] [--json]",
-    "  vcpdeck event sub list [--domain=<d>] [--target-type=a2a_agent|pull_queue|webhook] [--enabled|--disabled] [--env=<name>] [--json]",
+    "  vcpdeck event sub list [--domain=<d>] [--target-type=a2a_agent|pull_queue|webhook|notification] [--enabled|--disabled] [--env=<name>] [--json]",
     "  vcpdeck event sub get <idOrName> [--env=<name>] [--json]",
-    "  vcpdeck event sub create <name> --topics=<a,b> --target-type=a2a_agent|pull_queue|webhook",
+    "  vcpdeck event sub create <name> --topics=<a,b> --target-type=a2a_agent|pull_queue|webhook|notification",
     "      [--domain=<d>] [--condition=<json>] [--cooldown=<sec>] [--consecutive=<n>] [--ordered] [--max-attempts=<n>] [--disabled]",
     "      [--agent-id=<id>] [--agent-placement-id=<id>] [--prompt=<tpl> | --prompt-file=<path>]",
-    "      [--lease=<sec>] [--url=<url>] [--secret=<sec>] [--headers=<json>] [--timeout-ms=<ms>] [--env=<name>] [--json]",
-    "  vcpdeck event sub update <idOrName> [--name=<new>] [--domain=<d>] [--topics=<a,b>] [--condition=<json>]",
+    "      [--lease=<sec>] [--url=<url>] [--secret=<sec>] [--headers=<json>] [--timeout-ms=<ms>]",
+    "      [--channel=<slug>] [--level=auto|info|warn|error|urgent] [--title-template=<tpl>] --body-template=<tpl>",
+    "      [--maps=<json|@file>] [--tags=<a,b>] [--click-url-template=<tpl>] [--markdown] [--skip-if-empty-body] [--env=<name>] [--json]",
+    "  vcpdeck event sub preview [--event-id=<id> | --sample-event=<json|@file>] [--domain=<d>] [--topics=<a,b>] [--condition=<json>]",
+    "      [--target-type=notification|a2a_agent|pull_queue|webhook] [target options...] [--env=<name>] [--json]",
     "      [--cooldown=<sec>] [--consecutive=<n>] [--ordered|--unordered] [--max-attempts=<n>] [--enable|--disable]",
     "      [--target-config=<json>] [--env=<name>] [--json]",
     "  vcpdeck event sub delete <idOrName> [--env=<name>] [--json]",
@@ -23701,6 +23838,75 @@ async function connectClient3(options, context) {
   });
   return createAuthenticatedClient(env);
 }
+async function parseJsonOrAtFile(raw, flagName) {
+  const rawText = raw.startsWith("@") ? await (0, import_promises11.readFile)(raw.slice(1), "utf8") : raw;
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (err) {
+    throw new Error(`--${flagName} \u4E0D\u662F\u5408\u6CD5 JSON: ${err.message}`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`--${flagName} \u5FC5\u987B\u662F JSON \u5BF9\u8C61`);
+  }
+  return parsed;
+}
+async function resolveTargetConfig(targetType, options) {
+  const explicitTargetConfig = await parseJsonObjectOption(options, "target-config");
+  if (explicitTargetConfig) {
+    return explicitTargetConfig;
+  }
+  if (targetType === "a2a_agent") {
+    const promptFile = stringOption(options, "prompt-file");
+    const promptTemplate = promptFile ? await (0, import_promises11.readFile)(promptFile, "utf8") : stringOption(options, "prompt");
+    if (!promptTemplate) {
+      throw new Error("a2a_agent \u8BA2\u9605\u5FC5\u987B\u63D0\u4F9B --prompt=<tpl> \u6216 --prompt-file=<path>");
+    }
+    return {
+      agentId: stringOption(options, "agent-id"),
+      agentPlacementId: stringOption(options, "agent-placement-id"),
+      promptTemplate
+    };
+  }
+  if (targetType === "pull_queue") {
+    return {
+      leaseSec: parseIntOption2(options, "lease")
+    };
+  }
+  if (targetType === "webhook") {
+    const url2 = stringOption(options, "url");
+    if (!url2)
+      throw new Error("webhook \u8BA2\u9605\u5FC5\u987B\u63D0\u4F9B --url=<url>");
+    const headers = await parseJsonObjectOption(options, "headers");
+    return {
+      url: url2,
+      secret: stringOption(options, "secret"),
+      headers,
+      timeoutMs: parseIntOption2(options, "timeout-ms")
+    };
+  }
+  if (targetType === "notification") {
+    const bodyTemplate = stringOption(options, "body-template");
+    if (!bodyTemplate) {
+      throw new Error("notification \u8BA2\u9605\u5FC5\u987B\u63D0\u4F9B --body-template=<tpl>\uFF08\u6216 --target-config=<json>\uFF09");
+    }
+    const rawMaps = stringOption(options, "maps");
+    const maps = rawMaps ? await parseJsonOrAtFile(rawMaps, "maps") : void 0;
+    const config = {
+      channel: stringOption(options, "channel"),
+      level: stringOption(options, "level"),
+      titleTemplate: stringOption(options, "title-template"),
+      bodyTemplate,
+      tags: splitCsv2(stringOption(options, "tags")),
+      clickUrlTemplate: stringOption(options, "click-url-template"),
+      ...options.markdown ? { markdown: true } : {},
+      ...options["skip-if-empty-body"] ? { skipIfEmptyBody: true } : {},
+      ...maps ? { maps } : {}
+    };
+    return config;
+  }
+  throw new Error(`\u4E0D\u652F\u6301\u7684 targetType: ${String(targetType)}`);
+}
 async function runSubCommand(action, argv, context, log) {
   if (!action || action === "--help" || action === "-h" || hasHelp10(argv)) {
     log(eventUsage());
@@ -23754,42 +23960,10 @@ async function runSubCommand(action, argv, context, log) {
     }
     const targetType = stringOption(parsed.options, "target-type");
     if (!targetType) {
-      throw new Error("\u7F3A\u5C11 --target-type=a2a_agent|pull_queue|webhook");
+      throw new Error("\u7F3A\u5C11 --target-type=a2a_agent|pull_queue|webhook|notification");
     }
     const condition = await parseJsonObjectOption(parsed.options, "condition");
-    const explicitTargetConfig = await parseJsonObjectOption(parsed.options, "target-config");
-    let targetConfig;
-    if (explicitTargetConfig) {
-      targetConfig = explicitTargetConfig;
-    } else if (targetType === "a2a_agent") {
-      const promptFile = stringOption(parsed.options, "prompt-file");
-      const promptTemplate = promptFile ? await (0, import_promises11.readFile)(promptFile, "utf8") : stringOption(parsed.options, "prompt");
-      if (!promptTemplate) {
-        throw new Error("a2a_agent \u8BA2\u9605\u5FC5\u987B\u63D0\u4F9B --prompt=<tpl> \u6216 --prompt-file=<path>");
-      }
-      targetConfig = {
-        agentId: stringOption(parsed.options, "agent-id"),
-        agentPlacementId: stringOption(parsed.options, "agent-placement-id"),
-        promptTemplate
-      };
-    } else if (targetType === "pull_queue") {
-      targetConfig = {
-        leaseSec: parseIntOption2(parsed.options, "lease")
-      };
-    } else if (targetType === "webhook") {
-      const url2 = stringOption(parsed.options, "url");
-      if (!url2)
-        throw new Error("webhook \u8BA2\u9605\u5FC5\u987B\u63D0\u4F9B --url=<url>");
-      const headers = await parseJsonObjectOption(parsed.options, "headers");
-      targetConfig = {
-        url: url2,
-        secret: stringOption(parsed.options, "secret"),
-        headers,
-        timeoutMs: parseIntOption2(parsed.options, "timeout-ms")
-      };
-    } else {
-      throw new Error(`\u4E0D\u652F\u6301\u7684 targetType: ${String(targetType)}`);
-    }
+    const targetConfig = await resolveTargetConfig(targetType, parsed.options);
     const input = {
       name,
       enabled: parsed.options.disabled ? false : true,
@@ -23868,6 +24042,46 @@ async function runSubCommand(action, argv, context, log) {
       return;
     }
     log(`\u5DF2\u5220\u9664\u8BA2\u9605 ${idOrName} (${result.id})`);
+    return;
+  }
+  if (action === "preview") {
+    const eventId = stringOption(parsed.options, "event-id");
+    const rawSampleEvent = stringOption(parsed.options, "sample-event");
+    const sampleEvent = rawSampleEvent ? await parseJsonOrAtFile(rawSampleEvent, "sample-event") : void 0;
+    if (!eventId && !sampleEvent) {
+      throw new Error("\u7528\u6CD5: vcpdeck event sub preview [--event-id=<id> | --sample-event=<json|@file>] ...");
+    }
+    const targetType = stringOption(parsed.options, "target-type") ?? "notification";
+    const topicPatterns = splitCsv2(stringOption(parsed.options, "topics")) ?? ["*"];
+    const condition = await parseJsonObjectOption(parsed.options, "condition");
+    const targetConfig = await resolveTargetConfig(targetType, parsed.options);
+    const result = await client.eventBus.previewSubscription({
+      ...eventId ? { eventId } : {},
+      ...sampleEvent ? { sampleEvent } : {},
+      domain: stringOption(parsed.options, "domain"),
+      topicPatterns,
+      condition,
+      targetType,
+      targetConfig
+    });
+    if (asJson) {
+      log(JSON.stringify(result, null, 2));
+      return;
+    }
+    log(`\u5339\u914D\u7ED3\u679C: ${result.matched ? "MATCHED" : "NOT MATCHED"} (domain=${result.domainMatched}, topic=${result.topicMatched}, condition=${result.conditionMatched})`);
+    if (result.renderedNotification) {
+      const n = result.renderedNotification;
+      log(`\u901A\u77E5\u6E20\u9053: ${n.channel} | \u7EA7\u522B: ${n.level}${n.skipped ? " | [SKIPPED: empty body]" : ""}`);
+      if (n.title)
+        log(`\u6807\u9898: ${n.title}`);
+      log(`\u6B63\u6587: ${n.body}`);
+      if (n.tags?.length)
+        log(`\u6807\u7B7E: ${n.tags.join(", ")}`);
+      if (n.clickUrl)
+        log(`\u8DF3\u8F6C: ${n.clickUrl}`);
+    } else if (result.renderedPrompt !== void 0) {
+      log(`\u6E32\u67D3 Prompt: ${result.renderedPrompt}`);
+    }
     return;
   }
   throw new Error(`\u672A\u77E5 event sub \u5B50\u547D\u4EE4: ${action}
@@ -24318,7 +24532,16 @@ var init_event_bus_command = __esm({
         "url",
         "secret",
         "headers",
-        "timeout-ms"
+        "timeout-ms",
+        "channel",
+        "level",
+        "title-template",
+        "body-template",
+        "maps",
+        "tags",
+        "click-url-template",
+        "event-id",
+        "sample-event"
       ],
       boolean: [
         "json",
@@ -24327,7 +24550,9 @@ var init_event_bus_command = __esm({
         "enable",
         "disable",
         "ordered",
-        "unordered"
+        "unordered",
+        "markdown",
+        "skip-if-empty-body"
       ]
     };
     EVENT_OPTION_SCHEMA = {

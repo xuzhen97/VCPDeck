@@ -9,7 +9,9 @@ import { PrismaClient } from "../../generated/client/index.js";
 import type { A2aService } from "../a2a/a2a.service.js";
 import { buildEventBusBuiltinSpecs } from "../mcp/mcp-event-bus-ops.js";
 import type { BuiltinOpsContext } from "../mcp/mcp-builtin-types.js";
+import type { NotificationService } from "../notification/notification.service.js";
 import { A2aDispatcher } from "./dispatchers/a2a.dispatcher.js";
+import { NotificationDispatcher } from "./dispatchers/notification.dispatcher.js";
 import { WebhookDispatcher, signWebhookBody } from "./dispatchers/webhook.dispatcher.js";
 import { EventBusService } from "./event-bus.service.js";
 import { EventDeliveryWorker } from "./event-delivery.worker.js";
@@ -17,6 +19,7 @@ import {
 	matchAnyTopic,
 	matchCondition,
 	matchDomain,
+	renderNotificationTemplate,
 	renderPromptTemplate,
 } from "./event-matcher.js";
 import { EventProbesService } from "./event-probes.service.js";
@@ -91,6 +94,90 @@ describe("event-matcher", () => {
 			ev,
 		);
 		expect(rendered).toBe("Host wujie14 CPU=96% (system/client.cpu.high)");
+	});
+
+	it("supports inIgnoreCase and safe notification template engine pipes/fallbacks/#if", () => {
+		const ev: DomainEventInfo = {
+			id: "01LAN",
+			domain: "network",
+			type: "lan.device.offline",
+			source: "istoreos:lan-monitor",
+			severity: "info",
+			subject: "mac:aa:bb:cc:dd:ee:01",
+			dedupeKey: null,
+			idempotencyKey: null,
+			correlationId: "01LAN",
+			causationId: null,
+			hopCount: 0,
+			payload: {
+				mac: "AA:BB:CC:DD:EE:01",
+				ip: "192.168.1.23",
+				onlineDurationSec: 450,
+			},
+			actorId: null,
+			occurredAt: "2026-12-12T10:05:09.000Z",
+			createdAt: "2026-12-12T10:05:09.000Z",
+		};
+
+		expect(
+			matchCondition(
+				{ "payload.mac": { inIgnoreCase: ["aa:bb:cc:dd:ee:01"] } },
+				ev,
+			),
+		).toBe(true);
+		expect(
+			matchCondition(
+				{ "payload.onlineDurationSec": { inIgnoreCase: ["450"] } },
+				ev,
+			),
+		).toBe(false);
+
+		const maps = {
+			person: { "aa:bb:cc:dd:ee:01": "时鎏" },
+			action: {
+				"lan.device.online": "回来了",
+				"lan.device.offline": "离开了",
+			},
+		};
+
+		const title = renderNotificationTemplate(
+			'{{event.payload.mac | lower | map:person ?? event.payload.mac ?? "未知设备"}}{{event.type | map:action}}',
+			ev,
+			maps,
+		);
+		expect(title).toBe("时鎏离开了");
+
+		const unknownMacTitle = renderNotificationTemplate(
+			'{{event.payload.mac | lower | map:person ?? event.payload.mac ?? "未知设备"}}',
+			{ ...ev, payload: { mac: "FF:EE:DD:CC:BB:AA" } },
+			maps,
+		);
+		expect(unknownMacTitle).toBe("FF:EE:DD:CC:BB:AA");
+
+		const body = renderNotificationTemplate(
+			'时间={{event.occurredAt | time}} 时长={{event.payload.onlineDurationSec | duration}} {{#if event.payload.onlineDurationSec}}有在线记录{{else}}无记录{{/if}} {{#if event.payload.missing}}X{{else}}回退OK{{/if}}',
+			ev,
+			maps,
+		);
+		expect(body).toContain("时长=7分30秒");
+		expect(body).toContain("有在线记录");
+		expect(body).toContain("回退OK");
+		expect(body).not.toContain("NaN");
+
+		expect(
+			renderNotificationTemplate(
+				"{{event.payload.a | duration}} {{event.payload.b | duration}}",
+				{ ...ev, payload: { a: 45, b: 3665 } },
+			),
+		).toBe("45秒 1小时1分5秒");
+
+		expect(
+			renderNotificationTemplate("{{event.occurredAt | time}} {{event.payload.bad | unknownPipe}}", {
+				...ev,
+				occurredAt: "not-a-date",
+				payload: { bad: "x" },
+			}),
+		).toBe("not-a-date ");
 	});
 });
 
@@ -646,5 +733,182 @@ describe("EventBusService & Dispatchers", () => {
 			registered: true,
 		});
 		expect(catalog.types).toHaveLength(2);
+	});
+
+	it("filters LAN MAC case-insensitively, delivers notification, enforces cooldown, retries failures to dead, and supports previewSubscription", async () => {
+		const sendMock = vi.fn<
+			() => Promise<{
+				ok: boolean;
+				channelId: string;
+				channelSlug: string;
+				logId: string;
+				errorMessage?: string;
+			}>
+		>(async () => ({
+			ok: true,
+			channelId: "ch-1",
+			channelSlug: "ntfy-home",
+			logId: "log-1",
+		}));
+		const notificationDispatcher = new NotificationDispatcher({
+			send: sendMock,
+		} as unknown as NotificationService);
+		const busWithPreview = new EventBusService(prisma as never);
+		const worker = new EventDeliveryWorker(
+			prisma as never,
+			busWithPreview,
+			new A2aDispatcher(undefined),
+			new WebhookDispatcher(),
+			notificationDispatcher,
+		);
+
+		await busWithPreview.createSubscription({
+			name: "lan-presence",
+			domain: "network",
+			topicPatterns: ["lan.device.*"],
+			condition: { "payload.mac": { inIgnoreCase: ["aa:bb:cc:dd:ee:01"] } },
+			cooldownSec: 30,
+			maxAttempts: 2,
+			targetType: "notification",
+			targetConfig: {
+				level: "auto",
+				titleTemplate:
+					"{{event.payload.mac | lower | map:person}}{{event.type | map:action}}",
+				bodyTemplate:
+					"IP={{event.payload.ip}}{{#if event.payload.onlineDurationSec}} 在线{{event.payload.onlineDurationSec | duration}}{{/if}}",
+				maps: {
+					person: { "aa:bb:cc:dd:ee:01": "时鎏" },
+					action: {
+						"lan.device.online": "回来了",
+						"lan.device.offline": "离开了",
+					},
+				},
+			},
+		});
+
+		const t0 = new Date("2026-12-12T10:00:00.000Z");
+		// 1) Non-target MAC does not trigger
+		const nonMatch = await busWithPreview.publish(
+			{
+				domain: "network",
+				type: "lan.device.online",
+				source: "istoreos:lan-monitor",
+				payload: { mac: "11:22:33:44:55:66", ip: "192.168.1.99" },
+			},
+			ADMIN_ACTOR,
+			t0,
+		);
+		expect(nonMatch.createdDeliveries).toBe(0);
+
+		// 2) Target MAC in uppercase triggers notification delivery
+		const matchOnline = await busWithPreview.publish(
+			{
+				domain: "network",
+				type: "lan.device.online",
+				source: "istoreos:lan-monitor",
+				payload: { mac: "AA:BB:CC:DD:EE:01", ip: "192.168.1.23" },
+			},
+			ADMIN_ACTOR,
+			t0,
+		);
+		expect(matchOnline.createdDeliveries).toBe(1);
+
+		await worker.drainPushDeliveries(t0);
+		expect(sendMock).toHaveBeenCalledTimes(1);
+		expect(sendMock).toHaveBeenCalledWith(
+			expect.objectContaining({
+				title: "时鎏回来了",
+				body: "IP=192.168.1.23",
+				level: "info",
+			}),
+			{ source: "event-bus" },
+		);
+
+		// 3) Duplicate hit within cooldownSec=30s is suppressed
+		const withinCooldown = await busWithPreview.publish(
+			{
+				domain: "network",
+				type: "lan.device.online",
+				source: "istoreos:lan-monitor",
+				payload: { mac: "aa:bb:cc:dd:ee:01", ip: "192.168.1.23" },
+			},
+			ADMIN_ACTOR,
+			new Date(t0.getTime() + 10_000),
+		);
+		expect(withinCooldown.createdDeliveries).toBe(0);
+
+		// 4) Dry-run preview by eventId & sampleEvent never invokes sendMock
+		sendMock.mockClear();
+		const previewById = await busWithPreview.previewSubscription({
+			eventId: matchOnline.event.id,
+			domain: "network",
+			topicPatterns: ["lan.device.*"],
+			condition: { "payload.mac": { inIgnoreCase: ["aa:bb:cc:dd:ee:01"] } },
+			targetType: "notification",
+			targetConfig: {
+				titleTemplate: "{{event.payload.mac | lower | map:person}}",
+				bodyTemplate: "IP={{event.payload.ip}}",
+				maps: { person: { "aa:bb:cc:dd:ee:01": "时鎏" } },
+			},
+		});
+		expect(previewById.matched).toBe(true);
+		expect(previewById.renderedNotification?.title).toBe("时鎏");
+		expect(sendMock).not.toHaveBeenCalled();
+
+		const previewMiss = await busWithPreview.previewSubscription({
+			sampleEvent: {
+				domain: "network",
+				type: "lan.device.offline",
+				payload: { mac: "99:88:77:66:55:44" },
+			},
+			domain: "network",
+			topicPatterns: ["lan.device.*"],
+			condition: { "payload.mac": { inIgnoreCase: ["aa:bb:cc:dd:ee:01"] } },
+			targetType: "notification",
+			targetConfig: { bodyTemplate: "test" },
+		});
+		expect(previewMiss.matched).toBe(false);
+		expect(previewMiss.conditionMatched).toBe(false);
+		expect(sendMock).not.toHaveBeenCalled();
+
+		// 5) Offline event after cooldown fails twice -> dead
+		sendMock.mockResolvedValue({
+			ok: false,
+			channelId: "ch-1",
+			channelSlug: "ntfy-home",
+			logId: "log-err",
+			errorMessage: "ntfy unreachable",
+		});
+		const tAfter = new Date(t0.getTime() + 35_000);
+		const offlineEv = await busWithPreview.publish(
+			{
+				domain: "network",
+				type: "lan.device.offline",
+				source: "istoreos:lan-monitor",
+				severity: "warn",
+				payload: {
+					mac: "aa:bb:cc:dd:ee:01",
+					ip: "192.168.1.23",
+					onlineDurationSec: 450,
+				},
+			},
+			ADMIN_ACTOR,
+			tAfter,
+		);
+		expect(offlineEv.createdDeliveries).toBe(1);
+
+		await worker.drainPushDeliveries(tAfter);
+		let dels = await busWithPreview.listDeliveries({ eventId: offlineEv.event.id });
+		expect(dels.data[0].status).toBe("pending");
+		expect(dels.data[0].attempts).toBe(1);
+		expect(dels.data[0].nextRetryAt).not.toBeNull();
+
+		// Advance past retry backoff
+		const retryAt = new Date(new Date(dels.data[0].nextRetryAt!).getTime() + 1_000);
+		await worker.drainPushDeliveries(retryAt);
+		dels = await busWithPreview.listDeliveries({ eventId: offlineEv.event.id });
+		expect(dels.data[0].status).toBe("dead");
+		expect(dels.data[0].attempts).toBe(2);
+		expect(dels.data[0].lastError).toContain("ntfy unreachable");
 	});
 });

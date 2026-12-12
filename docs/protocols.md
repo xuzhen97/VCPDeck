@@ -582,7 +582,8 @@ GET    /api/event-bus/events                     # 按 domain / type / source / 
 GET    /api/event-bus/events/:id                 # 读取单条领域事件详情
 GET    /api/event-bus/subscriptions              # 列出订阅规则（domain / targetType / enabled 过滤）
 GET    /api/event-bus/subscriptions/:idOrName    # 获取订阅详情
-POST   /api/event-bus/subscriptions              # 创建订阅（a2a_agent / pull_queue / webhook）
+POST   /api/event-bus/subscriptions              # 创建订阅（a2a_agent / pull_queue / webhook / notification）
+POST   /api/event-bus/subscriptions/preview      # Dry-Run 试跑订阅匹配与通知模板渲染（不发通知、不写库）
 PATCH  /api/event-bus/subscriptions/:idOrName    # 更新或启停订阅
 DELETE /api/event-bus/subscriptions/:idOrName    # 删除订阅及关联投递
 GET    /api/event-bus/deliveries                 # 分页查询投递与死信状态
@@ -603,6 +604,7 @@ PUT    /api/event-bus/catalog/annotations        # 更新或清空 domain / sour
 - **Webhook 推送**：携带 `X-VCPDeck-Delivery-Id`、`X-VCPDeck-Event-Id`、`X-VCPDeck-Event-Domain`、`X-VCPDeck-Event-Type`，配置 `secret` 时附加 `X-VCPDeck-Signature: sha256=<hmac>`；
 - **A2A 防环熔断**：`a2a_agent` 订阅在 `event.hopCount >= 3` 时拒绝派发并标记失败，避免 Agent 自激死循环；
 - **内置系统探针**：`EventProbesService` 支持总开关/分项开关（上下线、CPU、内存、磁盘）、动态阈值、小盘/忽略挂载点过滤（按 `clientId:mount` 独立跟踪状态）与按机白/黑名单（`all` / `whitelist` / `blacklist`），持续超标采用边沿触发 + 滞回恢复 + 冷却抑制，回落正常值时发出 `*.recovered` 并归零对应 `dedupeKey` 的连续命中计数；
+- **通知消费端与模板预览（[ADR-0082](./adr/0082-event-bus-notification-consumer.md)）**：`targetType="notification"` 复用 `EventDeliveryWorker` 退避重试、冷却防抖与死信队列，经 `NotificationDispatcher` 调用 `NotificationService.send(..., { source: "event-bus" })`；支持 `inIgnoreCase` 大小写无关条件匹配、`maps` 字典查表、零依赖无 `eval` 模板引擎（`??` 回退链、`lower`/`upper`/`trim`/`map:<tableName>`/`duration`/`time` 管道与 `{{#if}}...{{else}}...{{/if}}` 条件块）及 `POST /api/event-bus/subscriptions/preview` Dry-Run 预览；
 - **内建 MCP 工具**：`builtin://vcpdeck` 暴露 `emit_event`、`pull_events`、`ack_event`、`nack_event`、`list_events` 五个工具（内置总数 `78` → `83`）。完整架构决策见 [ADR-0080](./adr/0080-domain-event-bus.md)。
 
 ### 8.13 统一消息通知系统协议（`/api/notifications/*` + 内建 MCP 工具）

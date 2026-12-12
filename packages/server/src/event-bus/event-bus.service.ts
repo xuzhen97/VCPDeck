@@ -5,11 +5,13 @@ import {
 	parseAckDeliveryInput,
 	parseCreateEventSubscriptionInput,
 	parseNackDeliveryInput,
+	parsePreviewSubscriptionInput,
 	parsePruneEventsInput,
 	parsePublishEventInput,
 	parsePullEventsInput,
 	parseUpdateEventSubscriptionInput,
 	parseUpsertEventAnnotationInput,
+	type A2aAgentTargetConfig,
 	type ActorContext,
 	type DomainEventInfo,
 	type EventBusBroadcastPayload,
@@ -25,16 +27,20 @@ import {
 	type EventTargetConfig,
 	type EventTargetType,
 	type EventTypeSummary,
+	type NotificationTargetConfig,
 	type PaginatedResult,
+	type PreviewSubscriptionResult,
 	type PruneEventsResult,
 	type PublishEventResult,
 	type PullEventsResult,
 } from "@vcpdeck/shared";
 import { PrismaService } from "../prisma/prisma.service.js";
+import { renderNotificationPreview } from "./dispatchers/notification.dispatcher.js";
 import {
 	matchAnyTopic,
 	matchCondition,
 	matchDomain,
+	renderPromptTemplate,
 } from "./event-matcher.js";
 import { generateUlid } from "./ulid.js";
 
@@ -310,7 +316,11 @@ export class EventBusService {
 				},
 			});
 			createdDeliveries += 1;
-			if (sub.targetType === "a2a_agent" || sub.targetType === "webhook") {
+			if (
+				sub.targetType === "a2a_agent" ||
+				sub.targetType === "webhook" ||
+				sub.targetType === "notification"
+			) {
 				hasPushDelivery = true;
 			}
 		}
@@ -612,6 +622,76 @@ export class EventBusService {
 		return { deleted: true, id: existing.id };
 	}
 
+	async previewSubscription(
+		rawInput: unknown,
+		now = new Date(),
+	): Promise<PreviewSubscriptionResult> {
+		const input = parsePreviewSubscriptionInput(rawInput);
+		let event: DomainEventInfo;
+		if (input.eventId) {
+			event = await this.getEvent(input.eventId);
+		} else {
+			const sample = input.sampleEvent!;
+			const occurredAt = sample.occurredAt ?? now.toISOString();
+			event = {
+				id: "preview",
+				domain: sample.domain ?? "default",
+				type: sample.type,
+				source: sample.source ?? "preview",
+				severity: sample.severity ?? "info",
+				subject: sample.subject ?? null,
+				dedupeKey: sample.dedupeKey ?? null,
+				idempotencyKey: sample.idempotencyKey ?? null,
+				correlationId: sample.correlationId ?? "preview",
+				causationId: sample.causationId ?? null,
+				hopCount: sample.hopCount ?? 0,
+				payload: sample.payload ?? {},
+				actorId: null,
+				occurredAt,
+				createdAt: now.toISOString(),
+			};
+		}
+
+		const domainMatched = matchDomain(input.domain ?? "*", event.domain);
+		const topicMatched = matchAnyTopic(input.topicPatterns, event.type);
+		const conditionMatched = matchCondition(input.condition ?? {}, event);
+		const matched = domainMatched && topicMatched && conditionMatched;
+
+		if (input.targetType === "notification") {
+			const renderedNotification = renderNotificationPreview(
+				event,
+				input.targetConfig as NotificationTargetConfig,
+			);
+			return {
+				event,
+				domainMatched,
+				topicMatched,
+				conditionMatched,
+				matched,
+				renderedNotification,
+			};
+		}
+
+		if (input.targetType === "a2a_agent") {
+			const cfg = input.targetConfig as A2aAgentTargetConfig;
+			return {
+				event,
+				domainMatched,
+				topicMatched,
+				conditionMatched,
+				matched,
+				renderedPrompt: renderPromptTemplate(cfg.promptTemplate, event),
+			};
+		}
+
+		return {
+			event,
+			domainMatched,
+			topicMatched,
+			conditionMatched,
+			matched,
+		};
+	}
 	// ── 投递查询 & Pull / ACK / NACK / Replay ──
 
 	async listDeliveries(
@@ -898,7 +978,9 @@ export class EventBusService {
 			include: { subscription: { select: { name: true } } },
 		});
 		if (
-			(updated.targetType === "a2a_agent" || updated.targetType === "webhook") &&
+			(updated.targetType === "a2a_agent" ||
+				updated.targetType === "webhook" ||
+				updated.targetType === "notification") &&
 			this.wakeWorkerHook
 		) {
 			try {

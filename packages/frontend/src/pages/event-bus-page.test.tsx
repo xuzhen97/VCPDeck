@@ -396,4 +396,150 @@ describe("EventBusPage", () => {
 			keepEmpty: true,
 		});
 	});
+
+	it("supports notification target preset, dry-run preview, and subscription creation", async () => {
+		const user = userEvent.setup();
+		const createSubscription = vi.fn(async (input: Record<string, unknown>) => ({
+			id: "sub-notif-1",
+			enabled: true,
+			maxAttempts: 5,
+			createdAt: "2026-12-12T10:00:00.000Z",
+			updatedAt: "2026-12-12T10:00:00.000Z",
+			...input,
+		}));
+		const previewSubscription = vi.fn(async () => ({
+			event: {
+				id: "01EV-NET",
+				domain: "network",
+				type: "lan.device.online",
+				source: "preview-sample",
+				severity: "info",
+				subject: "aa:bb:cc:dd:ee:01",
+				dedupeKey: null,
+				idempotencyKey: null,
+				correlationId: "01EV-NET",
+				causationId: null,
+				hopCount: 0,
+				payload: { mac: "AA:BB:CC:DD:EE:01", ip: "192.168.1.23" },
+				actorId: null,
+				occurredAt: "2026-12-12T10:00:00.000Z",
+				createdAt: "2026-12-12T10:00:00.000Z",
+			},
+			domainMatched: true,
+			topicMatched: true,
+			conditionMatched: true,
+			matched: true,
+			renderedNotification: {
+				channel: "ntfy-home",
+				level: "info",
+				title: "🏠 张三回来了",
+				body: "IP：192.168.1.23",
+				tags: ["house", "lan"],
+				markdown: true,
+				skipped: false,
+			},
+		}));
+
+		const sdk = {
+			auth: {
+				me: vi.fn(async () => ({
+					id: "id-admin",
+					username: "admin",
+					displayName: "Admin",
+					isAdmin: true,
+					disabledAt: null,
+					createdAt: "2026-12-10T00:00:00.000Z",
+				})),
+			},
+			notifications: {
+				listChannels: vi.fn(async () => ({
+					items: [
+						{
+							id: "ch-1",
+							slug: "ntfy-home",
+							name: "Home ntfy",
+							driver: "ntfy",
+							enabled: true,
+							isDefault: true,
+						},
+					],
+					total: 1,
+					page: 1,
+					pageSize: 100,
+				})),
+			},
+			eventBus: {
+				listEvents: vi.fn(async () => ({
+					data: [],
+					total: 0,
+					page: 1,
+					pageSize: 20,
+					totalPages: 1,
+				})),
+				listSubscriptions: vi.fn(async () => []),
+				listDeliveries: vi.fn(async () => ({
+					data: [],
+					total: 0,
+					page: 1,
+					pageSize: 20,
+					totalPages: 1,
+				})),
+				publish: vi.fn(),
+				createSubscription,
+				updateSubscription: vi.fn(),
+				deleteSubscription: vi.fn(),
+				replay: vi.fn(),
+				previewSubscription,
+			},
+		} as unknown as VcpDeckClient;
+
+		render(
+			<MemoryRouter>
+				<SdkProvider client={sdk}>
+					<AuthProvider>
+						<EventBusPage />
+					</AuthProvider>
+				</SdkProvider>
+			</MemoryRouter>,
+		);
+
+		await user.click(await screen.findByRole("button", { name: /订阅规则/ }));
+		await user.click(screen.getByRole("button", { name: "新建订阅" }));
+		await user.click(
+			screen.getByRole("button", { name: "局域网设备上下线（MAC->人名）" }),
+		);
+
+		expect(screen.getByLabelText("目标类型")).toHaveValue("notification");
+		expect(screen.getByLabelText("规则名称")).toHaveValue("lan-device-presence");
+		expect(screen.getByLabelText("业务区（domain）")).toHaveValue("network");
+
+		await user.click(screen.getByRole("button", { name: "试运行预览" }));
+		expect(previewSubscription).toHaveBeenCalledWith(
+			expect.objectContaining({
+				domain: "network",
+				targetType: "notification",
+				condition: {
+					"payload.mac": {
+						inIgnoreCase: ["aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02"],
+					},
+				},
+			}),
+		);
+		expect(await screen.findByText("规则命中")).toBeInTheDocument();
+		expect(screen.getByText("🏠 张三回来了")).toBeInTheDocument();
+
+		await user.click(screen.getByRole("button", { name: "创建规则" }));
+		expect(createSubscription).toHaveBeenCalledWith(
+			expect.objectContaining({
+				name: "lan-device-presence",
+				domain: "network",
+				targetType: "notification",
+				targetConfig: expect.objectContaining({
+					maps: expect.objectContaining({
+						person: expect.objectContaining({ "aa:bb:cc:dd:ee:01": "张三" }),
+					}),
+				}),
+			}),
+		);
+	});
 });

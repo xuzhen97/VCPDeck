@@ -6,6 +6,7 @@ import {
 	type EventBusBroadcastPayload,
 	type EventBusCatalog,
 	type EventCatalogTargetType,
+	type EventCondition,
 	type EventDeliveryInfo,
 	type EventDeliveryStatus,
 	type EventProbeClientScope,
@@ -13,11 +14,17 @@ import {
 	type EventSeverity,
 	type EventSubscriptionInfo,
 	type EventTargetType,
+	type NotificationChannelInfo,
+	type NotificationLevel,
+	type NotificationTargetConfig,
 	type PaginatedResult,
+	type PreviewSubscriptionResult,
 } from "@vcpdeck/shared";
 import {
+	Bell,
 	ChevronLeft,
 	ChevronRight,
+	Eye,
 	FolderKanban,
 	Pencil,
 	Plus,
@@ -87,6 +94,164 @@ const DEFAULT_PROBE_CONFIG: EventProbeConfig = {
 	defaultRetentionDays: 30,
 	updatedAt: "",
 };
+
+interface MapTableDraft {
+	id: string;
+	name: string;
+	entries: Array<{ id: string; key: string; value: string }>;
+}
+
+const TEMPLATE_CHIPS = [
+	{
+		label: "MAC->人名",
+		snippet: "{{event.payload.mac | lower | map:person}}",
+	},
+	{
+		label: "动作映射",
+		snippet: "{{event.type | map:action}}",
+	},
+	{
+		label: "本地时间",
+		snippet: "{{event.occurredAt | time}}",
+	},
+	{
+		label: "在线时长",
+		snippet: "{{event.payload.onlineDurationSec | duration}}",
+	},
+	{
+		label: "IP地址",
+		snippet: "{{event.payload.ip}}",
+	},
+	{
+		label: "主机/主体回退",
+		snippet: "{{event.payload.name ?? event.subject}}",
+	},
+	{
+		label: "条件块",
+		snippet:
+			"{{#if event.payload.onlineDurationSec}}本次在线：{{event.payload.onlineDurationSec | duration}}{{/if}}",
+	},
+] as const;
+
+interface NotificationPreset {
+	id: string;
+	label: string;
+	name: string;
+	domain: string;
+	topicPatterns: string;
+	cooldownSec: string;
+	condition?: EventCondition;
+	targetConfig: NotificationTargetConfig;
+}
+
+const NOTIFICATION_PRESETS: NotificationPreset[] = [
+	{
+		id: "lan_presence",
+		label: "局域网设备上下线（MAC->人名）",
+		name: "lan-device-presence",
+		domain: "network",
+		topicPatterns: "lan.device.*",
+		cooldownSec: "30",
+		condition: {
+			"payload.mac": {
+				inIgnoreCase: ["aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02"],
+			},
+		},
+		targetConfig: {
+			channel: "",
+			level: "info",
+			titleTemplate:
+				"🏠 {{event.payload.mac | lower | map:person}}{{event.type | map:action}}",
+			bodyTemplate:
+				'时间：{{event.occurredAt | time}}\nIP：{{event.payload.ip ?? "未知"}}\n{{#if event.payload.onlineDurationSec}}本次在线：{{event.payload.onlineDurationSec | duration}}{{/if}}',
+			tags: ["house", "lan"],
+			markdown: true,
+			skipIfEmptyBody: true,
+			maps: {
+				person: {
+					"aa:bb:cc:dd:ee:01": "张三",
+					"aa:bb:cc:dd:ee:02": "李四",
+				},
+				action: {
+					"lan.device.online": "回来了",
+					"lan.device.offline": "离开了",
+				},
+			},
+		},
+	},
+	{
+		id: "client_offline",
+		label: "客户端离线告警",
+		name: "client-offline-alert",
+		domain: "system",
+		topicPatterns: "client.offline",
+		cooldownSec: "300",
+		targetConfig: {
+			channel: "",
+			level: "warn",
+			titleTemplate: "⚠️ 节点离线：{{event.payload.name ?? event.subject}}",
+			bodyTemplate:
+				"主机：{{event.payload.hostname ?? event.payload.clientId}}\n离线时间：{{event.occurredAt | time}}",
+			tags: ["warning", "client"],
+			markdown: true,
+			skipIfEmptyBody: true,
+		},
+	},
+	{
+		id: "disk_high",
+		label: "磁盘高水位告警",
+		name: "disk-high-alert",
+		domain: "system",
+		topicPatterns: "client.disk.high",
+		cooldownSec: "1800",
+		targetConfig: {
+			channel: "",
+			level: "auto",
+			titleTemplate:
+				"💾 磁盘告警：{{event.payload.name ?? event.subject}} ({{event.payload.mount}})",
+			bodyTemplate:
+				"挂载点：{{event.payload.mount}}\n使用率：{{event.payload.usedPercent}}%\n时间：{{event.occurredAt | time}}",
+			tags: ["floppy_disk", "alert"],
+			markdown: true,
+			skipIfEmptyBody: true,
+		},
+	},
+];
+
+function mapsToTables(
+	maps?: Record<string, Record<string, string>>,
+): MapTableDraft[] {
+	if (!maps) return [];
+	return Object.entries(maps).map(([name, table], idx) => ({
+		id: `tbl-${idx}-${name}`,
+		name,
+		entries: Object.entries(table).map(([key, value], eIdx) => ({
+			id: `ent-${idx}-${eIdx}`,
+			key,
+			value,
+		})),
+	}));
+}
+
+function tablesToMaps(
+	tables: MapTableDraft[],
+): Record<string, Record<string, string>> | undefined {
+	const out: Record<string, Record<string, string>> = {};
+	for (const tbl of tables) {
+		const tName = tbl.name.trim();
+		if (!tName) continue;
+		const entries: Record<string, string> = {};
+		for (const ent of tbl.entries) {
+			const k = ent.key.trim();
+			if (!k) continue;
+			entries[k] = ent.value;
+		}
+		if (Object.keys(entries).length > 0) {
+			out[tName] = entries;
+		}
+	}
+	return Object.keys(out).length > 0 ? out : undefined;
+}
 
 function formatTime(iso: string): string {
 	const d = new Date(iso);
@@ -228,6 +393,29 @@ export function EventBusPage() {
 	const [subCooldown, setSubCooldown] = useState("0");
 	const [subConsecutive, setSubConsecutive] = useState("1");
 	const [subOrdered, setSubOrdered] = useState(false);
+	const [subConditionJson, setSubConditionJson] = useState("");
+	const [subNotifChannel, setSubNotifChannel] = useState("");
+	const [subNotifLevel, setSubNotifLevel] = useState<
+		NotificationLevel | "auto"
+	>("auto");
+	const [subNotifTitle, setSubNotifTitle] = useState("");
+	const [subNotifBody, setSubNotifBody] = useState(
+		"{{event.domain}}/{{event.type}}: {{event.payloadJson}}",
+	);
+	const [subNotifTags, setSubNotifTags] = useState("");
+	const [subNotifClickUrl, setSubNotifClickUrl] = useState("");
+	const [subNotifMarkdown, setSubNotifMarkdown] = useState(true);
+	const [subNotifSkipEmpty, setSubNotifSkipEmpty] = useState(true);
+	const [subNotifMapTables, setSubNotifMapTables] = useState<MapTableDraft[]>(
+		[],
+	);
+	const [subNotifMapsJsonMode, setSubNotifMapsJsonMode] = useState(false);
+	const [subNotifMapsJsonText, setSubNotifMapsJsonText] = useState("{}");
+	const [previewEventId, setPreviewEventId] = useState("");
+	const [previewResult, setPreviewResult] =
+		useState<PreviewSubscriptionResult | null>(null);
+	const [previewError, setPreviewError] = useState<string | null>(null);
+	const [previewBusy, setPreviewBusy] = useState(false);
 
 	// 探针配置表单状态
 	const [probeDraft, setProbeDraft] =
@@ -262,6 +450,7 @@ export function EventBusPage() {
 				probeConfig,
 				clients,
 				catalog,
+				notificationChannelsRes,
 			] = await Promise.all([
 				sdk.eventBus.listEvents(
 					{
@@ -301,6 +490,21 @@ export function EventBusPage() {
 							sources: [],
 							types: [],
 						} as EventBusCatalog),
+				typeof sdk.notifications?.listChannels === "function"
+					? sdk.notifications
+							.listChannels({ page: 1, pageSize: 100 }, signal)
+							.catch(() => ({
+								items: [] as NotificationChannelInfo[],
+								total: 0,
+								page: 1,
+								pageSize: 100,
+							}))
+					: Promise.resolve({
+							items: [] as NotificationChannelInfo[],
+							total: 0,
+							page: 1,
+							pageSize: 100,
+						}),
 			]);
 			return {
 				events,
@@ -309,6 +513,7 @@ export function EventBusPage() {
 				probeConfig,
 				clients,
 				catalog,
+				notificationChannels: notificationChannelsRes.items,
 			} as {
 				events: PaginatedResult<DomainEventInfo>;
 				subscriptions: EventSubscriptionInfo[];
@@ -316,6 +521,7 @@ export function EventBusPage() {
 				probeConfig: EventProbeConfig;
 				clients: ClientInfo[];
 				catalog: EventBusCatalog;
+				notificationChannels: NotificationChannelInfo[];
 			};
 		},
 		[
@@ -448,6 +654,163 @@ export function EventBusPage() {
 		}
 	}
 
+	function parseSubCondition(): EventCondition | undefined {
+		const raw = subConditionJson.trim();
+		if (!raw) return undefined;
+		try {
+			return JSON.parse(raw) as EventCondition;
+		} catch (err) {
+			throw new Error(
+				`过滤条件 JSON 格式无效: ${err instanceof Error ? err.message : String(err)}`,
+			);
+		}
+	}
+
+	function resolveSubMaps():
+		| Record<string, Record<string, string>>
+		| undefined {
+		if (subNotifMapsJsonMode) {
+			const raw = subNotifMapsJsonText.trim();
+			if (!raw) return undefined;
+			let parsed: unknown;
+			try {
+				parsed = JSON.parse(raw);
+			} catch (err) {
+				throw new Error(
+					`映射字典 JSON 格式无效: ${err instanceof Error ? err.message : String(err)}`,
+				);
+			}
+			if (
+				typeof parsed !== "object" ||
+				parsed === null ||
+				Array.isArray(parsed)
+			) {
+				throw new Error("映射字典 JSON 必须是对象");
+			}
+			const record = parsed as Record<string, Record<string, string>>;
+			return Object.keys(record).length > 0 ? record : undefined;
+		}
+		return tablesToMaps(subNotifMapTables);
+	}
+
+	function buildTargetConfig(): CreateEventSubscriptionInput["targetConfig"] {
+		if (subTargetType === "webhook") {
+			return {
+				url: subWebhookUrl.trim(),
+				...(subWebhookSecret.trim()
+					? { secret: subWebhookSecret.trim() }
+					: {}),
+			};
+		}
+		if (subTargetType === "a2a_agent") {
+			return {
+				agentId: subAgentId.trim(),
+				promptTemplate: subPromptTemplate,
+			};
+		}
+		if (subTargetType === "notification") {
+			const tags = subNotifTags
+				.split(/[,，]/)
+				.map((s) => s.trim())
+				.filter(Boolean);
+			const maps = resolveSubMaps();
+			return {
+				...(subNotifChannel.trim() ? { channel: subNotifChannel.trim() } : {}),
+				level: subNotifLevel,
+				...(subNotifTitle.trim() ? { titleTemplate: subNotifTitle } : {}),
+				bodyTemplate: subNotifBody,
+				...(tags.length > 0 ? { tags } : {}),
+				...(subNotifClickUrl.trim()
+					? { clickUrlTemplate: subNotifClickUrl.trim() }
+					: {}),
+				markdown: subNotifMarkdown,
+				skipIfEmptyBody: subNotifSkipEmpty,
+				...(maps ? { maps } : {}),
+			};
+		}
+		return { leaseSec: 60 };
+	}
+
+	function applyNotificationPreset(preset: NotificationPreset) {
+		setSubTargetType("notification");
+		setSubName(preset.name);
+		setSubDomain(preset.domain);
+		setSubTopics(preset.topicPatterns);
+		setSubCooldown(preset.cooldownSec);
+		setSubConditionJson(
+			preset.condition ? JSON.stringify(preset.condition, null, 2) : "",
+		);
+		setSubNotifChannel(preset.targetConfig.channel ?? "");
+		setSubNotifLevel(preset.targetConfig.level ?? "auto");
+		setSubNotifTitle(preset.targetConfig.titleTemplate ?? "");
+		setSubNotifBody(preset.targetConfig.bodyTemplate);
+		setSubNotifTags((preset.targetConfig.tags ?? []).join(", "));
+		setSubNotifClickUrl(preset.targetConfig.clickUrlTemplate ?? "");
+		setSubNotifMarkdown(preset.targetConfig.markdown ?? true);
+		setSubNotifSkipEmpty(preset.targetConfig.skipIfEmptyBody ?? true);
+		setSubNotifMapTables(mapsToTables(preset.targetConfig.maps));
+		setSubNotifMapsJsonText(
+			JSON.stringify(preset.targetConfig.maps ?? {}, null, 2),
+		);
+		setPreviewResult(null);
+		setPreviewError(null);
+	}
+
+	async function handlePreviewSubscription() {
+		setPreviewError(null);
+		setPreviewBusy(true);
+		try {
+			const topics = subTopics
+				.split(/[,，]/)
+				.map((s) => s.trim())
+				.filter(Boolean);
+			const condition = parseSubCondition();
+			const targetConfig = buildTargetConfig();
+			const domain = subDomain.trim() || "default";
+			const fallbackType =
+				topics[0]?.replace(/\*\*/g, "online").replace(/\*/g, "online") ||
+				"sample.event";
+			const samplePayload =
+				domain === "network"
+					? {
+							mac: "AA:BB:CC:DD:EE:01",
+							ip: "192.168.1.23",
+							onlineDurationSec: 3665,
+						}
+					: {
+							name: "wujie14",
+							hostname: "wujie14",
+							mount: "/",
+							usedPercent: 92,
+						};
+			const res = await sdk.eventBus.previewSubscription({
+				...(previewEventId.trim()
+					? { eventId: previewEventId.trim() }
+					: {
+							sampleEvent: {
+								domain,
+								type: fallbackType,
+								source: "preview-sample",
+								severity: "info",
+								subject:
+									domain === "network" ? "aa:bb:cc:dd:ee:01" : "client:wujie14",
+								payload: samplePayload,
+							},
+						}),
+				domain,
+				topicPatterns: topics.length > 0 ? topics : ["**"],
+				...(condition ? { condition } : {}),
+				targetType: subTargetType,
+				targetConfig,
+			});
+			setPreviewResult(res);
+		} catch (err) {
+			setPreviewError(err instanceof Error ? err.message : String(err));
+		} finally {
+			setPreviewBusy(false);
+		}
+	}
+
 	async function handleCreateSubscription(e: React.FormEvent) {
 		e.preventDefault();
 		setActionError(null);
@@ -458,25 +821,14 @@ export function EventBusPage() {
 				.split(/[,，]/)
 				.map((s) => s.trim())
 				.filter(Boolean);
-			const targetConfig: CreateEventSubscriptionInput["targetConfig"] =
-				subTargetType === "webhook"
-					? {
-							url: subWebhookUrl.trim(),
-							...(subWebhookSecret.trim()
-								? { secret: subWebhookSecret.trim() }
-								: {}),
-						}
-					: subTargetType === "a2a_agent"
-						? {
-								agentId: subAgentId.trim(),
-								promptTemplate: subPromptTemplate,
-							}
-						: { leaseSec: 60 };
+			const condition = parseSubCondition();
+			const targetConfig = buildTargetConfig();
 
 			await sdk.eventBus.createSubscription({
 				name: subName.trim(),
 				domain: subDomain.trim() || "default",
 				topicPatterns: topics,
+				...(condition ? { condition } : {}),
 				cooldownSec: Number.parseInt(subCooldown, 10) || 0,
 				consecutiveHits: Number.parseInt(subConsecutive, 10) || 1,
 				orderedBySubject: subOrdered,
@@ -484,6 +836,8 @@ export function EventBusPage() {
 				targetConfig,
 			});
 			setSubName("");
+			setPreviewResult(null);
+			setPreviewError(null);
 			setShowSubForm(false);
 			resource.reload();
 		} catch (err) {
@@ -731,7 +1085,7 @@ export function EventBusPage() {
 		<div className="space-y-6">
 			<PageHeading
 				title="领域事件总线"
-				description="按业务区隔离的不可变事件流、规则扇出（A2A / Pull 队列 / Webhook）、系统探针治理与死信重放。"
+				description="按业务区隔离的不可变事件流、规则扇出（A2A / Pull 队列 / Webhook / 消息通知）、系统探针治理与死信重放。"
 				actions={
 					<div className="flex items-center gap-2">
 						<StatusChip
@@ -1204,6 +1558,26 @@ export function EventBusPage() {
 									onSubmit={handleCreateSubscription}
 									className="grid gap-3 sm:grid-cols-2"
 								>
+									<div className="space-y-1.5 sm:col-span-2">
+										<div className="text-xs font-medium text-muted-foreground">
+											通知场景一键预设
+										</div>
+										<div className="flex flex-wrap gap-2">
+											{NOTIFICATION_PRESETS.map((preset) => (
+												<Button
+													key={preset.id}
+													type="button"
+													size="sm"
+													variant="outline"
+													className="h-7 px-2.5 text-xs"
+													onClick={() => applyNotificationPreset(preset)}
+												>
+													<Bell className="mr-1 size-3" />
+													{preset.label}
+												</Button>
+											))}
+										</div>
+									</div>
 									<div className="space-y-1">
 										<Label htmlFor="sub-name">规则名称</Label>
 										<Input
@@ -1246,7 +1620,23 @@ export function EventBusPage() {
 											<option value="pull_queue">pull_queue（Pull 队列）</option>
 											<option value="webhook">webhook（HTTP 推送）</option>
 											<option value="a2a_agent">a2a_agent（A2A Agent）</option>
+											<option value="notification">
+												notification（消息通知）
+											</option>
 										</select>
+									</div>
+									<div className="space-y-1 sm:col-span-2">
+										<Label htmlFor="sub-condition">
+											过滤条件（condition JSON，可选，支持 inIgnoreCase 等操作符）
+										</Label>
+										<textarea
+											id="sub-condition"
+											rows={3}
+											className="w-full rounded-md border bg-background px-3 py-2 font-mono text-xs"
+											value={subConditionJson}
+											onChange={(e) => setSubConditionJson(e.target.value)}
+											placeholder='{"payload.mac":{"inIgnoreCase":["aa:bb:cc:dd:ee:01"]}}'
+										/>
 									</div>
 									{subTargetType === "webhook" && (
 										<>
@@ -1291,6 +1681,490 @@ export function EventBusPage() {
 												/>
 											</div>
 										</>
+									)}
+									{subTargetType === "notification" && (
+										<div className="space-y-3 rounded-lg border bg-muted/20 p-3 sm:col-span-2">
+											<div className="grid gap-3 sm:grid-cols-2">
+												<div className="space-y-1">
+													<Label htmlFor="sub-notif-channel">
+														通知通道（channel，留空走默认通道）
+													</Label>
+													<select
+														id="sub-notif-channel"
+														className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+														value={subNotifChannel}
+														onChange={(e) => setSubNotifChannel(e.target.value)}
+													>
+														<option value="">默认通道（auto）</option>
+														{(resource.data?.notificationChannels ?? []).map(
+															(ch) => (
+																<option key={ch.id} value={ch.slug}>
+																	{ch.name} ({ch.slug}
+																	{ch.isDefault ? " · 默认" : ""})
+																</option>
+															),
+														)}
+													</select>
+												</div>
+												<div className="space-y-1">
+													<Label htmlFor="sub-notif-level">通知级别（level）</Label>
+													<select
+														id="sub-notif-level"
+														className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+														value={subNotifLevel}
+														onChange={(e) =>
+															setSubNotifLevel(
+																e.target.value as NotificationLevel | "auto",
+															)
+														}
+													>
+														<option value="auto">
+															auto（按事件 severity 自动映射）
+														</option>
+														<option value="info">info</option>
+														<option value="warn">warn</option>
+														<option value="error">error</option>
+														<option value="urgent">urgent</option>
+													</select>
+												</div>
+												<div className="space-y-1 sm:col-span-2">
+													<Label htmlFor="sub-notif-title">
+														标题模板（titleTemplate，可选）
+													</Label>
+													<Input
+														id="sub-notif-title"
+														value={subNotifTitle}
+														onChange={(e) => setSubNotifTitle(e.target.value)}
+														placeholder="🏠 {{event.payload.mac | lower | map:person}}{{event.type | map:action}}"
+													/>
+												</div>
+												<div className="space-y-1.5 sm:col-span-2">
+													<Label htmlFor="sub-notif-body">
+														正文模板（bodyTemplate）
+													</Label>
+													<textarea
+														id="sub-notif-body"
+														rows={3}
+														className="w-full rounded-md border bg-background px-3 py-2 font-mono text-xs"
+														value={subNotifBody}
+														onChange={(e) => setSubNotifBody(e.target.value)}
+														required
+													/>
+													<div className="flex flex-wrap items-center gap-1.5">
+														<span className="text-[11px] text-muted-foreground">
+															插入模板片段:
+														</span>
+														{TEMPLATE_CHIPS.map((chip) => (
+															<Button
+																key={chip.label}
+																type="button"
+																size="sm"
+																variant="outline"
+																className="h-6 px-2 text-[11px]"
+																onClick={() =>
+																	setSubNotifBody((prev) =>
+																		prev ? `${prev}${chip.snippet}` : chip.snippet,
+																	)
+																}
+															>
+																{chip.label}
+															</Button>
+														))}
+													</div>
+												</div>
+												<div className="space-y-1">
+													<Label htmlFor="sub-notif-tags">
+														标签（tags，逗号分隔，可选）
+													</Label>
+													<Input
+														id="sub-notif-tags"
+														value={subNotifTags}
+														onChange={(e) => setSubNotifTags(e.target.value)}
+														placeholder="house, lan"
+													/>
+												</div>
+												<div className="space-y-1">
+													<Label htmlFor="sub-notif-click-url">
+														点击跳转 URL 模板（可选）
+													</Label>
+													<Input
+														id="sub-notif-click-url"
+														value={subNotifClickUrl}
+														onChange={(e) => setSubNotifClickUrl(e.target.value)}
+														placeholder="https://example.com/events/{{event.id}}"
+													/>
+												</div>
+												<div className="flex flex-wrap items-center gap-4 sm:col-span-2">
+													<label className="flex items-center gap-2 text-xs">
+														<input
+															type="checkbox"
+															checked={subNotifMarkdown}
+															onChange={(e) =>
+																setSubNotifMarkdown(e.target.checked)
+															}
+														/>
+														启用 Markdown（markdown）
+													</label>
+													<label className="flex items-center gap-2 text-xs">
+														<input
+															type="checkbox"
+															checked={subNotifSkipEmpty}
+															onChange={(e) =>
+																setSubNotifSkipEmpty(e.target.checked)
+															}
+														/>
+														正文为空时跳过发送（skipIfEmptyBody）
+													</label>
+												</div>
+											</div>
+
+											<div className="space-y-2 border-t pt-3">
+												<div className="flex flex-wrap items-center justify-between gap-2">
+													<span className="text-xs font-medium">
+														映射字典（maps，用于 map:&lt;table&gt; 管道翻译）
+													</span>
+													<div className="flex items-center gap-2">
+														{!subNotifMapsJsonMode && (
+															<Button
+																type="button"
+																size="sm"
+																variant="outline"
+																className="h-7 px-2 text-xs"
+																onClick={() =>
+																	setSubNotifMapTables((prev) => [
+																		...prev,
+																		{
+																			id: `tbl-${Date.now()}`,
+																			name: "",
+																			entries: [
+																				{
+																					id: `ent-${Date.now()}`,
+																					key: "",
+																					value: "",
+																				},
+																			],
+																		},
+																	])
+																}
+															>
+																<Plus className="mr-1 size-3" />
+																新增字典表
+															</Button>
+														)}
+														<Button
+															type="button"
+															size="sm"
+															variant="ghost"
+															className="h-7 px-2 text-xs"
+															onClick={() => {
+																if (!subNotifMapsJsonMode) {
+																	setSubNotifMapsJsonText(
+																		JSON.stringify(
+																			tablesToMaps(subNotifMapTables) ?? {},
+																			null,
+																			2,
+																		),
+																	);
+																	setSubNotifMapsJsonMode(true);
+																} else {
+																	try {
+																		const parsed = JSON.parse(
+																			subNotifMapsJsonText.trim() || "{}",
+																		) as Record<
+																			string,
+																			Record<string, string>
+																		>;
+																		setSubNotifMapTables(mapsToTables(parsed));
+																		setSubNotifMapsJsonMode(false);
+																	} catch (err) {
+																		setPreviewError(
+																			`映射字典 JSON 无效: ${err instanceof Error ? err.message : String(err)}`,
+																		);
+																	}
+																}
+															}}
+														>
+															{subNotifMapsJsonMode ? "切换可视化编辑" : "切换 JSON 模式"}
+														</Button>
+													</div>
+												</div>
+												{subNotifMapsJsonMode ? (
+													<textarea
+														aria-label="maps JSON 编辑器"
+														rows={4}
+														className="w-full rounded-md border bg-background px-3 py-2 font-mono text-xs"
+														value={subNotifMapsJsonText}
+														onChange={(e) =>
+															setSubNotifMapsJsonText(e.target.value)
+														}
+													/>
+												) : subNotifMapTables.length === 0 ? (
+													<div className="text-xs text-muted-foreground">
+														暂无字典表，可点击「新增字典表」或使用上方预设。
+													</div>
+												) : (
+													<div className="space-y-2">
+														{subNotifMapTables.map((tbl, tIdx) => (
+															<div
+																key={tbl.id}
+																className="space-y-2 rounded border bg-background p-2.5"
+															>
+																<div className="flex items-center gap-2">
+																	<Input
+																		aria-label={`字典表名 ${tIdx + 1}`}
+																		placeholder="表名，如 person / action"
+																		value={tbl.name}
+																		onChange={(e) =>
+																			setSubNotifMapTables((prev) =>
+																				prev.map((item) =>
+																					item.id === tbl.id
+																						? { ...item, name: e.target.value }
+																						: item,
+																				),
+																			)
+																		}
+																		className="h-7 w-48 font-mono text-xs"
+																	/>
+																	<Button
+																		type="button"
+																		size="sm"
+																		variant="outline"
+																		className="h-7 px-2 text-xs"
+																		onClick={() =>
+																			setSubNotifMapTables((prev) =>
+																				prev.map((item) =>
+																					item.id === tbl.id
+																						? {
+																								...item,
+																								entries: [
+																									...item.entries,
+																									{
+																										id: `ent-${Date.now()}-${item.entries.length}`,
+																										key: "",
+																										value: "",
+																									},
+																								],
+																							}
+																						: item,
+																				),
+																			)
+																		}
+																	>
+																		+ 条目
+																	</Button>
+																	<Button
+																		type="button"
+																		size="sm"
+																		variant="ghost"
+																		className="h-7 px-2 text-xs text-destructive"
+																		onClick={() =>
+																			setSubNotifMapTables((prev) =>
+																				prev.filter(
+																					(item) => item.id !== tbl.id,
+																				),
+																			)
+																		}
+																	>
+																		删除表
+																	</Button>
+																</div>
+																<div className="space-y-1.5">
+																	{tbl.entries.map((ent) => (
+																		<div
+																			key={ent.id}
+																			className="flex items-center gap-2"
+																		>
+																			<Input
+																				placeholder="key (如 aa:bb:cc:dd:ee:01)"
+																				value={ent.key}
+																				onChange={(e) =>
+																					setSubNotifMapTables((prev) =>
+																						prev.map((item) =>
+																							item.id === tbl.id
+																								? {
+																										...item,
+																										entries: item.entries.map(
+																											(x) =>
+																												x.id === ent.id
+																													? {
+																															...x,
+																															key: e.target.value,
+																														}
+																													: x,
+																										),
+																									}
+																								: item,
+																						),
+																					)
+																				}
+																				className="h-7 flex-1 font-mono text-xs"
+																			/>
+																			<span className="text-xs text-muted-foreground">
+																				-&gt;
+																			</span>
+																			<Input
+																				placeholder="value (如 张三)"
+																				value={ent.value}
+																				onChange={(e) =>
+																					setSubNotifMapTables((prev) =>
+																						prev.map((item) =>
+																							item.id === tbl.id
+																								? {
+																										...item,
+																										entries: item.entries.map(
+																											(x) =>
+																												x.id === ent.id
+																													? {
+																															...x,
+																															value: e.target.value,
+																														}
+																													: x,
+																										),
+																									}
+																								: item,
+																						),
+																					)
+																				}
+																				className="h-7 flex-1 text-xs"
+																			/>
+																			<Button
+																				type="button"
+																				size="sm"
+																				variant="ghost"
+																				className="h-7 px-2 text-xs"
+																				onClick={() =>
+																					setSubNotifMapTables((prev) =>
+																						prev.map((item) =>
+																							item.id === tbl.id
+																								? {
+																										...item,
+																										entries:
+																											item.entries.filter(
+																												(x) => x.id !== ent.id,
+																											),
+																									}
+																								: item,
+																						),
+																					)
+																				}
+																			>
+																				删
+																			</Button>
+																		</div>
+																	))}
+																</div>
+															</div>
+														))}
+													</div>
+												)}
+											</div>
+
+											<div className="space-y-2 border-t pt-3">
+												<div className="flex flex-wrap items-center justify-between gap-2">
+													<span className="text-xs font-medium">
+														Dry-Run 试运行预览（不入库、不实际发送）
+													</span>
+													<div className="flex flex-wrap items-center gap-2">
+														<select
+															aria-label="选择预览事件"
+															className="h-7 rounded-md border bg-background px-2 text-xs"
+															value={previewEventId}
+															onChange={(e) => setPreviewEventId(e.target.value)}
+														>
+															<option value="">自动构造示例事件</option>
+															{(resource.data?.events.data ?? []).map((ev) => (
+																<option key={ev.id} value={ev.id}>
+																	{ev.domain}/{ev.type} ({ev.subject ?? ev.id})
+																</option>
+															))}
+														</select>
+														<Button
+															type="button"
+															size="sm"
+															variant="outline"
+															className="h-7 px-2.5 text-xs"
+															disabled={previewBusy}
+															onClick={handlePreviewSubscription}
+														>
+															<Eye className="mr-1 size-3.5" />
+															{previewBusy ? "预览中…" : "试运行预览"}
+														</Button>
+													</div>
+												</div>
+												{previewError && (
+													<div className="rounded border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+														{previewError}
+													</div>
+												)}
+												{previewResult && (
+													<div className="space-y-2 rounded border bg-background p-3 text-xs">
+														<div className="flex flex-wrap items-center gap-2">
+															<StatusChip
+																label={
+																	previewResult.matched ? "规则命中" : "未命中"
+																}
+																tone={
+																	previewResult.matched ? "success" : "warning"
+																}
+															/>
+															<span>
+																domain={String(previewResult.domainMatched)}
+															</span>
+															<span>
+																topic={String(previewResult.topicMatched)}
+															</span>
+															<span>
+																condition=
+																{String(previewResult.conditionMatched)}
+															</span>
+														</div>
+														{previewResult.renderedNotification && (
+															<div className="space-y-1 rounded border bg-muted/30 p-2.5">
+																<div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+																	<span>
+																		level:{" "}
+																		{previewResult.renderedNotification.level}
+																	</span>
+																	{previewResult.renderedNotification.channel && (
+																		<span>
+																			channel:{" "}
+																			{
+																				previewResult.renderedNotification
+																					.channel
+																			}
+																		</span>
+																	)}
+																	{previewResult.renderedNotification.tags &&
+																		previewResult.renderedNotification.tags
+																			.length > 0 && (
+																			<span>
+																				tags:{" "}
+																				{previewResult.renderedNotification.tags.join(
+																					", ",
+																				)}
+																			</span>
+																		)}
+																	{previewResult.renderedNotification
+																		.skipped && (
+																		<span className="text-amber-600">
+																			已触发空正文跳过
+																		</span>
+																	)}
+																</div>
+																{previewResult.renderedNotification.title && (
+																	<div className="font-semibold">
+																		{previewResult.renderedNotification.title}
+																	</div>
+																)}
+																<pre className="whitespace-pre-wrap font-sans text-xs">
+																	{previewResult.renderedNotification.body}
+																</pre>
+															</div>
+														)}
+													</div>
+												)}
+											</div>
+										</div>
 									)}
 									<div className="space-y-1">
 										<Label htmlFor="sub-cooldown">冷却秒数（cooldownSec）</Label>
@@ -1345,7 +2219,7 @@ export function EventBusPage() {
 								<div className="p-6">
 									<EmptyState
 										title="暂无订阅规则"
-										description="创建 A2A / Pull 队列 / Webhook 订阅规则以承接领域事件。"
+										description="创建 A2A / Pull 队列 / Webhook / 消息通知订阅规则以承接领域事件。"
 									/>
 								</div>
 							) : (
@@ -1368,6 +2242,15 @@ export function EventBusPage() {
 													<span className="rounded border px-1.5 py-0.5 font-mono text-xs">
 														{sub.targetType}
 													</span>
+													{sub.targetType === "notification" && (
+														<span className="rounded bg-primary/10 px-1.5 py-0.5 font-mono text-xs text-primary">
+															{((sub.targetConfig as NotificationTargetConfig)
+																?.channel || "default") +
+																" · " +
+																((sub.targetConfig as NotificationTargetConfig)
+																	?.level ?? "auto")}
+														</span>
+													)}
 													{sub.orderedBySubject && (
 														<span className="text-xs text-muted-foreground">
 															按主体保序

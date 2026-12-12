@@ -177,6 +177,15 @@ export class EventBusController {
 		});
 	}
 
+	@Post("subscriptions/preview")
+	async previewSubscription(@Body() body: unknown) {
+		try {
+			return await this.eventBus.previewSubscription(body);
+		} catch (error) {
+			mapEventBusError(error);
+		}
+	}
+
 	@Get("subscriptions/:idOrName")
 	async getSubscription(@Param("idOrName") idOrName: string) {
 		try {

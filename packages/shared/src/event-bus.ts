@@ -1,4 +1,9 @@
-// ── 领域事件总线协议契约（ADR-0080） ──
+import {
+	NOTIFICATION_LEVELS,
+	type NotificationLevel,
+} from "./notification.js";
+
+// ── 领域事件总线协议契约（ADR-0080 / ADR-0082） ──
 
 export const EVENT_SEVERITIES = ["info", "warn", "critical"] as const;
 export type EventSeverity = (typeof EVENT_SEVERITIES)[number];
@@ -7,6 +12,7 @@ export const EVENT_TARGET_TYPES = [
 	"a2a_agent",
 	"pull_queue",
 	"webhook",
+	"notification",
 ] as const;
 export type EventTargetType = (typeof EVENT_TARGET_TYPES)[number];
 
@@ -43,6 +49,13 @@ export const EVENT_BUS_LIMITS = {
 	WEBHOOK_TIMEOUT_MS_DEFAULT: 10_000,
 	WEBHOOK_TIMEOUT_MS_MIN: 1_000,
 	WEBHOOK_TIMEOUT_MS_MAX: 60_000,
+	NOTIFICATION_TITLE_TEMPLATE_MAX_LENGTH: 512,
+	NOTIFICATION_BODY_TEMPLATE_MAX_LENGTH: 8192,
+	NOTIFICATION_CLICK_URL_TEMPLATE_MAX_LENGTH: 2048,
+	NOTIFICATION_MAPS_MAX_TABLES: 16,
+	NOTIFICATION_MAPS_MAX_ENTRIES_PER_TABLE: 256,
+	NOTIFICATION_TAGS_MAX: 16,
+	CONDITION_IN_MAX_ITEMS: 128,
 } as const;
 
 export const EVENT_BUS_ERROR_CODES = [
@@ -78,6 +91,7 @@ export interface EventConditionOperators {
 	lt?: number;
 	lte?: number;
 	in?: unknown[];
+	inIgnoreCase?: string[];
 	contains?: string;
 	exists?: boolean;
 }
@@ -111,11 +125,54 @@ export interface WebhookTargetConfig {
 	timeoutMs?: number;
 }
 
+export interface NotificationTargetConfig {
+	channel?: string;
+	level?: NotificationLevel | "auto";
+	titleTemplate?: string;
+	bodyTemplate: string;
+	tags?: string[];
+	clickUrlTemplate?: string;
+	markdown?: boolean;
+	maps?: Record<string, Record<string, string>>;
+	skipIfEmptyBody?: boolean;
+}
+
 export type EventTargetConfig =
 	| A2aAgentTargetConfig
 	| PullQueueTargetConfig
-	| WebhookTargetConfig;
+	| WebhookTargetConfig
+	| NotificationTargetConfig;
 
+export interface PreviewSubscriptionInput {
+	eventId?: string;
+	sampleEvent?: Partial<PublishEventInput> & { type: string };
+	domain?: string;
+	topicPatterns: string[];
+	condition?: EventCondition;
+	targetType: EventTargetType;
+	targetConfig: EventTargetConfig;
+}
+
+export interface PreviewNotificationRenderResult {
+	channel: string;
+	level: NotificationLevel;
+	title?: string;
+	body: string;
+	tags?: string[];
+	clickUrl?: string;
+	markdown?: boolean;
+	skipped: boolean;
+}
+
+export interface PreviewSubscriptionResult {
+	event: DomainEventInfo;
+	domainMatched: boolean;
+	topicMatched: boolean;
+	conditionMatched: boolean;
+	matched: boolean;
+	renderedNotification?: PreviewNotificationRenderResult;
+	renderedPrompt?: string;
+}
 // ── REST DTO / Read Models ──
 
 export interface DomainEventInfo {
@@ -397,6 +454,7 @@ const SUBSCRIPTION_DOMAIN_RE = /^(\*|[a-z0-9][a-z0-9._-]{0,63})$/;
 const TYPE_RE = /^[a-z0-9][a-z0-9._:-]{0,127}$/;
 const TOPIC_PATTERN_RE = /^[a-z0-9*][a-z0-9._:*-]{0,127}$/;
 const SUB_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const NOTIFICATION_MAP_TABLE_RE = /^[a-zA-Z0-9_-]{1,32}$/;
 
 function assertPlainObject(
 	value: unknown,
@@ -595,6 +653,33 @@ function parseCondition(value: unknown): EventCondition {
 	if (serialized.length > 8192) {
 		throw new EventBusProtocolError("condition 体积超过 8192 字节上限");
 	}
+	for (const [field, condVal] of Object.entries(obj)) {
+		if (
+			condVal &&
+			typeof condVal === "object" &&
+			!Array.isArray(condVal) &&
+			"inIgnoreCase" in condVal
+		) {
+			const rawList = (condVal as Record<string, unknown>).inIgnoreCase;
+			if (!Array.isArray(rawList) || rawList.length === 0) {
+				throw new EventBusProtocolError(
+					`condition.${field}.inIgnoreCase 必须是非空字符串数组`,
+				);
+			}
+			if (rawList.length > EVENT_BUS_LIMITS.CONDITION_IN_MAX_ITEMS) {
+				throw new EventBusProtocolError(
+					`condition.${field}.inIgnoreCase 数量不得超过 ${EVENT_BUS_LIMITS.CONDITION_IN_MAX_ITEMS}`,
+				);
+			}
+			for (const item of rawList) {
+				if (typeof item !== "string" || item.trim().length === 0 || item.length > 256) {
+					throw new EventBusProtocolError(
+						`condition.${field}.inIgnoreCase 元素必须是 1–256 字符的非空字符串`,
+					);
+				}
+			}
+		}
+	}
 	return obj as EventCondition;
 }
 
@@ -634,6 +719,117 @@ export function parseTargetConfig(
 			EVENT_BUS_LIMITS.LEASE_SEC_MAX,
 		);
 		return { ...(leaseSec !== undefined ? { leaseSec } : {}) };
+	}
+	if (targetType === "notification") {
+		const channel = optString(cfg.channel, "targetConfig.channel", 128);
+		let level: NotificationLevel | "auto" | undefined;
+		if (cfg.level !== undefined && cfg.level !== null && cfg.level !== "") {
+			if (
+				typeof cfg.level !== "string" ||
+				(cfg.level !== "auto" &&
+					!(NOTIFICATION_LEVELS as readonly string[]).includes(cfg.level))
+			) {
+				throw new EventBusProtocolError(
+					`targetConfig.level 必须是 auto / ${NOTIFICATION_LEVELS.join(" / ")}`,
+				);
+			}
+			level = cfg.level as NotificationLevel | "auto";
+		}
+		const titleTemplate = optString(
+			cfg.titleTemplate,
+			"targetConfig.titleTemplate",
+			EVENT_BUS_LIMITS.NOTIFICATION_TITLE_TEMPLATE_MAX_LENGTH,
+		);
+		const bodyTemplate = reqString(
+			cfg.bodyTemplate,
+			"targetConfig.bodyTemplate",
+			EVENT_BUS_LIMITS.NOTIFICATION_BODY_TEMPLATE_MAX_LENGTH,
+		);
+		let tags: string[] | undefined;
+		if (cfg.tags !== undefined && cfg.tags !== null) {
+			if (!Array.isArray(cfg.tags)) {
+				throw new EventBusProtocolError("targetConfig.tags 必须是字符串数组");
+			}
+			if (cfg.tags.length > EVENT_BUS_LIMITS.NOTIFICATION_TAGS_MAX) {
+				throw new EventBusProtocolError(
+					`targetConfig.tags 数量不得超过 ${EVENT_BUS_LIMITS.NOTIFICATION_TAGS_MAX}`,
+				);
+			}
+			const parsedTags: string[] = [];
+			for (const item of cfg.tags) {
+				const t = reqString(item, "targetConfig.tags[]", 64);
+				if (!parsedTags.includes(t)) parsedTags.push(t);
+			}
+			if (parsedTags.length > 0) tags = parsedTags;
+		}
+		const clickUrlTemplate = optString(
+			cfg.clickUrlTemplate,
+			"targetConfig.clickUrlTemplate",
+			EVENT_BUS_LIMITS.NOTIFICATION_CLICK_URL_TEMPLATE_MAX_LENGTH,
+		);
+		const markdown =
+			cfg.markdown === undefined ? undefined : Boolean(cfg.markdown);
+		const skipIfEmptyBody =
+			cfg.skipIfEmptyBody === undefined
+				? undefined
+				: Boolean(cfg.skipIfEmptyBody);
+		let maps: Record<string, Record<string, string>> | undefined;
+		if (cfg.maps !== undefined && cfg.maps !== null) {
+			const rawMaps = assertPlainObject(cfg.maps, "targetConfig.maps");
+			const tableEntries = Object.entries(rawMaps);
+			if (tableEntries.length > EVENT_BUS_LIMITS.NOTIFICATION_MAPS_MAX_TABLES) {
+				throw new EventBusProtocolError(
+					`targetConfig.maps 最多支持 ${EVENT_BUS_LIMITS.NOTIFICATION_MAPS_MAX_TABLES} 张映射表`,
+				);
+			}
+			maps = {};
+			for (const [tableName, rawTable] of tableEntries) {
+				if (!NOTIFICATION_MAP_TABLE_RE.test(tableName)) {
+					throw new EventBusProtocolError(
+						`targetConfig.maps 表名无效: ${tableName}（仅支持字母/数字/下划线/短横线，1–32 字符）`,
+					);
+				}
+				const tableObj = assertPlainObject(
+					rawTable,
+					`targetConfig.maps.${tableName}`,
+				);
+				const entries = Object.entries(tableObj);
+				if (
+					entries.length >
+					EVENT_BUS_LIMITS.NOTIFICATION_MAPS_MAX_ENTRIES_PER_TABLE
+				) {
+					throw new EventBusProtocolError(
+						`targetConfig.maps.${tableName} 条目数不得超过 ${EVENT_BUS_LIMITS.NOTIFICATION_MAPS_MAX_ENTRIES_PER_TABLE}`,
+					);
+				}
+				const cleanTable: Record<string, string> = {};
+				for (const [k, v] of entries) {
+					if (k.length === 0 || k.length > 256) {
+						throw new EventBusProtocolError(
+							`targetConfig.maps.${tableName} 的 key 长度必须在 1–256 之间`,
+						);
+					}
+					if (typeof v !== "string" || v.length > 512) {
+						throw new EventBusProtocolError(
+							`targetConfig.maps.${tableName}.${k} 的值必须是 ≤512 字符的字符串`,
+						);
+					}
+					cleanTable[k] = v;
+				}
+				maps[tableName] = cleanTable;
+			}
+		}
+		return {
+			...(channel ? { channel } : {}),
+			...(level ? { level } : {}),
+			...(titleTemplate ? { titleTemplate } : {}),
+			bodyTemplate,
+			...(tags ? { tags } : {}),
+			...(clickUrlTemplate ? { clickUrlTemplate } : {}),
+			...(markdown !== undefined ? { markdown } : {}),
+			...(maps ? { maps } : {}),
+			...(skipIfEmptyBody !== undefined ? { skipIfEmptyBody } : {}),
+		};
 	}
 	// webhook
 	const url = reqString(cfg.url, "targetConfig.url", 2048);
@@ -802,6 +998,51 @@ export function parseUpdateEventSubscriptionInput(
 		out.targetConfig = parseTargetConfig(existingTargetType, input.targetConfig);
 	}
 	return out;
+}
+
+export function parsePreviewSubscriptionInput(
+	value: unknown,
+): PreviewSubscriptionInput {
+	const input = assertPlainObject(value, "订阅预览请求");
+	const eventId = optString(input.eventId, "eventId", 128);
+	let sampleEvent: (Partial<PublishEventInput> & { type: string }) | undefined;
+	if (!eventId) {
+		if (input.sampleEvent === undefined || input.sampleEvent === null) {
+			throw new EventBusProtocolError("预览请求必须提供 eventId 或 sampleEvent");
+		}
+		const rawSample = assertPlainObject(input.sampleEvent, "sampleEvent");
+		const parsed = parsePublishEventInput({
+			domain: "default",
+			source: "preview",
+			...rawSample,
+		});
+		sampleEvent = parsed;
+	}
+	if (!isEventTargetType(input.targetType)) {
+		throw new EventBusProtocolError(
+			`targetType 必须是 ${EVENT_TARGET_TYPES.join(" / ")}`,
+		);
+	}
+	const domain =
+		optString(
+			input.domain,
+			"domain",
+			EVENT_BUS_LIMITS.DOMAIN_MAX_LENGTH,
+			SUBSCRIPTION_DOMAIN_RE,
+		) ?? "*";
+	const topicPatterns = parseTopicPatterns(input.topicPatterns);
+	const condition = parseCondition(input.condition);
+	const targetConfig = parseTargetConfig(input.targetType, input.targetConfig);
+
+	return {
+		...(eventId ? { eventId } : {}),
+		...(sampleEvent ? { sampleEvent } : {}),
+		domain,
+		topicPatterns,
+		condition,
+		targetType: input.targetType,
+		targetConfig,
+	};
 }
 
 export function parsePullEventsInput(value: unknown): PullEventsInput {

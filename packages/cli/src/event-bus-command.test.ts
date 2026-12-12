@@ -4,7 +4,7 @@ import {
 	type Server,
 	type ServerResponse,
 } from "node:http";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -388,5 +388,146 @@ describe("vcpdeck event CLI command", () => {
 			description: "路由器上线探针",
 			keepEmpty: true,
 		});
+	});
+
+	it("supports notification subscription creation with @maps file and sub preview", async () => {
+		const calls: Array<{ method: string; url: string; body: unknown }> = [];
+		const { port } = await listen(async (req, res) => {
+			let bodyStr = "";
+			for await (const chunk of req) bodyStr += chunk;
+			const body = bodyStr ? JSON.parse(bodyStr) : undefined;
+			calls.push({ method: req.method ?? "", url: req.url ?? "", body });
+			res.setHeader("content-type", "application/json");
+
+			if (req.method === "POST" && req.url === "/api/event-bus/subscriptions") {
+				res.end(
+					JSON.stringify({
+						id: "sub-ntf-1",
+						name: "lan-home-notify",
+						enabled: true,
+						domain: "home",
+						topicPatterns: ["lan.device.*"],
+						condition: { "payload.mac": { inIgnoreCase: ["FE:9D:65:EC:A5:4E"] } },
+						cooldownSec: 60,
+						consecutiveHits: 1,
+						orderedBySubject: true,
+						targetType: "notification",
+						targetConfig: body.targetConfig,
+						maxAttempts: 5,
+						createdAt: "2026-12-12T10:00:00.000Z",
+						updatedAt: "2026-12-12T10:00:00.000Z",
+					}),
+				);
+				return;
+			}
+
+			if (req.method === "POST" && req.url === "/api/event-bus/subscriptions/preview") {
+				res.end(
+					JSON.stringify({
+						event: {
+							id: "01EV_PREVIEW",
+							domain: "home",
+							type: "lan.device.online",
+							source: "istoreos:lan-monitor",
+							severity: "info",
+							subject: "mac:fe:9d:65:ec:a5:4e",
+							dedupeKey: null,
+							idempotencyKey: null,
+							correlationId: "01EV_PREVIEW",
+							causationId: null,
+							hopCount: 0,
+							payload: { mac: "FE:9D:65:EC:A5:4E" },
+							actorId: null,
+							occurredAt: "2026-12-12T10:00:00.000Z",
+							createdAt: "2026-12-12T10:00:00.000Z",
+						},
+						domainMatched: true,
+						topicMatched: true,
+						conditionMatched: true,
+						matched: true,
+						renderedNotification: {
+							channel: "(default)",
+							level: "info",
+							title: "家庭网络动态",
+							body: "时鎏回来了",
+							tags: ["home", "lan"],
+							markdown: true,
+							skipped: false,
+						},
+					}),
+				);
+				return;
+			}
+
+			res.statusCode = 404;
+			res.end("{}");
+		});
+
+		const ctx = await fixture(port);
+		const mapsPath = join(ctx.paths.cwd, "maps.json");
+		await writeFile(
+			mapsPath,
+			JSON.stringify({
+				person: { "fe:9d:65:ec:a5:4e": "时鎏" },
+				action: { "lan.device.online": "回来了", "lan.device.offline": "离开了" },
+			}),
+			"utf8",
+		);
+		const logs: string[] = [];
+		const log = (m: string) => logs.push(m);
+
+		await runEventBusCommand(
+			"sub",
+			[
+				"create",
+				"lan-home-notify",
+				"--domain=home",
+				"--topics=lan.device.*",
+				'--condition={"payload.mac":{"inIgnoreCase":["FE:9D:65:EC:A5:4E"]}}',
+				"--cooldown=60",
+				"--target-type=notification",
+				"--level=auto",
+				"--title-template=家庭网络动态",
+				"--body-template={{event.payload.mac | lower | map:person}}{{event.type | map:action}}",
+				`--maps=@${mapsPath}`,
+				"--tags=home,lan",
+				"--markdown",
+				"--skip-if-empty-body",
+			],
+			{ ...ctx, log },
+		);
+		expect(logs.at(-1)).toContain("lan-home-notify");
+		expect(calls[0]?.body).toMatchObject({
+			name: "lan-home-notify",
+			domain: "home",
+			targetType: "notification",
+			targetConfig: {
+				level: "auto",
+				titleTemplate: "家庭网络动态",
+				bodyTemplate: "{{event.payload.mac | lower | map:person}}{{event.type | map:action}}",
+				tags: ["home", "lan"],
+				markdown: true,
+				skipIfEmptyBody: true,
+				maps: {
+					person: { "fe:9d:65:ec:a5:4e": "时鎏" },
+					action: { "lan.device.online": "回来了", "lan.device.offline": "离开了" },
+				},
+			},
+		});
+
+		await runEventBusCommand(
+			"sub",
+			[
+				"preview",
+				"--domain=home",
+				"--topics=lan.device.*",
+				"--target-type=notification",
+				"--body-template={{event.payload.mac | lower | map:person}}回来了",
+				'--sample-event={"domain":"home","type":"lan.device.online","payload":{"mac":"FE:9D:65:EC:A5:4E"}}',
+			],
+			{ ...ctx, log },
+		);
+		expect(logs.some((l) => l.includes("MATCHED"))).toBe(true);
+		expect(logs.some((l) => l.includes("时鎏回来了"))).toBe(true);
 	});
 });

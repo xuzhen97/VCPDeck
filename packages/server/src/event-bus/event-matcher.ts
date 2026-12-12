@@ -106,6 +106,7 @@ function isOperatorObject(value: unknown): value is EventConditionOperators {
 		"lt",
 		"lte",
 		"in",
+		"inIgnoreCase",
 		"contains",
 		"exists",
 	]);
@@ -156,6 +157,16 @@ export function matchCondition(
 				if (!Array.isArray(expected.in) || !expected.in.includes(actual))
 					return false;
 			}
+			if (expected.inIgnoreCase !== undefined) {
+				if (typeof actual !== "string" || !Array.isArray(expected.inIgnoreCase)) {
+					return false;
+				}
+				const needle = actual.toLowerCase();
+				const hit = expected.inIgnoreCase.some(
+					(item) => typeof item === "string" && item.toLowerCase() === needle,
+				);
+				if (!hit) return false;
+			}
 			if (expected.contains !== undefined) {
 				if (
 					typeof actual !== "string" ||
@@ -196,4 +207,230 @@ export function renderPromptTemplate(
 		}
 		return "";
 	});
+}
+
+// ── 通知安全模板引擎（零依赖、无 eval，ADR-0082） ──
+
+function splitOutsideQuotes(input: string, delimiter: string): string[] {
+	const parts: string[] = [];
+	let current = "";
+	let quote: string | null = null;
+	for (let i = 0; i < input.length; i += 1) {
+		const ch = input[i];
+		if (quote) {
+			current += ch;
+			if (ch === quote && input[i - 1] !== "\\") {
+				quote = null;
+			}
+			continue;
+		}
+		if (ch === "\"" || ch === "'") {
+			quote = ch;
+			current += ch;
+			continue;
+		}
+		if (input.startsWith(delimiter, i)) {
+			parts.push(current);
+			current = "";
+			i += delimiter.length - 1;
+			continue;
+		}
+		current += ch;
+	}
+	parts.push(current);
+	return parts;
+}
+
+function parseStringLiteral(expr: string): string | null {
+	const trimmed = expr.trim();
+	if (
+		trimmed.length >= 2 &&
+		((trimmed.startsWith("\"") && trimmed.endsWith("\"")) ||
+			(trimmed.startsWith("'") && trimmed.endsWith("'")))
+	) {
+		return trimmed
+			.slice(1, -1)
+			.replace(/\\(["'\\])/g, "$1")
+			.replace(/\\n/g, "\n");
+	}
+	return null;
+}
+
+function resolveTemplatePath(event: DomainEventInfo, rawPath: string): unknown {
+	const path = rawPath.trim();
+	if (!path) return undefined;
+	if (path === "event.id") return event.id;
+	if (path === "event.domain") return event.domain;
+	if (path === "event.type") return event.type;
+	if (path === "event.source") return event.source;
+	if (path === "event.severity") return event.severity;
+	if (path === "event.subject") return event.subject ?? undefined;
+	if (path === "event.correlationId") return event.correlationId;
+	if (path === "event.causationId") return event.causationId ?? undefined;
+	if (path === "event.hopCount") return event.hopCount;
+	if (path === "event.occurredAt") return event.occurredAt;
+	if (path === "event.createdAt") return event.createdAt;
+	if (path === "event.payloadJson") return JSON.stringify(event.payload);
+	if (path.startsWith("event.payload.")) {
+		return resolveEventField(event, path.slice("event.".length));
+	}
+	if (path.startsWith("payload.")) {
+		return resolveEventField(event, path);
+	}
+	return undefined;
+}
+
+function formatDurationZh(seconds: number): string {
+	const total = Math.floor(seconds);
+	if (total < 60) return `${total}秒`;
+	if (total < 3600) {
+		const m = Math.floor(total / 60);
+		const s = total % 60;
+		return s > 0 ? `${m}分${s}秒` : `${m}分`;
+	}
+	const h = Math.floor(total / 3600);
+	const m = Math.floor((total % 3600) / 60);
+	const s = total % 60;
+	if (s > 0) return `${h}小时${m}分${s}秒`;
+	if (m > 0) return `${h}小时${m}分`;
+	return `${h}小时`;
+}
+
+function pad2(n: number): string {
+	return String(n).padStart(2, "0");
+}
+
+function formatLocalTime(raw: unknown, withDate: boolean): string {
+	const d =
+		typeof raw === "number" ? new Date(raw) : new Date(String(raw));
+	if (Number.isNaN(d.getTime())) {
+		return String(raw);
+	}
+	const hh = pad2(d.getHours());
+	const mm = pad2(d.getMinutes());
+	const ss = pad2(d.getSeconds());
+	if (!withDate) return `${hh}:${mm}:${ss}`;
+	const yyyy = d.getFullYear();
+	const mo = pad2(d.getMonth() + 1);
+	const dd = pad2(d.getDate());
+	return `${yyyy}-${mo}-${dd} ${hh}:${mm}:${ss}`;
+}
+
+function applyTemplatePipe(
+	value: unknown,
+	pipe: string,
+	maps?: Record<string, Record<string, string>>,
+): unknown {
+	if (value === undefined || value === null) return undefined;
+	const p = pipe.trim();
+	if (!p) return value;
+	if (p === "lower") return String(value).toLowerCase();
+	if (p === "upper") return String(value).toUpperCase();
+	if (p === "trim") return String(value).trim();
+	if (p === "duration") {
+		const num = typeof value === "number" ? value : Number(value);
+		if (!Number.isFinite(num) || num < 0) return undefined;
+		return formatDurationZh(num);
+	}
+	if (p === "time") return formatLocalTime(value, false);
+	if (p === "time:datetime") return formatLocalTime(value, true);
+	if (p.startsWith("map:")) {
+		const tableName = p.slice("map:".length).trim();
+		const table = maps?.[tableName];
+		if (!table) return undefined;
+		const key = String(value);
+		if (Object.prototype.hasOwnProperty.call(table, key)) {
+			return table[key];
+		}
+		const lowerKey = key.toLowerCase();
+		for (const [k, v] of Object.entries(table)) {
+			if (k.toLowerCase() === lowerKey) {
+				return v;
+			}
+		}
+		return undefined;
+	}
+	return undefined;
+}
+
+function evaluateTemplateExpression(
+	expr: string,
+	event: DomainEventInfo,
+	maps?: Record<string, Record<string, string>>,
+): unknown {
+	const branches = splitOutsideQuotes(expr, "??");
+	for (const branch of branches) {
+		const trimmed = branch.trim();
+		if (!trimmed) continue;
+		const literal = parseStringLiteral(trimmed);
+		if (literal !== null) {
+			if (literal !== "") return literal;
+			continue;
+		}
+		const segments = splitOutsideQuotes(trimmed, "|");
+		let current = resolveTemplatePath(event, segments[0] ?? "");
+		for (let i = 1; i < segments.length; i += 1) {
+			current = applyTemplatePipe(current, segments[i] ?? "", maps);
+		}
+		if (current !== undefined && current !== null && current !== "") {
+			return current;
+		}
+	}
+	return undefined;
+}
+
+function isTemplateTruthy(val: unknown): boolean {
+	if (val === undefined || val === null || val === false || val === 0 || val === "") {
+		return false;
+	}
+	return true;
+}
+
+function renderIfBlocks(
+	template: string,
+	event: DomainEventInfo,
+	maps?: Record<string, Record<string, string>>,
+): string {
+	let result = template;
+	// 从最内层 {{#if ...}}...{{/if}} 开始逐层展开，安全无回溯风险
+	const innerIfRe = /\{\{#if\s+([\s\S]*?)\}\}((?:(?!\{\{#if\b)[\s\S])*?)\{\{\/if\}\}/;
+	let guard = 0;
+	while (guard < 64) {
+		const match = innerIfRe.exec(result);
+		if (!match) break;
+		guard += 1;
+		const condExpr = match[1] ?? "";
+		const body = match[2] ?? "";
+		const elseParts = body.split(/\{\{else\}\}/);
+		const trueBranch = elseParts[0] ?? "";
+		const falseBranch = elseParts.slice(1).join("{{else}}");
+		const condVal = evaluateTemplateExpression(condExpr, event, maps);
+		const replacement = isTemplateTruthy(condVal) ? trueBranch : falseBranch;
+		result =
+			result.slice(0, match.index) +
+			replacement +
+			result.slice(match.index + match[0].length);
+	}
+	return result;
+}
+
+export function renderNotificationTemplate(
+	template: string,
+	event: DomainEventInfo,
+	maps?: Record<string, Record<string, string>>,
+): string {
+	if (!template) return "";
+	try {
+		const expanded = renderIfBlocks(template, event, maps);
+		return expanded.replace(/\{\{([\s\S]*?)\}\}/g, (_m, expr: string) => {
+			if (expr.trim().startsWith("#") || expr.trim().startsWith("/")) {
+				return "";
+			}
+			const val = evaluateTemplateExpression(expr, event, maps);
+			if (val === undefined || val === null) return "";
+			return typeof val === "object" ? JSON.stringify(val) : String(val);
+		});
+	} catch {
+		return "";
+	}
 }
