@@ -1,4 +1,4 @@
-import { Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { createHmac } from "node:crypto";
 import {
 	EVENT_BUS_LIMITS,
@@ -19,7 +19,11 @@ export function signWebhookBody(secret: string, body: string): string {
 
 @Injectable()
 export class WebhookDispatcher {
-	constructor(private readonly fetchImpl: typeof fetch = fetch) {}
+	constructor(
+		@Optional()
+		@Inject("VCPDECK_WEBHOOK_FETCH")
+		private readonly fetchImpl: typeof fetch = fetch,
+	) {}
 
 	async dispatch(
 		deliveryId: string,
