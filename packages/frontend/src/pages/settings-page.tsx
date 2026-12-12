@@ -8,6 +8,7 @@ import { GitSshPanel } from "@/pages/git-ssh-panel";
 import { TokensPanel } from "@/pages/tokens-panel";
 import { TailnetCredentialsPanel } from "@/pages/tailnet-credentials-panel";
 import { ProxiesPanel } from "@/pages/proxies-panel";
+import { NotificationsPanel } from "@/pages/notifications-panel";
 import { VcpBridgeSettingsPanel } from "@/pages/vcp-bridge-settings-panel";
 
 /**
@@ -29,6 +30,7 @@ export function SettingsPage() {
 			"git-ssh",
 			"tailnet",
 			"proxies",
+			"notifications",
 			"vcp-bridge",
 			"identities",
 		].includes(section)
@@ -48,6 +50,7 @@ export function SettingsPage() {
 			{section === "git-ssh" && <GitSshPanel />}
 			{section === "tailnet" && <TailnetCredentialsPanel />}
 			{section === "proxies" && <ProxiesPanel />}
+			{section === "notifications" && <NotificationsPanel />}
 			{section === "vcp-bridge" && identity?.isAdmin && (
 				<VcpBridgeSettingsPanel />
 			)}

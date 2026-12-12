@@ -605,6 +605,17 @@ PUT    /api/event-bus/catalog/annotations        # 更新或清空 domain / sour
 - **内置系统探针**：`EventProbesService` 支持总开关/分项开关（上下线、CPU、内存、磁盘）、动态阈值、小盘/忽略挂载点过滤（按 `clientId:mount` 独立跟踪状态）与按机白/黑名单（`all` / `whitelist` / `blacklist`），持续超标采用边沿触发 + 滞回恢复 + 冷却抑制，回落正常值时发出 `*.recovered` 并归零对应 `dedupeKey` 的连续命中计数；
 - **内建 MCP 工具**：`builtin://vcpdeck` 暴露 `emit_event`、`pull_events`、`ack_event`、`nack_event`、`list_events` 五个工具（内置总数 `78` → `83`）。完整架构决策见 [ADR-0080](./adr/0080-domain-event-bus.md)。
 
+### 8.13 统一消息通知系统协议（`/api/notifications/*` + 内建 MCP 工具）
+
+- **契约来源**：`@vcpdeck/shared`（`notification.ts`）定义 `NotificationChannelKind`（V1 为 `"ntfy"`）、`NotificationLevel`（`"info" | "warn" | "error" | "urgent"`）、`NtfyChannelConfig`、`NtfyChannelSecret`、`SendNotificationInput`、`SendNotificationResult`、`NotificationLogInfo` 与严格解析器；
+- **REST 端点**（全部挂载全局 `AuthGuard`）：
+  - `GET /api/notifications/kinds` — 返回已注册渠道 Provider 元信息及动态配置字段描述；
+  - `GET /api/notifications/channels`、`GET /api/notifications/channels/:idOrSlug` — 返回脱敏渠道配置（`hasSecret: boolean`，绝不回传明文凭据）；
+  - `POST /api/notifications/channels`、`PATCH /api/notifications/channels/:idOrSlug`、`DELETE /api/notifications/channels/:idOrSlug`、`POST /api/notifications/channels/:idOrSlug/test` — 仅 `isAdmin` 可操作，支持 `isDefault` 事务唯一切换与可选 `proxyId` 绑定；
+  - `POST /api/notifications/send` — 统一发送入口（省略 `channel` 时自动路由到已启用的默认渠道），强制走 `ntfy` JSON Publish API；
+  - `GET /api/notifications/logs` — 按 `channel` / `status` / `source` 分页查询 30 天内发送审计日志；
+- **内建 MCP 工具**：`builtin://vcpdeck` 新增 `list_notification_channels`（只读）与 `send_notification`（写操作，`source: "mcp"`），内置工具总数 `83` → `85`。完整架构决策见 [ADR-0081](./adr/0081-notification-system.md)。
+
 ## 9. 协议变更流程
 
 1. 判断是否为兼容扩展、行为变化或破坏性变化；

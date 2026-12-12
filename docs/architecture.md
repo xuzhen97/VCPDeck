@@ -433,3 +433,4 @@ shared  ←  sdk  ←  frontend
 - [Release 与自更新设计](./design/release-and-update.md) — Release 编排、Launcher、更新和回退边界
 - [ADR-0078：本地操作端 Client 感知与零密钥身份指针](./adr/0078-local-client-awareness.md) — 多运行时本地机器识别、歧义 fail closed 与浏览器「设为本机」边界
 - [ADR-0080：统一领域事件总线](./adr/0080-domain-event-bus.md) — SQLite 四表持久事件流、业务区（domain）隔离与分层主题通配、三轨消费（A2A / Pull 队列 / Webhook）、冷却防抖/连击归零、按主体保序与防环熔断
+- [ADR-0081：统一消息通知系统](./adr/0081-notification-system.md) — 渠道无关 Provider/Adapter 抽象、V1 `ntfy` JSON Publish 适配器、独立根密钥（`data/notification/root.key`）AES-256-GCM 凭据托管、出站代理复用、REST/MCP/SDK/CLI/UI 全栈入口及与 `event-bus` 解耦边界

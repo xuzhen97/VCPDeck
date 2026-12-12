@@ -2,8 +2,22 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
-## [Unreleased]
+## [0.40.0] - 2026-12-12
 
+### Added
+
+- **统一消息通知系统 V1（`ntfy` 渠道、Provider 分层抽象与全栈入口，[ADR-0081](docs/adr/0081-notification-system.md)）**：
+  - `@vcpdeck/shared`（[`notification.ts`](packages/shared/src/notification.ts)）新增渠道/消息/日志契约、错误码、限额常量与严格校验解析器，预留多渠道扩展位；
+  - `@vcpdeck/server`（[`schema.prisma`](packages/server/prisma/schema.prisma)、[`notification/`](packages/server/src/notification/)、[`proxy.service.ts`](packages/server/src/proxy/proxy.service.ts)）新增 `NotificationChannel` / `NotificationLog` 表、`NotificationProviderRegistry` + `NtfyNotificationProvider`（强制 JSON Publish API，避免非 ASCII 标题触发 Node `fetch` ByteString 异常）、独立根密钥 `data/notification/root.key` AES-256-GCM 凭据加密（fail-closed 503）、`ProxyService` 引用计数与出站代理注入、`/api/notifications/*` REST 端点及 30 天日志惰性清理；
+  - `@vcpdeck/server`（[`mcp-notification-ops.ts`](packages/server/src/mcp/mcp-notification-ops.ts)）新增内建 MCP 工具 `list_notification_channels` 与 `send_notification`（内置工具总数 `83` → `85`）；
+  - `@vcpdeck/sdk`（[`notifications.ts`](packages/sdk/src/notifications.ts)）挂载 `VcpDeckClient.notifications`；
+  - `@vcpdeck/cli`（[`notify-command.ts`](packages/cli/src/notify-command.ts)）新增 `vcpdeck notify`（别名 `notification`）命令域，支持 `send`、`kinds`、`channel list|get|add|update|delete|test`、`logs` 与 `--json`；
+  - `@vcpdeck/frontend`（[`navigation.ts`](packages/frontend/src/app/navigation.ts)、[`settings-page.tsx`](packages/frontend/src/pages/settings-page.tsx)、[`notifications-panel.tsx`](packages/frontend/src/pages/notifications-panel.tsx)）新增 `/settings/notifications` 设置面板，支持渠道管理、一键测试推送、手动发送弹窗与审计日志筛选分页。
+
+### Fixed
+
+- **修复事件总线 `WebhookDispatcher` NestJS 依赖注入元数据错误**：
+  - `@vcpdeck/server`（[`webhook.dispatcher.ts`](packages/server/src/event-bus/dispatchers/webhook.dispatcher.ts)）为构造函数 `fetchImpl` 补充 `@Optional() @Inject("VCPDECK_WEBHOOK_FETCH")`，避免 `tsc` 生成 `Object` 元数据导致 `dist/main.js` 启动报 `Nest can't resolve dependencies of the WebhookDispatcher`。
 ## [0.39.7] - 2026-12-12
 
 ### Fixed

@@ -1336,4 +1336,5 @@ export * from "./vcp-hook-core.js";
 // ── 统一领域事件总线契约（ADR-0080） ──
 export * from "./event-bus.js";
 
-
+// ── 统一消息通知系统契约（ADR-0081） ──
+export * from "./notification.js";

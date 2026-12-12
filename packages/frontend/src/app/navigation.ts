@@ -1,4 +1,5 @@
 import {
+	Bell,
 	Blocks,
 	Bot,
 	Brain,
@@ -77,6 +78,7 @@ export const MODULES: NavModule[] = [
 			{ path: "/settings/storage", label: "存储", icon: Database },
 			{ path: "/settings/tailnet", label: "Tailnet 凭据", icon: Network },
 			{ path: "/settings/proxies", label: "出站代理", icon: Globe },
+			{ path: "/settings/notifications", label: "消息通知", icon: Bell },
 			{
 				path: "/settings/vcp-bridge",
 				label: "VCP 桥接",

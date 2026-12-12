@@ -61,6 +61,7 @@ export interface OutboundProxyRow {
 	_count?: {
 		mcpUpstreams?: number;
 		mcpOAuthConfigs?: number;
+		notificationChannels?: number;
 	};
 }
 
@@ -190,7 +191,9 @@ export class ProxyService {
 
 	private toInfo(row: OutboundProxyRow): OutboundProxyInfo {
 		const refCount =
-			(row._count?.mcpUpstreams ?? 0) + (row._count?.mcpOAuthConfigs ?? 0);
+			(row._count?.mcpUpstreams ?? 0) +
+			(row._count?.mcpOAuthConfigs ?? 0) +
+			(row._count?.notificationChannels ?? 0);
 		return {
 			id: row.id,
 			slug: row.slug,
@@ -216,7 +219,13 @@ export class ProxyService {
 		const row = (await this.prisma.outboundProxy.findFirst({
 			where: { OR: [{ id: idOrSlug }, { slug: idOrSlug }] },
 			include: {
-				_count: { select: { mcpUpstreams: true, mcpOAuthConfigs: true } },
+				_count: {
+					select: {
+						mcpUpstreams: true,
+						mcpOAuthConfigs: true,
+						notificationChannels: true,
+					},
+				},
 			},
 		})) as OutboundProxyRow | null;
 		if (!row) {
@@ -241,7 +250,13 @@ export class ProxyService {
 				skip,
 				take: pageSize,
 				include: {
-					_count: { select: { mcpUpstreams: true, mcpOAuthConfigs: true } },
+					_count: {
+						select: {
+							mcpUpstreams: true,
+							mcpOAuthConfigs: true,
+							notificationChannels: true,
+						},
+					},
 				},
 			}) as Promise<OutboundProxyRow[]>,
 			this.prisma.outboundProxy.count(),
@@ -297,7 +312,13 @@ export class ProxyService {
 				enabled: input.enabled ?? true,
 			},
 			include: {
-				_count: { select: { mcpUpstreams: true, mcpOAuthConfigs: true } },
+				_count: {
+					select: {
+						mcpUpstreams: true,
+						mcpOAuthConfigs: true,
+						notificationChannels: true,
+					},
+				},
 			},
 		})) as OutboundProxyRow;
 		return this.toInfo(created);
@@ -351,7 +372,13 @@ export class ProxyService {
 				...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
 			},
 			include: {
-				_count: { select: { mcpUpstreams: true, mcpOAuthConfigs: true } },
+				_count: {
+					select: {
+						mcpUpstreams: true,
+						mcpOAuthConfigs: true,
+						notificationChannels: true,
+					},
+				},
 			},
 		})) as OutboundProxyRow;
 		await this.notifyInvalidators(existing.id);
@@ -364,7 +391,8 @@ export class ProxyService {
 		const existing = await this.findByIdOrSlug(idOrSlug);
 		const refCount =
 			(existing._count?.mcpUpstreams ?? 0) +
-			(existing._count?.mcpOAuthConfigs ?? 0);
+			(existing._count?.mcpOAuthConfigs ?? 0) +
+			(existing._count?.notificationChannels ?? 0);
 		if (refCount > 0) {
 			throw proxyError(
 				PROXY_ERROR_CODES.IN_USE,

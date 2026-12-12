@@ -123,6 +123,11 @@ export async function run(
 			await runEventBusCommand(subcommand, rest, { log });
 			return 0;
 		}
+		if (command === "notify" || command === "notification") {
+			const { runNotifyCommand } = await import("./notify-command.js");
+			await runNotifyCommand(subcommand, rest, { log });
+			return 0;
+		}
 		if (command === "release") {
 			await runReleaseCommand(subcommand, rest, { log });
 			return 0;
@@ -259,6 +264,11 @@ export function helpText(): string {
 		"  vcpdeck event deliveries [--event-id=<id>] [--sub-id=<id>] [--status=<st>] [--env=<name>] [--json]",
 		"  vcpdeck event pull <queue> [--limit=<n>] [--lease=<sec>] [--consumer=<name>] [--env=<name>] [--json]",
 		"  vcpdeck event ack|nack|replay <deliveryId> [...] [--env=<name>] [--json]",
+		"",
+		"消息通知（ADR-0081）:",
+		"  vcpdeck notify send --body=<text> [--title=<text>] [--channel=<slug|id>] [--level=info|warn|error|urgent] [--tags=a,b] [--click=<url>] [--markdown] [--env=<name>] [--json]",
+		"  vcpdeck notify channel list|get|add|update|delete|test [...] [--env=<name>] [--json]",
+		"  vcpdeck notify logs [--channel=<slug|id>] [--status=sent|failed] [--source=<src>] [--env=<name>] [--json]",
 		"",
 		"Terminal:",
 		"  vcpdeck terminal new <client> [--shell=<id>] [--cols=<n>] [--rows=<n>] [--env=<name>] [--json]",

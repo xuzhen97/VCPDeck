@@ -18,7 +18,7 @@ import { ProxyModule } from "./proxy/proxy.module.js";
 import { ProjectForgeModule } from "./projectforge/projectforge.module.js";
 import { VcpBridgeModule } from "./vcp-bridge/vcp-bridge.module.js";
 import { EventBusModule } from "./event-bus/event-bus.module.js";
-
+import { NotificationModule } from "./notification/notification.module.js";
 @Module({
 	imports: [
 		PrismaModule,
@@ -40,6 +40,7 @@ import { EventBusModule } from "./event-bus/event-bus.module.js";
 		ProjectForgeModule,
 		VcpBridgeModule,
 		EventBusModule,
+		NotificationModule,
 	],
 })
 export class AppModule {}

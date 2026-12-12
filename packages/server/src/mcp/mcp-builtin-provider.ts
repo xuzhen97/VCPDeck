@@ -40,6 +40,7 @@ import { TerminalService } from "../terminal/terminal.service.js";
 import { ProjectForgeService } from "../projectforge/projectforge.service.js";
 import { VcpBridgeService } from "../vcp-bridge/vcp-bridge.service.js";
 import { EventBusService } from "../event-bus/event-bus.service.js";
+import { NotificationService } from "../notification/notification.service.js";
 import { buildExtendedBuiltinSpecs } from "./mcp-builtin-ops.js";
 import {
 	asOptionalInt,
@@ -144,6 +145,9 @@ export class McpBuiltinProvider {
 		@Optional()
 		@Inject(EventBusService)
 		private readonly eventBus?: EventBusService,
+		@Optional()
+		@Inject(NotificationService)
+		private readonly notifications?: NotificationService,
 	) {
 		this.specs = this.buildSpecs();
 		for (const spec of this.specs) {
@@ -880,6 +884,7 @@ export class McpBuiltinProvider {
 				projectForge: this.projectForge,
 				vcpBridge: this.vcpBridge,
 				eventBus: this.eventBus,
+				notifications: this.notifications,
 				getMcpAdmin: () => this.mcpAdmin,
 			}),
 		];

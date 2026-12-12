@@ -47,6 +47,7 @@ describe("resolveModule", () => {
 			"映射",
 			"功能",
 			"MCP 网关",
+			"事件总线",
 			"发版",
 			"设置",
 		]);
@@ -60,6 +61,7 @@ describe("resolveModule", () => {
 			"存储",
 			"Tailnet 凭据",
 			"出站代理",
+			"消息通知",
 			"VCP 桥接",
 			"身份管理",
 		]);

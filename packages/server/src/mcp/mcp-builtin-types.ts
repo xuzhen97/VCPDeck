@@ -31,6 +31,7 @@ import type { TerminalService } from "../terminal/terminal.service.js";
 import type { ProjectForgeService } from "../projectforge/projectforge.service.js";
 import type { VcpBridgeService } from "../vcp-bridge/vcp-bridge.service.js";
 import type { EventBusService } from "../event-bus/event-bus.service.js";
+import type { NotificationService } from "../notification/notification.service.js";
 import { mcpServiceError } from "./mcp-crypto.js";
 import type { UpstreamToolItem } from "./mcp-upstream-client.js";
 
@@ -149,9 +150,9 @@ export interface BuiltinOpsContext {
 	projectForge?: ProjectForgeService;
 	vcpBridge?: VcpBridgeService;
 	eventBus?: EventBusService;
+	notifications?: NotificationService;
 	getMcpAdmin?: () => BuiltinMcpAdminOps | undefined;
 }
-
 export function asOptionalString(value: unknown): string | undefined {
 	return typeof value === "string" && value.trim().length > 0
 		? value.trim()

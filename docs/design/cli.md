@@ -396,3 +396,10 @@ node -e "const u='https://raw.githubusercontent.com/xuzhen97/VCPDeck/main/script
 ```
 
 脚本从 GitHub raw 下载随 tag 提交的单文件 CLI 包（skills/vcpdeck/vcpdeck.cjs，esbuild 打包零 npm 依赖）到 `~/.vcpdeck/bin`，生成双垫片并自动配置 PATH（Windows 写用户 PATH；POSIX 追加 ~/.bashrc），最后自验收 `--version`。推荐固定 `--tag=<版本>`；私有仓库 raw 需凭据，可改用 git clone 后 `node scripts/dev/link-cli.cjs --target=skills/vcpdeck/vcpdeck.cjs`。
+
+## 统一消息通知命令域（`vcpdeck notify` / `notification`）
+
+- `vcpdeck notify kinds [--json]` — 查看已注册通知渠道类型及支持特性；
+- `vcpdeck notify send --body=<text> [--title=<text>] [--channel=<slug|id>] [--level=info|warn|error|urgent] [--tags=a,b] [--click=<url>] [--markdown] [--json]` — 通过指定或默认启用渠道发送通知；
+- `vcpdeck notify channel list|get|add|update|delete|test` — 管理通知渠道（支持 `--slug`、`--name`、`--kind=ntfy`、`--server-url`、`--topic`、`--auth=none|bearer|basic`、`--username`、`--token`、`--password`、`--priority=1..5`、`--tags`、`--proxy`、`--default` 等）；
+- `vcpdeck notify logs [--channel=<slug|id>] [--status=sent|failed] [--source=<src>] [--page=<n>] [--page-size=<n>] [--json]` — 查询发送审计日志。

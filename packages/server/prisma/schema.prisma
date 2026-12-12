@@ -874,6 +874,7 @@ model OutboundProxy {
   updatedAt          DateTime         @updatedAt
   mcpUpstreams       McpUpstream[]
   mcpOAuthConfigs    McpOAuthConfig[]
+  notificationChannels NotificationChannel[]
 }
 
 /// MCP 网关 OAuth 2.1 / DCR 与可选 Google 登录全局配置（ADR-0075）。
@@ -1176,4 +1177,49 @@ model EventCatalogAnnotation {
   updatedAt   DateTime @updatedAt
 
   @@id([targetType, targetKey])
+}
+
+/// 统一消息通知渠道（ADR-0081）：支持多渠道抽象，V1 实现 ntfy。
+model NotificationChannel {
+  id               String            @id
+  slug             String            @unique
+  name             String
+  description      String            @default("")
+  kind             String            // ntfy | ...
+  enabled          Boolean           @default(true)
+  isDefault        Boolean           @default(false)
+  configJson       String            // JSON 字符串（非敏感配置）
+  secretCiphertext String?           // AES-256-GCM 密文（独立 notification 根密钥）
+  secretKeyVersion Int?
+  proxyId          String?
+  proxy            OutboundProxy?    @relation(fields: [proxyId], references: [id], onDelete: Restrict)
+  lastTestedAt     DateTime?
+  lastTestOk       Boolean?
+  lastTestError    String?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  logs             NotificationLog[]
+
+  @@index([enabled, isDefault])
+}
+
+/// 统一消息通知发送审计日志（ADR-0081）。
+model NotificationLog {
+  id                String               @id
+  channelId         String?
+  channel           NotificationChannel? @relation(fields: [channelId], references: [id], onDelete: SetNull)
+  channelSlug       String
+  channelKind       String
+  source            String               // api | cli | mcp | test | ...
+  title             String               @default("")
+  level             String               // info | warn | error | urgent
+  status            String               // sent | failed
+  providerMessageId String?
+  statusCode        Int?
+  errorMessage      String?
+  latencyMs         Int?
+  createdAt         DateTime             @default(now())
+
+  @@index([createdAt])
+  @@index([channelId, createdAt])
 }
