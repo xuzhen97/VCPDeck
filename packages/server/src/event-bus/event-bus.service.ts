@@ -36,7 +36,12 @@ import {
 	type PullEventsResult,
 } from "@vcpdeck/shared";
 import { PrismaService } from "../prisma/prisma.service.js";
-import { renderNotificationPreview } from "./dispatchers/notification.dispatcher.js";
+import {
+	getOppositeEventType,
+	isRecoveryEventType,
+	isTransientProneType,
+	renderNotificationPreview,
+} from "./dispatchers/notification.dispatcher.js";
 import {
 	matchAnyTopic,
 	matchCondition,
@@ -111,6 +116,7 @@ export function toSubscriptionInfo(row: {
 	cooldownScope?: string | null;
 	consecutiveHits: number;
 	orderedBySubject: boolean;
+	settleSec?: number;
 	targetType: string;
 	targetConfig: string;
 	maxAttempts: number;
@@ -128,6 +134,7 @@ export function toSubscriptionInfo(row: {
 		cooldownScope: (row.cooldownScope ?? "dedupeKey") as EventCooldownScope,
 		consecutiveHits: row.consecutiveHits,
 		orderedBySubject: row.orderedBySubject,
+		settleSec: row.settleSec ?? 0,
 		targetType: row.targetType as EventTargetType,
 		targetConfig: safeJsonParse<EventTargetConfig>(row.targetConfig, {}),
 		maxAttempts: row.maxAttempts,
@@ -297,6 +304,63 @@ export class EventBusService {
 				continue;
 			}
 
+			// 延迟静默窗口（ADR-0084）：恢复事件先检查同 subject 是否有未过期的待投递瞬断事件
+			if (sub.settleSec > 0 && event.subject && isRecoveryEventType(event.type)) {
+				const oppositeType = getOppositeEventType(event.type);
+				const unsettled = oppositeType
+					? await this.prisma.eventDelivery.findFirst({
+							where: {
+								subscriptionId: sub.id,
+								status: "pending",
+								attempts: 0,
+								nextRetryAt: { gt: nowDate },
+								event: { subject: event.subject, type: oppositeType },
+							},
+							orderBy: { id: "desc" },
+							select: { id: true },
+						})
+					: null;
+				if (unsettled) {
+					const cancelled = await this.prisma.eventDelivery.updateMany({
+						where: { id: unsettled.id, status: "pending" },
+						data: {
+							status: "acked",
+							ackedAt: nowDate,
+							nextRetryAt: null,
+							responseSummary: "suppressed: settled before delay elapsed",
+						},
+					});
+					if (cancelled.count > 0) {
+						if (sub.cooldownSec > 0) {
+							const ruleStateKey = this.resolveRuleStateKey(
+								sub.cooldownScope,
+								event.subject,
+								dedupeKey,
+							);
+							await this.prisma.eventRuleState.updateMany({
+								where: { subscriptionId: sub.id, dedupeKey: ruleStateKey },
+								data: { lastTriggeredAt: null },
+							});
+						}
+						await this.prisma.eventDelivery.create({
+							data: {
+								id: generateUlid(nowDate.getTime()),
+								eventId: event.id,
+								subscriptionId: sub.id,
+								targetType: sub.targetType,
+								status: "acked",
+								attempts: 0,
+								ackedAt: nowDate,
+								responseSummary: "suppressed: settled within window",
+								createdAt: nowDate,
+							},
+						});
+						createdDeliveries += 1;
+						continue;
+					}
+				}
+			}
+
 			// 防抖冷却与连续命中判定（按 cooldownScope 选择状态键）
 			const ruleStateKey = this.resolveRuleStateKey(
 				sub.cooldownScope,
@@ -312,6 +376,8 @@ export class EventBusService {
 			);
 			if (!shouldTrigger) continue;
 
+			const settleDelay =
+				sub.settleSec > 0 && isTransientProneType(event.type);
 			await this.prisma.eventDelivery.create({
 				data: {
 					id: generateUlid(nowDate.getTime()),
@@ -320,14 +386,18 @@ export class EventBusService {
 					targetType: sub.targetType,
 					status: "pending",
 					attempts: 0,
+					...(settleDelay
+						? { nextRetryAt: new Date(nowDate.getTime() + sub.settleSec * 1000) }
+						: {}),
 					createdAt: nowDate,
 				},
 			});
 			createdDeliveries += 1;
 			if (
-				sub.targetType === "a2a_agent" ||
-				sub.targetType === "webhook" ||
-				sub.targetType === "notification"
+				!settleDelay &&
+				(sub.targetType === "a2a_agent" ||
+					sub.targetType === "webhook" ||
+					sub.targetType === "notification")
 			) {
 				hasPushDelivery = true;
 			}
@@ -577,6 +647,7 @@ export class EventBusService {
 				cooldownScope: input.cooldownScope ?? "dedupeKey",
 				consecutiveHits: input.consecutiveHits ?? 1,
 				orderedBySubject: input.orderedBySubject ?? false,
+				settleSec: input.settleSec ?? 0,
 				targetType: input.targetType,
 				targetConfig: JSON.stringify(input.targetConfig),
 				maxAttempts: input.maxAttempts ?? 5,
@@ -628,6 +699,9 @@ export class EventBusService {
 					: {}),
 				...(patch.orderedBySubject !== undefined
 					? { orderedBySubject: patch.orderedBySubject }
+					: {}),
+				...(patch.settleSec !== undefined
+					? { settleSec: patch.settleSec }
 					: {}),
 				...(patch.targetConfig !== undefined
 					? { targetConfig: JSON.stringify(patch.targetConfig) }

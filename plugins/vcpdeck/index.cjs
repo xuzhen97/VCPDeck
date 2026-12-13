@@ -7688,6 +7688,7 @@ var require_event_bus = __commonJS({
       LEASE_SEC_MIN: 5,
       LEASE_SEC_MAX: 3600,
       COOLDOWN_SEC_MAX: 86400 * 7,
+      SETTLE_SEC_MAX: 3600,
       CONSECUTIVE_HITS_MAX: 100,
       MAX_ATTEMPTS_MIN: 1,
       MAX_ATTEMPTS_MAX: 20,
@@ -7968,6 +7969,7 @@ var require_event_bus = __commonJS({
         const markdown = cfg.markdown === void 0 ? void 0 : Boolean(cfg.markdown);
         const skipIfEmptyBody = cfg.skipIfEmptyBody === void 0 ? void 0 : Boolean(cfg.skipIfEmptyBody);
         const quietHours = parseQuietHoursConfig(cfg.quietHours);
+        const pairGuard = cfg.pairGuard === void 0 ? void 0 : Boolean(cfg.pairGuard);
         let maps;
         if (cfg.maps !== void 0 && cfg.maps !== null) {
           const rawMaps = assertPlainObject(cfg.maps, "targetConfig.maps");
@@ -8008,7 +8010,8 @@ var require_event_bus = __commonJS({
           ...markdown !== void 0 ? { markdown } : {},
           ...maps ? { maps } : {},
           ...skipIfEmptyBody !== void 0 ? { skipIfEmptyBody } : {},
-          ...quietHours ? { quietHours } : {}
+          ...quietHours ? { quietHours } : {},
+          ...pairGuard !== void 0 ? { pairGuard } : {}
         };
       }
       const url = reqString(cfg.url, "targetConfig.url", 2048);
@@ -8062,6 +8065,7 @@ var require_event_bus = __commonJS({
       const maxAttempts = optInt(input.maxAttempts, "maxAttempts", exports2.EVENT_BUS_LIMITS.MAX_ATTEMPTS_MIN, exports2.EVENT_BUS_LIMITS.MAX_ATTEMPTS_MAX) ?? 5;
       const enabled = input.enabled === void 0 ? true : Boolean(input.enabled);
       const orderedBySubject = input.orderedBySubject === void 0 ? false : Boolean(input.orderedBySubject);
+      const settleSec = optInt(input.settleSec, "settleSec", 0, exports2.EVENT_BUS_LIMITS.SETTLE_SEC_MAX) ?? 0;
       const targetConfig = parseTargetConfig(input.targetType, input.targetConfig);
       return {
         name,
@@ -8073,6 +8077,7 @@ var require_event_bus = __commonJS({
         cooldownScope,
         consecutiveHits,
         orderedBySubject,
+        settleSec,
         targetType: input.targetType,
         targetConfig,
         maxAttempts
@@ -8110,6 +8115,9 @@ var require_event_bus = __commonJS({
       }
       if (input.orderedBySubject !== void 0) {
         out.orderedBySubject = Boolean(input.orderedBySubject);
+      }
+      if (input.settleSec !== void 0) {
+        out.settleSec = optInt(input.settleSec, "settleSec", 0, exports2.EVENT_BUS_LIMITS.SETTLE_SEC_MAX);
       }
       if (input.maxAttempts !== void 0) {
         out.maxAttempts = optInt(input.maxAttempts, "maxAttempts", exports2.EVENT_BUS_LIMITS.MAX_ATTEMPTS_MIN, exports2.EVENT_BUS_LIMITS.MAX_ATTEMPTS_MAX);

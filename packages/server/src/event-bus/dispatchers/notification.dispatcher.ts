@@ -18,6 +18,24 @@ export interface NotificationDispatchResult {
 	error?: string;
 }
 
+export function getOppositeEventType(type: string): string | null {
+	if (type.endsWith(".offline")) return `${type.slice(0, -".offline".length)}.online`;
+	if (type.endsWith(".online")) return `${type.slice(0, -".online".length)}.offline`;
+	if (type.endsWith(".down")) return `${type.slice(0, -".down".length)}.up`;
+	if (type.endsWith(".up")) return `${type.slice(0, -".up".length)}.down`;
+	if (type.endsWith(".high")) return `${type.slice(0, -".high".length)}.recovered`;
+	if (type.endsWith(".recovered")) return `${type.slice(0, -".recovered".length)}.high`;
+	return null;
+}
+
+export function isTransientProneType(type: string): boolean {
+	return type.endsWith(".offline") || type.endsWith(".down") || type.endsWith(".high");
+}
+
+export function isRecoveryEventType(type: string): boolean {
+	return type.endsWith(".online") || type.endsWith(".up") || type.endsWith(".recovered");
+}
+
 export function resolveNotificationLevel(
 	configLevel: NotificationTargetConfig["level"],
 	eventSeverity: DomainEventInfo["severity"],

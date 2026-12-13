@@ -7696,6 +7696,7 @@ var require_event_bus = __commonJS({
       LEASE_SEC_MIN: 5,
       LEASE_SEC_MAX: 3600,
       COOLDOWN_SEC_MAX: 86400 * 7,
+      SETTLE_SEC_MAX: 3600,
       CONSECUTIVE_HITS_MAX: 100,
       MAX_ATTEMPTS_MIN: 1,
       MAX_ATTEMPTS_MAX: 20,
@@ -7976,6 +7977,7 @@ var require_event_bus = __commonJS({
         const markdown = cfg.markdown === void 0 ? void 0 : Boolean(cfg.markdown);
         const skipIfEmptyBody = cfg.skipIfEmptyBody === void 0 ? void 0 : Boolean(cfg.skipIfEmptyBody);
         const quietHours = parseQuietHoursConfig(cfg.quietHours);
+        const pairGuard = cfg.pairGuard === void 0 ? void 0 : Boolean(cfg.pairGuard);
         let maps;
         if (cfg.maps !== void 0 && cfg.maps !== null) {
           const rawMaps = assertPlainObject(cfg.maps, "targetConfig.maps");
@@ -8016,7 +8018,8 @@ var require_event_bus = __commonJS({
           ...markdown !== void 0 ? { markdown } : {},
           ...maps ? { maps } : {},
           ...skipIfEmptyBody !== void 0 ? { skipIfEmptyBody } : {},
-          ...quietHours ? { quietHours } : {}
+          ...quietHours ? { quietHours } : {},
+          ...pairGuard !== void 0 ? { pairGuard } : {}
         };
       }
       const url2 = reqString(cfg.url, "targetConfig.url", 2048);
@@ -8070,6 +8073,7 @@ var require_event_bus = __commonJS({
       const maxAttempts = optInt(input.maxAttempts, "maxAttempts", exports2.EVENT_BUS_LIMITS.MAX_ATTEMPTS_MIN, exports2.EVENT_BUS_LIMITS.MAX_ATTEMPTS_MAX) ?? 5;
       const enabled = input.enabled === void 0 ? true : Boolean(input.enabled);
       const orderedBySubject = input.orderedBySubject === void 0 ? false : Boolean(input.orderedBySubject);
+      const settleSec = optInt(input.settleSec, "settleSec", 0, exports2.EVENT_BUS_LIMITS.SETTLE_SEC_MAX) ?? 0;
       const targetConfig = parseTargetConfig(input.targetType, input.targetConfig);
       return {
         name,
@@ -8081,6 +8085,7 @@ var require_event_bus = __commonJS({
         cooldownScope,
         consecutiveHits,
         orderedBySubject,
+        settleSec,
         targetType: input.targetType,
         targetConfig,
         maxAttempts
@@ -8118,6 +8123,9 @@ var require_event_bus = __commonJS({
       }
       if (input.orderedBySubject !== void 0) {
         out.orderedBySubject = Boolean(input.orderedBySubject);
+      }
+      if (input.settleSec !== void 0) {
+        out.settleSec = optInt(input.settleSec, "settleSec", 0, exports2.EVENT_BUS_LIMITS.SETTLE_SEC_MAX);
       }
       if (input.maxAttempts !== void 0) {
         out.maxAttempts = optInt(input.maxAttempts, "maxAttempts", exports2.EVENT_BUS_LIMITS.MAX_ATTEMPTS_MIN, exports2.EVENT_BUS_LIMITS.MAX_ATTEMPTS_MAX);
@@ -23836,13 +23844,13 @@ function eventUsage() {
     "  vcpdeck event sub list [--domain=<d>] [--target-type=a2a_agent|pull_queue|webhook|notification] [--enabled|--disabled] [--env=<name>] [--json]",
     "  vcpdeck event sub get <idOrName> [--env=<name>] [--json]",
     "  vcpdeck event sub create <name> --topics=<a,b> --target-type=a2a_agent|pull_queue|webhook|notification",
-    "      [--domain=<d>] [--condition=<json>] [--cooldown=<sec>] [--cooldown-scope=dedupeKey|subject|subscription] [--consecutive=<n>] [--ordered] [--max-attempts=<n>] [--disabled]",
+    "      [--domain=<d>] [--condition=<json>] [--cooldown=<sec>] [--cooldown-scope=dedupeKey|subject|subscription] [--settle=<sec>] [--consecutive=<n>] [--ordered] [--max-attempts=<n>] [--disabled]",
     "      [--agent-id=<id>] [--agent-placement-id=<id>] [--prompt=<tpl> | --prompt-file=<path>]",
     "      [--lease=<sec>] [--url=<url>] [--secret=<sec>] [--headers=<json>] [--timeout-ms=<ms>]",
     "      [--channel=<slug>] [--level=auto|info|warn|error|urgent] [--title-template=<tpl>] --body-template=<tpl>",
-    "      [--maps=<json|@file>] [--tags=<a,b>] [--click-url-template=<tpl>] [--markdown] [--skip-if-empty-body]",
+    "      [--maps=<json|@file>] [--tags=<a,b>] [--click-url-template=<tpl>] [--markdown] [--skip-if-empty-body] [--pair-guard|--no-pair-guard]",
     "      [--quiet-hours|--no-quiet-hours] [--quiet-hours-start=<HH:mm>] [--quiet-hours-end=<HH:mm>] [--quiet-hours-mode=suppress|silent|once] [--quiet-hours-allow-types=<a,b>] [--quiet-hours-tz-offset=<min>] [--env=<name>] [--json]",
-    "  vcpdeck event sub update <idOrName> [--cooldown=<sec>] [--cooldown-scope=dedupeKey|subject|subscription] [...]",
+    "  vcpdeck event sub update <idOrName> [--cooldown=<sec>] [--cooldown-scope=dedupeKey|subject|subscription] [--settle=<sec>] [...]",
     "  vcpdeck event sub preview [--event-id=<id> | --sample-event=<json|@file>] [--domain=<d>] [--topics=<a,b>] [--condition=<json>]",
     "      [--target-type=notification|a2a_agent|pull_queue|webhook] [target options...] [--env=<name>] [--json]",
     "      [--cooldown=<sec>] [--consecutive=<n>] [--ordered|--unordered] [--max-attempts=<n>] [--enable|--disable]",
@@ -23995,6 +24003,7 @@ async function resolveTargetConfig(targetType, options) {
       clickUrlTemplate: stringOption(options, "click-url-template"),
       ...options.markdown ? { markdown: true } : {},
       ...options["skip-if-empty-body"] ? { skipIfEmptyBody: true } : {},
+      ...options["pair-guard"] ? { pairGuard: true } : options["no-pair-guard"] ? { pairGuard: false } : {},
       ...maps ? { maps } : {},
       ...quietHours ? { quietHours } : {}
     };
@@ -24031,7 +24040,7 @@ async function runSubCommand(action, argv, context, log) {
       domain: s.domain,
       topics: s.topicPatterns.join(", "),
       target: s.targetType,
-      debounce: `${s.cooldownSec}s(${s.cooldownScope ?? "dedupeKey"}) / ${s.consecutiveHits}x`,
+      debounce: `${s.cooldownSec}s(${s.cooldownScope ?? "dedupeKey"}) / settle=${s.settleSec ?? 0}s / ${s.consecutiveHits}x`,
       ordered: s.orderedBySubject ? "yes" : "no"
     })), ["name", "status", "domain", "topics", "target", "debounce", "ordered"]));
     return;
@@ -24069,6 +24078,7 @@ async function runSubCommand(action, argv, context, log) {
       cooldownScope: stringOption(parsed.options, "cooldown-scope"),
       consecutiveHits: parseIntOption2(parsed.options, "consecutive"),
       orderedBySubject: Boolean(parsed.options.ordered),
+      settleSec: parseIntOption2(parsed.options, "settle", true),
       targetType,
       targetConfig,
       maxAttempts: parseIntOption2(parsed.options, "max-attempts")
@@ -24106,6 +24116,9 @@ async function runSubCommand(action, argv, context, log) {
     const cooldownSec = parseIntOption2(parsed.options, "cooldown", true);
     if (cooldownSec !== void 0)
       input.cooldownSec = cooldownSec;
+    const settleSec = parseIntOption2(parsed.options, "settle", true);
+    if (settleSec !== void 0)
+      input.settleSec = settleSec;
     const cooldownScope = stringOption(parsed.options, "cooldown-scope");
     if (cooldownScope)
       input.cooldownScope = cooldownScope;
@@ -24621,6 +24634,7 @@ var init_event_bus_command = __esm({
         "condition",
         "cooldown",
         "cooldown-scope",
+        "settle",
         "consecutive",
         "max-attempts",
         "target-config",
@@ -24659,7 +24673,9 @@ var init_event_bus_command = __esm({
         "markdown",
         "skip-if-empty-body",
         "quiet-hours",
-        "no-quiet-hours"
+        "no-quiet-hours",
+        "pair-guard",
+        "no-pair-guard"
       ]
     };
     EVENT_OPTION_SCHEMA = {

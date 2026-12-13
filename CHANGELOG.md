@@ -2,6 +2,15 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
+## [0.43.0] - 2026-12-13
+
+### Added
+
+- **领域事件总线延迟静默窗口与通知配对守卫（[ADR-0084](docs/adr/0084-event-bus-settle-pair-guard.md)）**：
+  - `@vcpdeck/shared`（[`event-bus.ts`](packages/shared/src/event-bus.ts)）新增 `EVENT_BUS_LIMITS.SETTLE_SEC_MAX`（3600）、订阅 `settleSec` 契约与 `NotificationTargetConfig.pairGuard`；
+  - `@vcpdeck/server`（[`schema.prisma`](packages/server/prisma/schema.prisma)、[`event-bus.service.ts`](packages/server/src/event-bus/event-bus.service.ts)、[`event-delivery.worker.ts`](packages/server/src/event-bus/event-delivery.worker.ts)、[`notification.dispatcher.ts`](packages/server/src/event-bus/dispatchers/notification.dispatcher.ts)）支持对 `.offline` / `.down` / `.high` 延迟 `settleSec` 投递，窗口内收到成对恢复事件时原子取消并双抑制且不消耗冷却；开启 `pairGuard` 时跳过无前置真实离线通知的孤立恢复推送；
+  - `@vcpdeck/cli`（[`event-bus-command.ts`](packages/cli/src/event-bus-command.ts)）与 `@vcpdeck/frontend`（[`event-bus-page.tsx`](packages/frontend/src/pages/event-bus-page.tsx)）新增 `--settle`、`--pair-guard` / `--no-pair-guard` 及局域网设备预设默认 `settleSec: 180` + `pairGuard: true`。
+
 ## [0.42.0] - 2026-12-13
 
 ### Added

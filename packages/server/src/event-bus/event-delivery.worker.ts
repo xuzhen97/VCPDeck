@@ -15,6 +15,8 @@ import { A2aDispatcher } from "./dispatchers/a2a.dispatcher.js";
 import {
 	NotificationDispatcher,
 	getActiveQuietHoursWindowStart,
+	getOppositeEventType,
+	isRecoveryEventType,
 } from "./dispatchers/notification.dispatcher.js";
 import { matchAnyTopic } from "./event-matcher.js";
 import { WebhookDispatcher } from "./dispatchers/webhook.dispatcher.js";
@@ -229,21 +231,69 @@ export class EventDeliveryWorker implements OnModuleInit, OnModuleDestroy {
 				errorMsg = "NotificationDispatcher not available";
 			} else {
 				const notifConfig = sub.targetConfig as NotificationTargetConfig;
-				let suppressedOnce = false;
-				if (notifConfig.quietHours?.mode === "once") {
+				const pairGuardSubjectKey = event.subject
+					? `subject:${event.subject}`
+					: `dedupe:${event.dedupeKey ?? event.type}`;
+				let suppressedPreDispatch = false;
+				if (notifConfig.pairGuard && isRecoveryEventType(event.type)) {
+					const oppositeType = getOppositeEventType(event.type);
+					const ruleState = await this.prisma.eventRuleState.findUnique({
+						where: {
+							subscriptionId_dedupeKey: {
+								subscriptionId: sub.id,
+								dedupeKey: pairGuardSubjectKey,
+							},
+						},
+						select: { lastNotifiedType: true },
+					});
+					if (!oppositeType || ruleState?.lastNotifiedType !== oppositeType) {
+						ok = true;
+						summary = "suppressed: pairGuard (no prior offline notification)";
+						suppressedPreDispatch = true;
+					}
+				}
+				if (!suppressedPreDispatch && notifConfig.quietHours?.mode === "once") {
 					const windowStart = getActiveQuietHoursWindowStart(notifConfig.quietHours, now);
 					const allowTypes = notifConfig.quietHours.allowTypes;
 					const typeAllowed = !allowTypes || allowTypes.length === 0 || matchAnyTopic(allowTypes, event.type);
 					if (windowStart && typeAllowed) {
 						const alreadySent = await this.prisma.eventDelivery.findFirst({ where: { subscriptionId: sub.id, id: { not: item.id }, status: "acked", ackedAt: { gte: windowStart }, NOT: { responseSummary: { startsWith: "suppressed:" } }, ...(sub.cooldownScope === "subject" ? { event: { subject: event.subject ?? null } } : {}) }, select: { id: true } });
-						if (alreadySent) { ok = true; summary = "suppressed: quiet hours (once per window)"; suppressedOnce = true; }
+						if (alreadySent) { ok = true; summary = "suppressed: quiet hours (once per window)"; suppressedPreDispatch = true; }
 					}
 				}
-				if (!suppressedOnce) {
+				if (!suppressedPreDispatch) {
 					const res = await this.notificationDispatcher.dispatch(item.id, sub.name, event, notifConfig, now);
 					ok = res.ok;
 					summary = res.summary;
 					errorMsg = res.error;
+					if (
+						ok &&
+						notifConfig.pairGuard &&
+						summary &&
+						!summary.startsWith("suppressed:") &&
+						!summary.startsWith("skipped:")
+					) {
+						await this.prisma.eventRuleState.upsert({
+							where: {
+								subscriptionId_dedupeKey: {
+									subscriptionId: sub.id,
+									dedupeKey: pairGuardSubjectKey,
+								},
+							},
+							create: {
+								subscriptionId: sub.id,
+								dedupeKey: pairGuardSubjectKey,
+								consecutive: 0,
+								lastEventAt: now,
+								lastNotifiedType: event.type,
+								lastNotifiedAt: now,
+							},
+							update: {
+								lastNotifiedType: event.type,
+								lastNotifiedAt: now,
+							},
+						});
+					}
 				}
 			}
 		} else {

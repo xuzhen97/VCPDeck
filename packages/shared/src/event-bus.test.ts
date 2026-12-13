@@ -220,4 +220,56 @@ describe("event-bus shared contracts (ADR-0082)", () => {
 		const onceCfg = parseTargetConfig("notification", { bodyTemplate: "x", quietHours: { enabled: true, start: "22:00", end: "08:00", mode: "once", allowTypes: ["lan.device.offline"], timezoneOffsetMin: 480 } });
 		expect((onceCfg as { quietHours?: { mode: string } }).quietHours?.mode).toBe("once");
 	});
+
+	it("parses settleSec (0..3600) and notification pairGuard (ADR-0084)", () => {
+		const created = parseCreateEventSubscriptionInput({
+			name: "dundun-settle",
+			domain: "network",
+			topicPatterns: ["lan.device.*"],
+			settleSec: 180,
+			targetType: "notification",
+			targetConfig: {
+				bodyTemplate: "{{event.type}}",
+				pairGuard: true,
+			},
+		});
+		expect(created.settleSec).toBe(180);
+		expect(created.targetConfig).toMatchObject({ pairGuard: true });
+
+		const zeroSettle = parseCreateEventSubscriptionInput({
+			name: "zero-settle",
+			topicPatterns: ["*"],
+			settleSec: 0,
+			targetType: "notification",
+			targetConfig: { bodyTemplate: "ok", pairGuard: false },
+		});
+		expect(zeroSettle.settleSec).toBe(0);
+		expect(zeroSettle.targetConfig).toMatchObject({ pairGuard: false });
+
+		const updated = parseUpdateEventSubscriptionInput(
+			{ settleSec: 3600 },
+			"notification",
+		);
+		expect(updated.settleSec).toBe(3600);
+
+		expect(() =>
+			parseCreateEventSubscriptionInput({
+				name: "neg-settle",
+				topicPatterns: ["*"],
+				settleSec: -1,
+				targetType: "notification",
+				targetConfig: { bodyTemplate: "ok" },
+			}),
+		).toThrow(EventBusProtocolError);
+
+		expect(() =>
+			parseCreateEventSubscriptionInput({
+				name: "huge-settle",
+				topicPatterns: ["*"],
+				settleSec: 3601,
+				targetType: "notification",
+				targetConfig: { bodyTemplate: "ok" },
+			}),
+		).toThrow(EventBusProtocolError);
+	});
 });

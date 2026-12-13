@@ -53,6 +53,7 @@ export const EVENT_BUS_LIMITS = {
 	LEASE_SEC_MIN: 5,
 	LEASE_SEC_MAX: 3600,
 	COOLDOWN_SEC_MAX: 86400 * 7,
+	SETTLE_SEC_MAX: 3600,
 	CONSECUTIVE_HITS_MAX: 100,
 	MAX_ATTEMPTS_MIN: 1,
 	MAX_ATTEMPTS_MAX: 20,
@@ -155,6 +156,7 @@ export interface NotificationTargetConfig {
 	maps?: Record<string, Record<string, string>>;
 	skipIfEmptyBody?: boolean;
 	quietHours?: NotificationQuietHoursConfig;
+	pairGuard?: boolean;
 }
 
 export type EventTargetConfig =
@@ -247,6 +249,7 @@ export interface EventSubscriptionInfo {
 	cooldownScope: EventCooldownScope;
 	consecutiveHits: number;
 	orderedBySubject: boolean;
+	settleSec: number;
 	targetType: EventTargetType;
 	targetConfig: EventTargetConfig;
 	maxAttempts: number;
@@ -264,6 +267,7 @@ export interface CreateEventSubscriptionInput {
 	cooldownScope?: EventCooldownScope;
 	consecutiveHits?: number;
 	orderedBySubject?: boolean;
+	settleSec?: number;
 	targetType: EventTargetType;
 	targetConfig: EventTargetConfig;
 	maxAttempts?: number;
@@ -279,6 +283,7 @@ export interface UpdateEventSubscriptionInput {
 	cooldownScope?: EventCooldownScope;
 	consecutiveHits?: number;
 	orderedBySubject?: boolean;
+	settleSec?: number;
 	targetConfig?: EventTargetConfig;
 	maxAttempts?: number;
 }
@@ -872,6 +877,7 @@ export function parseTargetConfig(
 				? undefined
 				: Boolean(cfg.skipIfEmptyBody);
 		const quietHours = parseQuietHoursConfig(cfg.quietHours);
+		const pairGuard = cfg.pairGuard === undefined ? undefined : Boolean(cfg.pairGuard);
 		let maps: Record<string, Record<string, string>> | undefined;
 		if (cfg.maps !== undefined && cfg.maps !== null) {
 			const rawMaps = assertPlainObject(cfg.maps, "targetConfig.maps");
@@ -929,6 +935,7 @@ export function parseTargetConfig(
 			...(maps ? { maps } : {}),
 			...(skipIfEmptyBody !== undefined ? { skipIfEmptyBody } : {}),
 			...(quietHours ? { quietHours } : {}),
+			...(pairGuard !== undefined ? { pairGuard } : {}),
 		};
 	}
 	// webhook
@@ -1026,6 +1033,9 @@ export function parseCreateEventSubscriptionInput(
 		input.orderedBySubject === undefined
 			? false
 			: Boolean(input.orderedBySubject);
+	const settleSec =
+		optInt(input.settleSec, "settleSec", 0, EVENT_BUS_LIMITS.SETTLE_SEC_MAX) ??
+		0;
 	const targetConfig = parseTargetConfig(input.targetType, input.targetConfig);
 
 	return {
@@ -1038,6 +1048,7 @@ export function parseCreateEventSubscriptionInput(
 		cooldownScope,
 		consecutiveHits,
 		orderedBySubject,
+		settleSec,
 		targetType: input.targetType,
 		targetConfig,
 		maxAttempts,
@@ -1101,6 +1112,14 @@ export function parseUpdateEventSubscriptionInput(
 	}
 	if (input.orderedBySubject !== undefined) {
 		out.orderedBySubject = Boolean(input.orderedBySubject);
+	}
+	if (input.settleSec !== undefined) {
+		out.settleSec = optInt(
+			input.settleSec,
+			"settleSec",
+			0,
+			EVENT_BUS_LIMITS.SETTLE_SEC_MAX,
+		);
 	}
 
 

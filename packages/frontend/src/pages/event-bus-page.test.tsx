@@ -535,12 +535,14 @@ describe("EventBusPage", () => {
 				domain: "network",
 				cooldownSec: 300,
 				cooldownScope: "subject",
+				settleSec: 180,
 				targetType: "notification",
-                targetConfig: expect.objectContaining({
-                    maps: expect.objectContaining({
-                        person: expect.objectContaining({ "aa:bb:cc:dd:ee:01": "张三" }),
-                    }),
-                }),
+				targetConfig: expect.objectContaining({
+					pairGuard: true,
+					maps: expect.objectContaining({
+						person: expect.objectContaining({ "aa:bb:cc:dd:ee:01": "张三" }),
+					}),
+				}),
 			}),
 		);
 	});

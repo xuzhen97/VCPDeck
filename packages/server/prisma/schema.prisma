@@ -1083,6 +1083,7 @@ model EventSubscription {
   cooldownScope    String   @default("dedupeKey") // dedupeKey | subject | subscription
   consecutiveHits  Int      @default(1)
   orderedBySubject Boolean  @default(false)
+  settleSec        Int      @default(0)
   targetType       String   // a2a_agent | pull_queue | webhook
   targetConfig     String   @default("{}")
   maxAttempts      Int      @default(5)
@@ -1128,7 +1129,9 @@ model EventRuleState {
   dedupeKey       String
   consecutive     Int               @default(0)
   lastEventAt     DateTime
-  lastTriggeredAt DateTime?
+  lastTriggeredAt  DateTime?
+  lastNotifiedType String?
+  lastNotifiedAt   DateTime?
 
   @@id([subscriptionId, dedupeKey])
 }

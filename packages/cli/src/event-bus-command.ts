@@ -47,13 +47,13 @@ function eventUsage(): string {
 		"  vcpdeck event sub list [--domain=<d>] [--target-type=a2a_agent|pull_queue|webhook|notification] [--enabled|--disabled] [--env=<name>] [--json]",
 		"  vcpdeck event sub get <idOrName> [--env=<name>] [--json]",
 		"  vcpdeck event sub create <name> --topics=<a,b> --target-type=a2a_agent|pull_queue|webhook|notification",
-		"      [--domain=<d>] [--condition=<json>] [--cooldown=<sec>] [--cooldown-scope=dedupeKey|subject|subscription] [--consecutive=<n>] [--ordered] [--max-attempts=<n>] [--disabled]",
+		"      [--domain=<d>] [--condition=<json>] [--cooldown=<sec>] [--cooldown-scope=dedupeKey|subject|subscription] [--settle=<sec>] [--consecutive=<n>] [--ordered] [--max-attempts=<n>] [--disabled]",
 		"      [--agent-id=<id>] [--agent-placement-id=<id>] [--prompt=<tpl> | --prompt-file=<path>]",
 		"      [--lease=<sec>] [--url=<url>] [--secret=<sec>] [--headers=<json>] [--timeout-ms=<ms>]",
 		"      [--channel=<slug>] [--level=auto|info|warn|error|urgent] [--title-template=<tpl>] --body-template=<tpl>",
-		"      [--maps=<json|@file>] [--tags=<a,b>] [--click-url-template=<tpl>] [--markdown] [--skip-if-empty-body]",
+		"      [--maps=<json|@file>] [--tags=<a,b>] [--click-url-template=<tpl>] [--markdown] [--skip-if-empty-body] [--pair-guard|--no-pair-guard]",
 		"      [--quiet-hours|--no-quiet-hours] [--quiet-hours-start=<HH:mm>] [--quiet-hours-end=<HH:mm>] [--quiet-hours-mode=suppress|silent|once] [--quiet-hours-allow-types=<a,b>] [--quiet-hours-tz-offset=<min>] [--env=<name>] [--json]",
-		"  vcpdeck event sub update <idOrName> [--cooldown=<sec>] [--cooldown-scope=dedupeKey|subject|subscription] [...]",
+		"  vcpdeck event sub update <idOrName> [--cooldown=<sec>] [--cooldown-scope=dedupeKey|subject|subscription] [--settle=<sec>] [...]",
 		"  vcpdeck event sub preview [--event-id=<id> | --sample-event=<json|@file>] [--domain=<d>] [--topics=<a,b>] [--condition=<json>]",
 		"      [--target-type=notification|a2a_agent|pull_queue|webhook] [target options...] [--env=<name>] [--json]",
 		"      [--cooldown=<sec>] [--consecutive=<n>] [--ordered|--unordered] [--max-attempts=<n>] [--enable|--disable]",
@@ -173,6 +173,7 @@ const SUB_OPTION_SCHEMA = {
 		"condition",
 		"cooldown",
 		"cooldown-scope",
+		"settle",
 		"consecutive",
 		"max-attempts",
 		"target-config",
@@ -212,6 +213,8 @@ const SUB_OPTION_SCHEMA = {
 		"skip-if-empty-body",
 		"quiet-hours",
 		"no-quiet-hours",
+		"pair-guard",
+		"no-pair-guard",
 	],
 } as const;
 const EVENT_OPTION_SCHEMA = {
@@ -405,6 +408,11 @@ async function resolveTargetConfig(
 			clickUrlTemplate: stringOption(options, "click-url-template"),
 			...(options.markdown ? { markdown: true } : {}),
 			...(options["skip-if-empty-body"] ? { skipIfEmptyBody: true } : {}),
+			...(options["pair-guard"]
+				? { pairGuard: true }
+				: options["no-pair-guard"]
+					? { pairGuard: false }
+					: {}),
 			...(maps ? { maps } : {}),
 			...(quietHours ? { quietHours } : {}),
 		};
@@ -456,7 +464,7 @@ async function runSubCommand(
 					domain: s.domain,
 					topics: s.topicPatterns.join(", "),
 					target: s.targetType,
-					debounce: `${s.cooldownSec}s(${s.cooldownScope ?? "dedupeKey"}) / ${s.consecutiveHits}x`,
+					debounce: `${s.cooldownSec}s(${s.cooldownScope ?? "dedupeKey"}) / settle=${s.settleSec ?? 0}s / ${s.consecutiveHits}x`,
 					ordered: s.orderedBySubject ? "yes" : "no",
 				})),
 				["name", "status", "domain", "topics", "target", "debounce", "ordered"],
@@ -506,6 +514,7 @@ async function runSubCommand(
 				| undefined,
 			consecutiveHits: parseIntOption(parsed.options, "consecutive"),
 			orderedBySubject: Boolean(parsed.options.ordered),
+			settleSec: parseIntOption(parsed.options, "settle", true),
 			targetType,
 			targetConfig,
 			maxAttempts: parseIntOption(parsed.options, "max-attempts"),
@@ -540,6 +549,8 @@ async function runSubCommand(
 		if (condition) input.condition = condition;
 		const cooldownSec = parseIntOption(parsed.options, "cooldown", true);
 		if (cooldownSec !== undefined) input.cooldownSec = cooldownSec;
+		const settleSec = parseIntOption(parsed.options, "settle", true);
+		if (settleSec !== undefined) input.settleSec = settleSec;
 		const cooldownScope = stringOption(parsed.options, "cooldown-scope") as
 			| EventCooldownScope
 			| undefined;

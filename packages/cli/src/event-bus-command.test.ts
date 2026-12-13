@@ -691,4 +691,121 @@ describe("vcpdeck event CLI command", () => {
 		);
         expect(logs.some((l) => l.includes("[QUIET HOURS: suppressed]"))).toBe(true);
     });
+
+	it("passes --settle and --pair-guard / --no-pair-guard flags on sub create and update", async () => {
+		const calls: Array<{ method: string; url: string; body: unknown }> = [];
+		const { port } = await listen(async (req, res) => {
+			let bodyStr = "";
+			for await (const chunk of req) bodyStr += chunk;
+			const body = bodyStr ? JSON.parse(bodyStr) : undefined;
+			calls.push({ method: req.method ?? "", url: req.url ?? "", body });
+			res.setHeader("content-type", "application/json");
+			if (req.method === "POST" && req.url === "/api/event-bus/subscriptions") {
+				res.end(
+					JSON.stringify({
+						id: "sub-sg-1",
+						name: body.name,
+						enabled: true,
+						domain: body.domain ?? "*",
+						topicPatterns: body.topicPatterns,
+						condition: {},
+						cooldownSec: 0,
+						cooldownScope: "subject",
+						settleSec: body.settleSec ?? 0,
+						consecutiveHits: 1,
+						orderedBySubject: true,
+						targetType: body.targetType,
+						targetConfig: body.targetConfig,
+						maxAttempts: 5,
+						createdAt: "2026-12-13T00:00:00.000Z",
+						updatedAt: "2026-12-13T00:00:00.000Z",
+					}),
+				);
+				return;
+			}
+			if (req.method === "PATCH" && req.url === "/api/event-bus/subscriptions/sub-sg-1") {
+				res.end(
+					JSON.stringify({
+						id: "sub-sg-1",
+						name: "dundun-home-presence",
+						enabled: true,
+						domain: "network",
+						topicPatterns: ["lan.device.*"],
+						condition: {},
+						cooldownSec: 0,
+						cooldownScope: "subject",
+						settleSec: body.settleSec ?? 0,
+						consecutiveHits: 1,
+						orderedBySubject: true,
+						targetType: "notification",
+						targetConfig: { bodyTemplate: "x", pairGuard: false },
+						maxAttempts: 5,
+						createdAt: "2026-12-13T00:00:00.000Z",
+						updatedAt: "2026-12-13T00:05:00.000Z",
+					}),
+				);
+				return;
+			}
+			res.statusCode = 404;
+			res.end("{}");
+		});
+
+		const ctx = await fixture(port);
+		const logs: string[] = [];
+		const log = (m: string) => logs.push(m);
+
+		await runEventBusCommand(
+			"sub",
+			[
+				"create",
+				"dundun-settle",
+				"--domain=network",
+				"--topics=lan.device.*",
+				"--settle=180",
+				"--target-type=notification",
+				"--body-template=状态变化",
+				"--pair-guard",
+			],
+			{ ...ctx, log },
+		);
+
+		expect(calls[0]?.body).toMatchObject({
+			settleSec: 180,
+			targetConfig: {
+				bodyTemplate: "状态变化",
+				pairGuard: true,
+			},
+		});
+
+		await runEventBusCommand(
+			"sub",
+			[
+				"create",
+				"dundun-no-pair-guard",
+				"--domain=network",
+				"--topics=lan.device.*",
+				"--target-type=notification",
+				"--body-template=状态变化",
+				"--no-pair-guard",
+			],
+			{ ...ctx, log },
+		);
+
+		expect(calls[1]?.body).toMatchObject({
+			targetConfig: {
+				bodyTemplate: "状态变化",
+				pairGuard: false,
+			},
+		});
+
+		await runEventBusCommand(
+			"sub",
+			["update", "sub-sg-1", "--settle=0"],
+			{ ...ctx, log },
+		);
+
+		expect(calls[2]?.body).toMatchObject({
+			settleSec: 0,
+		});
+	});
 });

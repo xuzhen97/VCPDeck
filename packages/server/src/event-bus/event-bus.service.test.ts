@@ -946,4 +946,176 @@ describe("EventBusService & Dispatchers", () => {
 		);
 		expect(r3.createdDeliveries).toBe(1);
 	});
+
+	it("delays transient-prone offline via settleSec, cancels+suppresses on rapid online without bumping cooldown, and delivers after settle elapses", async () => {
+		const sendMock = vi.fn<
+			() => Promise<{
+				ok: boolean;
+				channelId: string;
+				channelSlug: string;
+				logId: string;
+			}>
+		>(async () => ({
+			ok: true,
+			channelId: "ch-1",
+			channelSlug: "ntfy-home",
+			logId: "log-settle",
+		}));
+		const notificationDispatcher = new NotificationDispatcher({
+			send: sendMock,
+		} as unknown as NotificationService);
+		const worker = new EventDeliveryWorker(
+			prisma as never,
+			bus,
+			new A2aDispatcher(undefined),
+			new WebhookDispatcher(),
+			notificationDispatcher,
+		);
+
+		await bus.createSubscription({
+			name: "settle-watch",
+			domain: "network",
+			topicPatterns: ["lan.device.*"],
+			cooldownSec: 300,
+			cooldownScope: "subject",
+			settleSec: 180,
+			targetType: "notification",
+			targetConfig: {
+				bodyTemplate: "{{event.type}}",
+				pairGuard: true,
+			},
+		});
+
+		const t0 = new Date("2026-12-12T10:00:00.000Z");
+		// 1) Offline enters settle delay (nextRetryAt = t0 + 180s)
+		const off1 = await bus.publish(
+			{ domain: "network", type: "lan.device.offline", source: "gw", subject: "mac:aa" },
+			ADMIN_ACTOR,
+			t0,
+		);
+		expect(off1.createdDeliveries).toBe(1);
+
+		// Before settleSec elapses, worker does not dispatch it
+		await worker.drainPushDeliveries(new Date(t0.getTime() + 60_000));
+		expect(sendMock).not.toHaveBeenCalled();
+
+		// 2) Online arrives within settle window -> cancels pending offline & suppresses both without bumping cooldown
+		const on1 = await bus.publish(
+			{ domain: "network", type: "lan.device.online", source: "gw", subject: "mac:aa" },
+			ADMIN_ACTOR,
+			new Date(t0.getTime() + 90_000),
+		);
+		expect(on1.createdDeliveries).toBe(1);
+		expect(sendMock).not.toHaveBeenCalled();
+
+		const off1Dels = await bus.listDeliveries({ eventId: off1.event.id });
+		const on1Dels = await bus.listDeliveries({ eventId: on1.event.id });
+		expect(off1Dels.data[0].status).toBe("acked");
+		expect(off1Dels.data[0].responseSummary).toContain("suppressed: settled");
+		expect(on1Dels.data[0].status).toBe("acked");
+		expect(on1Dels.data[0].responseSummary).toContain("suppressed: settled");
+
+		// Cooldown was NOT bumped by the suppressed pair, so a real offline 10s later is NOT blocked
+		const off2 = await bus.publish(
+			{ domain: "network", type: "lan.device.offline", source: "gw", subject: "mac:aa" },
+			ADMIN_ACTOR,
+			new Date(t0.getTime() + 100_000),
+		);
+		expect(off2.createdDeliveries).toBe(1);
+
+		// 3) After settleSec elapses (t0 + 100s + 185s), offline delivers, then subsequent online delivers
+		const tAfterSettle = new Date(t0.getTime() + 285_000);
+		await worker.drainPushDeliveries(tAfterSettle);
+		expect(sendMock).toHaveBeenCalledTimes(1);
+
+		const tOnlineAfter = new Date(t0.getTime() + 700_000);
+		await bus.publish(
+			{ domain: "network", type: "lan.device.online", source: "gw", subject: "mac:aa" },
+			ADMIN_ACTOR,
+			tOnlineAfter,
+		);
+		await worker.drainPushDeliveries(tOnlineAfter);
+		expect(sendMock).toHaveBeenCalledTimes(2);
+	});
+
+	it("enforces pairGuard: skips unpaired online when offline was never notified or suppressed by quietHours", async () => {
+		const sendMock = vi.fn<
+			() => Promise<{
+				ok: boolean;
+				channelId: string;
+				channelSlug: string;
+				logId: string;
+			}>
+		>(async () => ({
+			ok: true,
+			channelId: "ch-1",
+			channelSlug: "ntfy-home",
+			logId: "log-pg",
+		}));
+		const notificationDispatcher = new NotificationDispatcher({
+			send: sendMock,
+		} as unknown as NotificationService);
+		const worker = new EventDeliveryWorker(
+			prisma as never,
+			bus,
+			new A2aDispatcher(undefined),
+			new WebhookDispatcher(),
+			notificationDispatcher,
+		);
+
+		await bus.createSubscription({
+			name: "pair-guard-watch",
+			domain: "network",
+			topicPatterns: ["lan.device.*"],
+			settleSec: 0,
+			targetType: "notification",
+			targetConfig: {
+				bodyTemplate: "{{event.type}}",
+				pairGuard: true,
+				quietHours: {
+					enabled: true,
+					start: "23:00",
+					end: "07:00",
+					mode: "suppress",
+					timezoneOffsetMin: 480,
+				},
+			},
+		});
+
+		// 1) Unpaired online when no prior offline was notified -> skipped by pairGuard
+		const tDay = new Date("2026-12-12T10:00:00.000Z"); // 18:00 UTC+8
+		const unpairedOn = await bus.publish(
+			{ domain: "network", type: "lan.device.online", source: "gw", subject: "mac:cc" },
+			ADMIN_ACTOR,
+			tDay,
+		);
+		await worker.drainPushDeliveries(tDay);
+		expect(sendMock).not.toHaveBeenCalled();
+		const unpairedDels = await bus.listDeliveries({ eventId: unpairedOn.event.id });
+		expect(unpairedDels.data[0].status).toBe("acked");
+		expect(unpairedDels.data[0].responseSummary).toContain("pairGuard");
+
+		// 2) Offline during quietHours -> suppressed, does not set lastNotifiedType
+		const tNight = new Date("2026-12-12T16:30:00.000Z"); // 00:30 UTC+8
+		await bus.publish(
+			{ domain: "network", type: "lan.device.offline", source: "gw", subject: "mac:cc" },
+			ADMIN_ACTOR,
+			tNight,
+		);
+		await worker.drainPushDeliveries(tNight);
+		expect(sendMock).not.toHaveBeenCalled();
+
+		// 3) Morning online -> skipped by pairGuard because night offline was suppressed
+		const tMorning = new Date("2026-12-13T01:00:00.000Z"); // 09:00 UTC+8
+		const morningOn = await bus.publish(
+			{ domain: "network", type: "lan.device.online", source: "gw", subject: "mac:cc" },
+			ADMIN_ACTOR,
+			tMorning,
+		);
+		await worker.drainPushDeliveries(tMorning);
+		expect(sendMock).not.toHaveBeenCalled();
+		const morningDels = await bus.listDeliveries({ eventId: morningOn.event.id });
+		expect(morningDels.data[0].status).toBe("acked");
+		expect(morningDels.data[0].responseSummary).toContain("pairGuard");
+	});
 });

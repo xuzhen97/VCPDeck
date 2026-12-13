@@ -143,6 +143,7 @@ interface NotificationPreset {
 	topicPatterns: string;
 	cooldownSec: string;
 	cooldownScope?: EventCooldownScope;
+	settleSec?: string;
 	condition?: EventCondition;
 	targetConfig: NotificationTargetConfig;
 }
@@ -156,6 +157,7 @@ const NOTIFICATION_PRESETS: NotificationPreset[] = [
 		topicPatterns: "lan.device.*",
 		cooldownSec: "300",
 		cooldownScope: "subject",
+		settleSec: "180",
 		condition: {
 			"payload.mac": {
 				inIgnoreCase: ["aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02"],
@@ -171,6 +173,7 @@ const NOTIFICATION_PRESETS: NotificationPreset[] = [
 			tags: ["house", "lan"],
 			markdown: true,
 			skipIfEmptyBody: true,
+			pairGuard: true,
 			quietHours: {
 				enabled: false,
 				start: "22:00",
@@ -405,6 +408,7 @@ export function EventBusPage() {
 	const [subCooldown, setSubCooldown] = useState("0");
 	const [subCooldownScope, setSubCooldownScope] =
 		useState<EventCooldownScope>("dedupeKey");
+	const [subSettleSec, setSubSettleSec] = useState("0");
 	const [subConsecutive, setSubConsecutive] = useState("1");
 	const [subOrdered, setSubOrdered] = useState(false);
 	const [subConditionJson, setSubConditionJson] = useState("");
@@ -420,6 +424,7 @@ export function EventBusPage() {
 	const [subNotifClickUrl, setSubNotifClickUrl] = useState("");
 	const [subNotifMarkdown, setSubNotifMarkdown] = useState(true);
 	const [subNotifSkipEmpty, setSubNotifSkipEmpty] = useState(true);
+	const [subNotifPairGuard, setSubNotifPairGuard] = useState(false);
 	const [subQuietEnabled, setSubQuietEnabled] = useState(false);
 	const [subQuietStart, setSubQuietStart] = useState("23:00");
 	const [subQuietEnd, setSubQuietEnd] = useState("07:30");
@@ -751,6 +756,7 @@ export function EventBusPage() {
 					: {}),
 				markdown: subNotifMarkdown,
 				skipIfEmptyBody: subNotifSkipEmpty,
+				...(subNotifPairGuard ? { pairGuard: true } : {}),
 				...(maps ? { maps } : {}),
 				...(subQuietEnabled
 					? {
@@ -780,6 +786,7 @@ export function EventBusPage() {
 		setSubTopics(preset.topicPatterns);
 		setSubCooldown(preset.cooldownSec);
 		setSubCooldownScope(preset.cooldownScope ?? "dedupeKey");
+		setSubSettleSec(preset.settleSec ?? "0");
 		const qh = preset.targetConfig.quietHours;
 		setSubQuietEnabled(Boolean(qh?.enabled));
 		setSubQuietStart(qh?.start ?? "23:00");
@@ -798,6 +805,7 @@ export function EventBusPage() {
 		setSubNotifClickUrl(preset.targetConfig.clickUrlTemplate ?? "");
 		setSubNotifMarkdown(preset.targetConfig.markdown ?? true);
 		setSubNotifSkipEmpty(preset.targetConfig.skipIfEmptyBody ?? true);
+		setSubNotifPairGuard(Boolean(preset.targetConfig.pairGuard));
 		setSubNotifMapTables(mapsToTables(preset.targetConfig.maps));
 		setSubNotifMapsJsonText(
 			JSON.stringify(preset.targetConfig.maps ?? {}, null, 2),
@@ -882,6 +890,7 @@ export function EventBusPage() {
 				cooldownScope: subCooldownScope,
 				consecutiveHits: Number.parseInt(subConsecutive, 10) || 1,
 				orderedBySubject: subOrdered,
+				settleSec: Number.parseInt(subSettleSec, 10) || 0,
 				targetType: subTargetType,
 				targetConfig,
 			});
@@ -1865,6 +1874,17 @@ export function EventBusPage() {
 														/>
 														正文为空时跳过发送（skipIfEmptyBody）
 													</label>
+													<label className="flex items-center gap-2 text-xs">
+														<input
+															id="sub-notif-pair-guard"
+															type="checkbox"
+															checked={subNotifPairGuard}
+															onChange={(e) =>
+																setSubNotifPairGuard(e.target.checked)
+															}
+														/>
+														成对守卫（pairGuard，未推离线则跳过上线）
+													</label>
 												</div>
 												<div className="space-y-2 rounded-md border bg-background/60 p-2.5 sm:col-span-2">
 													<label className="flex items-center gap-2 text-xs font-medium">
@@ -2348,6 +2368,19 @@ export function EventBusPage() {
 										</select>
 									</div>
 									<div className="space-y-1">
+										<Label htmlFor="sub-settle-sec">
+											瞬断静默窗口（settleSec，秒）
+										</Label>
+										<Input
+											id="sub-settle-sec"
+											type="number"
+											min={0}
+											max={3600}
+											value={subSettleSec}
+											onChange={(e) => setSubSettleSec(e.target.value)}
+										/>
+									</div>
+									<div className="space-y-1">
 										<Label htmlFor="sub-consecutive">
 											连续命中次数（consecutiveHits）
 										</Label>
@@ -2424,6 +2457,10 @@ export function EventBusPage() {
 																?.quietHours?.enabled
 																? ` · quiet=${(sub.targetConfig as NotificationTargetConfig).quietHours?.start}-${(sub.targetConfig as NotificationTargetConfig).quietHours?.end}(${(sub.targetConfig as NotificationTargetConfig).quietHours?.mode})`
 																: ""}
+															{(sub.targetConfig as NotificationTargetConfig)
+																?.pairGuard
+																? " · pairGuard"
+																: ""}
 														</span>
 													)}
 													{sub.orderedBySubject && (
@@ -2435,6 +2472,7 @@ export function EventBusPage() {
 												<div className="font-mono text-xs text-muted-foreground">
 													topics: {sub.topicPatterns.join(", ")} · cooldown=
 													{sub.cooldownSec}s({sub.cooldownScope ?? "dedupeKey"})
+													{sub.settleSec > 0 ? ` · settle=${sub.settleSec}s` : ""}
 													{" "}
 													· hits={sub.consecutiveHits}x
 												</div>

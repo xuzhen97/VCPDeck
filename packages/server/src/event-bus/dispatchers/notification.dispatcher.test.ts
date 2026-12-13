@@ -4,6 +4,9 @@ import type { NotificationService } from "../../notification/notification.servic
 import {
 	NotificationDispatcher,
 	getActiveQuietHoursWindowStart,
+	getOppositeEventType,
+	isRecoveryEventType,
+	isTransientProneType,
 	renderNotificationPreview,
 	resolveNotificationLevel,
 } from "./notification.dispatcher.js";
@@ -225,5 +228,27 @@ describe("NotificationDispatcher", () => {
 		expect(getActiveQuietHoursWindowStart(onceCfg.quietHours, utc0230)?.toISOString()).toBe("2026-12-13T14:00:00.000Z");
 		expect(renderNotificationPreview(evOnline, onceCfg, utc0230).quietHoursApplied).toBe("suppressed");
 		expect(renderNotificationPreview(evOffline, onceCfg, utc0230).quietHoursApplied).toBeUndefined();
+	});
+
+	it("classifies opposite, transient-prone, and recovery event types for settle/pairGuard", () => {
+		expect(getOppositeEventType("lan.device.offline")).toBe("lan.device.online");
+		expect(getOppositeEventType("lan.device.online")).toBe("lan.device.offline");
+		expect(getOppositeEventType("service.down")).toBe("service.up");
+		expect(getOppositeEventType("service.up")).toBe("service.down");
+		expect(getOppositeEventType("client.cpu.high")).toBe("client.cpu.recovered");
+		expect(getOppositeEventType("client.cpu.recovered")).toBe("client.cpu.high");
+		expect(getOppositeEventType("repo.updated")).toBeNull();
+
+		expect(isTransientProneType("lan.device.offline")).toBe(true);
+		expect(isTransientProneType("service.down")).toBe(true);
+		expect(isTransientProneType("client.mem.high")).toBe(true);
+		expect(isTransientProneType("lan.device.online")).toBe(false);
+		expect(isTransientProneType("repo.updated")).toBe(false);
+
+		expect(isRecoveryEventType("lan.device.online")).toBe(true);
+		expect(isRecoveryEventType("service.up")).toBe(true);
+		expect(isRecoveryEventType("client.mem.recovered")).toBe(true);
+		expect(isRecoveryEventType("lan.device.offline")).toBe(false);
+		expect(isRecoveryEventType("repo.updated")).toBe(false);
 	});
 });
