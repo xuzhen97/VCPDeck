@@ -1080,6 +1080,7 @@ model EventSubscription {
   topicPatterns    String   @default("[]")
   condition        String   @default("{}")
   cooldownSec      Int      @default(0)
+  cooldownScope    String   @default("dedupeKey") // dedupeKey | subject | subscription
   consecutiveHits  Int      @default(1)
   orderedBySubject Boolean  @default(false)
   targetType       String   // a2a_agent | pull_queue | webhook

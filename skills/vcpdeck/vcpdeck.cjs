@@ -40,7 +40,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.41.0";
+    exports2.VERSION = "0.42.0";
   }
 });
 
@@ -7639,9 +7639,10 @@ var require_event_bus = __commonJS({
   "../shared/dist/event-bus.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
-    exports2.EVENT_CATALOG_TARGET_TYPES = exports2.EVENT_PROBE_CLIENT_SCOPES = exports2.EventBusProtocolError = exports2.EVENT_BUS_ERROR_CODES = exports2.EVENT_BUS_LIMITS = exports2.EVENT_DELIVERY_STATUSES = exports2.EVENT_TARGET_TYPES = exports2.EVENT_SEVERITIES = void 0;
+    exports2.EVENT_CATALOG_TARGET_TYPES = exports2.EVENT_PROBE_CLIENT_SCOPES = exports2.EventBusProtocolError = exports2.EVENT_BUS_ERROR_CODES = exports2.EVENT_BUS_LIMITS = exports2.EVENT_QUIET_HOURS_MODES = exports2.EVENT_COOLDOWN_SCOPES = exports2.EVENT_DELIVERY_STATUSES = exports2.EVENT_TARGET_TYPES = exports2.EVENT_SEVERITIES = void 0;
     exports2.isEventSeverity = isEventSeverity;
     exports2.isEventTargetType = isEventTargetType;
+    exports2.isEventCooldownScope = isEventCooldownScope;
     exports2.isEventDeliveryStatus = isEventDeliveryStatus;
     exports2.parsePublishEventInput = parsePublishEventInput;
     exports2.parseTargetConfig = parseTargetConfig;
@@ -7672,6 +7673,12 @@ var require_event_bus = __commonJS({
       "failed",
       "dead"
     ];
+    exports2.EVENT_COOLDOWN_SCOPES = [
+      "dedupeKey",
+      "subject",
+      "subscription"
+    ];
+    exports2.EVENT_QUIET_HOURS_MODES = ["suppress", "silent", "once"];
     exports2.EVENT_BUS_LIMITS = {
       DOMAIN_MAX_LENGTH: 64,
       TYPE_MAX_LENGTH: 128,
@@ -7733,6 +7740,7 @@ var require_event_bus = __commonJS({
     var TOPIC_PATTERN_RE = /^[a-z0-9*][a-z0-9._:*-]{0,127}$/;
     var SUB_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
     var NOTIFICATION_MAP_TABLE_RE = /^[a-zA-Z0-9_-]{1,32}$/;
+    var HH_MM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
     function assertPlainObject(value2, label) {
       if (!value2 || typeof value2 !== "object" || Array.isArray(value2)) {
         throw new EventBusProtocolError(`${label} \u5FC5\u987B\u662F JSON \u5BF9\u8C61`);
@@ -7770,6 +7778,53 @@ var require_event_bus = __commonJS({
     }
     function isEventTargetType(value2) {
       return typeof value2 === "string" && exports2.EVENT_TARGET_TYPES.includes(value2);
+    }
+    function isEventCooldownScope(value2) {
+      return typeof value2 === "string" && exports2.EVENT_COOLDOWN_SCOPES.includes(value2);
+    }
+    function parseQuietHoursConfig(value2) {
+      if (value2 === void 0 || value2 === null)
+        return void 0;
+      const raw = assertPlainObject(value2, "targetConfig.quietHours");
+      const enabled = raw.enabled === void 0 ? true : Boolean(raw.enabled);
+      const start = reqString(raw.start, "targetConfig.quietHours.start", 5, HH_MM_RE);
+      const end = reqString(raw.end, "targetConfig.quietHours.end", 5, HH_MM_RE);
+      let mode = "suppress";
+      if (raw.mode !== void 0 && raw.mode !== null && raw.mode !== "") {
+        if (typeof raw.mode !== "string" || !exports2.EVENT_QUIET_HOURS_MODES.includes(raw.mode)) {
+          throw new EventBusProtocolError(`targetConfig.quietHours.mode \u5FC5\u987B\u662F ${exports2.EVENT_QUIET_HOURS_MODES.join(" / ")}`);
+        }
+        mode = raw.mode;
+      }
+      let allowTypes;
+      if (raw.allowTypes !== void 0 && raw.allowTypes !== null) {
+        if (!Array.isArray(raw.allowTypes)) {
+          throw new EventBusProtocolError("targetConfig.quietHours.allowTypes \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6570\u7EC4");
+        }
+        if (raw.allowTypes.length > exports2.EVENT_BUS_LIMITS.TOPIC_PATTERNS_MAX) {
+          throw new EventBusProtocolError(`targetConfig.quietHours.allowTypes \u6570\u91CF\u4E0D\u5F97\u8D85\u8FC7 ${exports2.EVENT_BUS_LIMITS.TOPIC_PATTERNS_MAX}`);
+        }
+        const seen = /* @__PURE__ */ new Set();
+        const list = [];
+        for (const item of raw.allowTypes) {
+          const p = reqString(item, "targetConfig.quietHours.allowTypes[]", exports2.EVENT_BUS_LIMITS.TYPE_MAX_LENGTH, TOPIC_PATTERN_RE);
+          if (!seen.has(p)) {
+            seen.add(p);
+            list.push(p);
+          }
+        }
+        if (list.length > 0)
+          allowTypes = list;
+      }
+      const timezoneOffsetMin = optInt(raw.timezoneOffsetMin, "targetConfig.quietHours.timezoneOffsetMin", -720, 840);
+      return {
+        enabled,
+        start,
+        end,
+        mode,
+        ...allowTypes ? { allowTypes } : {},
+        ...timezoneOffsetMin !== void 0 ? { timezoneOffsetMin } : {}
+      };
     }
     function isEventDeliveryStatus(value2) {
       return typeof value2 === "string" && exports2.EVENT_DELIVERY_STATUSES.includes(value2);
@@ -7920,6 +7975,7 @@ var require_event_bus = __commonJS({
         const clickUrlTemplate = optString(cfg.clickUrlTemplate, "targetConfig.clickUrlTemplate", exports2.EVENT_BUS_LIMITS.NOTIFICATION_CLICK_URL_TEMPLATE_MAX_LENGTH);
         const markdown = cfg.markdown === void 0 ? void 0 : Boolean(cfg.markdown);
         const skipIfEmptyBody = cfg.skipIfEmptyBody === void 0 ? void 0 : Boolean(cfg.skipIfEmptyBody);
+        const quietHours = parseQuietHoursConfig(cfg.quietHours);
         let maps;
         if (cfg.maps !== void 0 && cfg.maps !== null) {
           const rawMaps = assertPlainObject(cfg.maps, "targetConfig.maps");
@@ -7959,7 +8015,8 @@ var require_event_bus = __commonJS({
           ...clickUrlTemplate ? { clickUrlTemplate } : {},
           ...markdown !== void 0 ? { markdown } : {},
           ...maps ? { maps } : {},
-          ...skipIfEmptyBody !== void 0 ? { skipIfEmptyBody } : {}
+          ...skipIfEmptyBody !== void 0 ? { skipIfEmptyBody } : {},
+          ...quietHours ? { quietHours } : {}
         };
       }
       const url2 = reqString(cfg.url, "targetConfig.url", 2048);
@@ -8002,6 +8059,13 @@ var require_event_bus = __commonJS({
       const topicPatterns = parseTopicPatterns(input.topicPatterns);
       const condition = parseCondition(input.condition);
       const cooldownSec = optInt(input.cooldownSec, "cooldownSec", 0, exports2.EVENT_BUS_LIMITS.COOLDOWN_SEC_MAX) ?? 0;
+      let cooldownScope = "dedupeKey";
+      if (input.cooldownScope !== void 0 && input.cooldownScope !== null && input.cooldownScope !== "") {
+        if (!isEventCooldownScope(input.cooldownScope)) {
+          throw new EventBusProtocolError(`cooldownScope \u5FC5\u987B\u662F ${exports2.EVENT_COOLDOWN_SCOPES.join(" / ")}`);
+        }
+        cooldownScope = input.cooldownScope;
+      }
       const consecutiveHits = optInt(input.consecutiveHits, "consecutiveHits", 1, exports2.EVENT_BUS_LIMITS.CONSECUTIVE_HITS_MAX) ?? 1;
       const maxAttempts = optInt(input.maxAttempts, "maxAttempts", exports2.EVENT_BUS_LIMITS.MAX_ATTEMPTS_MIN, exports2.EVENT_BUS_LIMITS.MAX_ATTEMPTS_MAX) ?? 5;
       const enabled = input.enabled === void 0 ? true : Boolean(input.enabled);
@@ -8014,6 +8078,7 @@ var require_event_bus = __commonJS({
         topicPatterns,
         condition,
         cooldownSec,
+        cooldownScope,
         consecutiveHits,
         orderedBySubject,
         targetType: input.targetType,
@@ -8041,6 +8106,12 @@ var require_event_bus = __commonJS({
       }
       if (input.cooldownSec !== void 0) {
         out.cooldownSec = optInt(input.cooldownSec, "cooldownSec", 0, exports2.EVENT_BUS_LIMITS.COOLDOWN_SEC_MAX);
+      }
+      if (input.cooldownScope !== void 0) {
+        if (!isEventCooldownScope(input.cooldownScope)) {
+          throw new EventBusProtocolError(`cooldownScope \u5FC5\u987B\u662F ${exports2.EVENT_COOLDOWN_SCOPES.join(" / ")}`);
+        }
+        out.cooldownScope = input.cooldownScope;
       }
       if (input.consecutiveHits !== void 0) {
         out.consecutiveHits = optInt(input.consecutiveHits, "consecutiveHits", 1, exports2.EVENT_BUS_LIMITS.CONSECUTIVE_HITS_MAX);
@@ -23765,11 +23836,13 @@ function eventUsage() {
     "  vcpdeck event sub list [--domain=<d>] [--target-type=a2a_agent|pull_queue|webhook|notification] [--enabled|--disabled] [--env=<name>] [--json]",
     "  vcpdeck event sub get <idOrName> [--env=<name>] [--json]",
     "  vcpdeck event sub create <name> --topics=<a,b> --target-type=a2a_agent|pull_queue|webhook|notification",
-    "      [--domain=<d>] [--condition=<json>] [--cooldown=<sec>] [--consecutive=<n>] [--ordered] [--max-attempts=<n>] [--disabled]",
+    "      [--domain=<d>] [--condition=<json>] [--cooldown=<sec>] [--cooldown-scope=dedupeKey|subject|subscription] [--consecutive=<n>] [--ordered] [--max-attempts=<n>] [--disabled]",
     "      [--agent-id=<id>] [--agent-placement-id=<id>] [--prompt=<tpl> | --prompt-file=<path>]",
     "      [--lease=<sec>] [--url=<url>] [--secret=<sec>] [--headers=<json>] [--timeout-ms=<ms>]",
     "      [--channel=<slug>] [--level=auto|info|warn|error|urgent] [--title-template=<tpl>] --body-template=<tpl>",
-    "      [--maps=<json|@file>] [--tags=<a,b>] [--click-url-template=<tpl>] [--markdown] [--skip-if-empty-body] [--env=<name>] [--json]",
+    "      [--maps=<json|@file>] [--tags=<a,b>] [--click-url-template=<tpl>] [--markdown] [--skip-if-empty-body]",
+    "      [--quiet-hours|--no-quiet-hours] [--quiet-hours-start=<HH:mm>] [--quiet-hours-end=<HH:mm>] [--quiet-hours-mode=suppress|silent|once] [--quiet-hours-allow-types=<a,b>] [--quiet-hours-tz-offset=<min>] [--env=<name>] [--json]",
+    "  vcpdeck event sub update <idOrName> [--cooldown=<sec>] [--cooldown-scope=dedupeKey|subject|subscription] [...]",
     "  vcpdeck event sub preview [--event-id=<id> | --sample-event=<json|@file>] [--domain=<d>] [--topics=<a,b>] [--condition=<json>]",
     "      [--target-type=notification|a2a_agent|pull_queue|webhook] [target options...] [--env=<name>] [--json]",
     "      [--cooldown=<sec>] [--consecutive=<n>] [--ordered|--unordered] [--max-attempts=<n>] [--enable|--disable]",
@@ -23799,6 +23872,16 @@ function parseIntOption2(options, name, allowZero = false) {
   const min = allowZero ? 0 : 1;
   if (!Number.isInteger(n) || n < min) {
     throw new Error(`--${name} \u5FC5\u987B\u662F${allowZero ? "\u975E\u8D1F" : "\u6B63"}\u6574\u6570`);
+  }
+  return n;
+}
+function parseSignedIntOption(options, name, min, max) {
+  const raw = stringOption(options, name);
+  if (!raw)
+    return void 0;
+  const n = Number.parseInt(raw, 10);
+  if (!Number.isInteger(n) || n < min || n > max) {
+    throw new Error(`--${name} \u5FC5\u987B\u662F ${min}..${max} \u4E4B\u95F4\u7684\u6574\u6570`);
   }
   return n;
 }
@@ -23892,6 +23975,17 @@ async function resolveTargetConfig(targetType, options) {
     }
     const rawMaps = stringOption(options, "maps");
     const maps = rawMaps ? await parseJsonOrAtFile(rawMaps, "maps") : void 0;
+    const hasQuietHoursFlag = Boolean(options["quiet-hours"] || options["no-quiet-hours"] || stringOption(options, "quiet-hours-start") || stringOption(options, "quiet-hours-end") || stringOption(options, "quiet-hours-mode") || stringOption(options, "quiet-hours-allow-types") || stringOption(options, "quiet-hours-tz-offset"));
+    const quietHoursTzOffset = parseSignedIntOption(options, "quiet-hours-tz-offset", -720, 840);
+    const quietHoursAllowTypes = splitCsv2(stringOption(options, "quiet-hours-allow-types"));
+    const quietHours = hasQuietHoursFlag ? {
+      enabled: options["no-quiet-hours"] ? false : true,
+      start: stringOption(options, "quiet-hours-start") ?? "23:00",
+      end: stringOption(options, "quiet-hours-end") ?? "07:30",
+      mode: stringOption(options, "quiet-hours-mode") ?? "suppress",
+      ...quietHoursAllowTypes ? { allowTypes: quietHoursAllowTypes } : {},
+      ...quietHoursTzOffset !== void 0 ? { timezoneOffsetMin: quietHoursTzOffset } : {}
+    } : void 0;
     const config = {
       channel: stringOption(options, "channel"),
       level: stringOption(options, "level"),
@@ -23901,7 +23995,8 @@ async function resolveTargetConfig(targetType, options) {
       clickUrlTemplate: stringOption(options, "click-url-template"),
       ...options.markdown ? { markdown: true } : {},
       ...options["skip-if-empty-body"] ? { skipIfEmptyBody: true } : {},
-      ...maps ? { maps } : {}
+      ...maps ? { maps } : {},
+      ...quietHours ? { quietHours } : {}
     };
     return config;
   }
@@ -23936,7 +24031,7 @@ async function runSubCommand(action, argv, context, log) {
       domain: s.domain,
       topics: s.topicPatterns.join(", "),
       target: s.targetType,
-      debounce: `${s.cooldownSec}s / ${s.consecutiveHits}x`,
+      debounce: `${s.cooldownSec}s(${s.cooldownScope ?? "dedupeKey"}) / ${s.consecutiveHits}x`,
       ordered: s.orderedBySubject ? "yes" : "no"
     })), ["name", "status", "domain", "topics", "target", "debounce", "ordered"]));
     return;
@@ -23971,6 +24066,7 @@ async function runSubCommand(action, argv, context, log) {
       topicPatterns,
       condition,
       cooldownSec: parseIntOption2(parsed.options, "cooldown", true),
+      cooldownScope: stringOption(parsed.options, "cooldown-scope"),
       consecutiveHits: parseIntOption2(parsed.options, "consecutive"),
       orderedBySubject: Boolean(parsed.options.ordered),
       targetType,
@@ -24010,6 +24106,9 @@ async function runSubCommand(action, argv, context, log) {
     const cooldownSec = parseIntOption2(parsed.options, "cooldown", true);
     if (cooldownSec !== void 0)
       input.cooldownSec = cooldownSec;
+    const cooldownScope = stringOption(parsed.options, "cooldown-scope");
+    if (cooldownScope)
+      input.cooldownScope = cooldownScope;
     const consecutiveHits = parseIntOption2(parsed.options, "consecutive");
     if (consecutiveHits !== void 0)
       input.consecutiveHits = consecutiveHits;
@@ -24071,7 +24170,7 @@ async function runSubCommand(action, argv, context, log) {
     log(`\u5339\u914D\u7ED3\u679C: ${result.matched ? "MATCHED" : "NOT MATCHED"} (domain=${result.domainMatched}, topic=${result.topicMatched}, condition=${result.conditionMatched})`);
     if (result.renderedNotification) {
       const n = result.renderedNotification;
-      log(`\u901A\u77E5\u6E20\u9053: ${n.channel} | \u7EA7\u522B: ${n.level}${n.skipped ? " | [SKIPPED: empty body]" : ""}`);
+      log(`\u901A\u77E5\u6E20\u9053: ${n.channel} | \u7EA7\u522B: ${n.level}${n.skipped ? " | [SKIPPED: empty body]" : ""}${n.quietHoursApplied ? ` | [QUIET HOURS: ${n.quietHoursApplied}]` : ""}`);
       if (n.title)
         log(`\u6807\u9898: ${n.title}`);
       log(`\u6B63\u6587: ${n.body}`);
@@ -24521,6 +24620,7 @@ var init_event_bus_command = __esm({
         "target-type",
         "condition",
         "cooldown",
+        "cooldown-scope",
         "consecutive",
         "max-attempts",
         "target-config",
@@ -24540,6 +24640,11 @@ var init_event_bus_command = __esm({
         "maps",
         "tags",
         "click-url-template",
+        "quiet-hours-start",
+        "quiet-hours-end",
+        "quiet-hours-mode",
+        "quiet-hours-allow-types",
+        "quiet-hours-tz-offset",
         "event-id",
         "sample-event"
       ],
@@ -24552,7 +24657,9 @@ var init_event_bus_command = __esm({
         "ordered",
         "unordered",
         "markdown",
-        "skip-if-empty-body"
+        "skip-if-empty-body",
+        "quiet-hours",
+        "no-quiet-hours"
       ]
     };
     EVENT_OPTION_SCHEMA = {

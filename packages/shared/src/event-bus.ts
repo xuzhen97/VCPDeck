@@ -26,6 +26,16 @@ export const EVENT_DELIVERY_STATUSES = [
 ] as const;
 export type EventDeliveryStatus = (typeof EVENT_DELIVERY_STATUSES)[number];
 
+export const EVENT_COOLDOWN_SCOPES = [
+	"dedupeKey",
+	"subject",
+	"subscription",
+] as const;
+export type EventCooldownScope = (typeof EVENT_COOLDOWN_SCOPES)[number];
+
+export const EVENT_QUIET_HOURS_MODES = ["suppress", "silent", "once"] as const;
+export type EventQuietHoursMode = (typeof EVENT_QUIET_HOURS_MODES)[number];
+
 export const EVENT_BUS_LIMITS = {
 	DOMAIN_MAX_LENGTH: 64,
 	TYPE_MAX_LENGTH: 128,
@@ -125,6 +135,15 @@ export interface WebhookTargetConfig {
 	timeoutMs?: number;
 }
 
+export interface NotificationQuietHoursConfig {
+	enabled: boolean;
+	start: string;
+	end: string;
+	mode: EventQuietHoursMode;
+	allowTypes?: string[];
+	timezoneOffsetMin?: number;
+}
+
 export interface NotificationTargetConfig {
 	channel?: string;
 	level?: NotificationLevel | "auto";
@@ -135,6 +154,7 @@ export interface NotificationTargetConfig {
 	markdown?: boolean;
 	maps?: Record<string, Record<string, string>>;
 	skipIfEmptyBody?: boolean;
+	quietHours?: NotificationQuietHoursConfig;
 }
 
 export type EventTargetConfig =
@@ -162,6 +182,7 @@ export interface PreviewNotificationRenderResult {
 	clickUrl?: string;
 	markdown?: boolean;
 	skipped: boolean;
+	quietHoursApplied?: "suppressed" | "silenced";
 }
 
 export interface PreviewSubscriptionResult {
@@ -223,6 +244,7 @@ export interface EventSubscriptionInfo {
 	topicPatterns: string[];
 	condition: EventCondition;
 	cooldownSec: number;
+	cooldownScope: EventCooldownScope;
 	consecutiveHits: number;
 	orderedBySubject: boolean;
 	targetType: EventTargetType;
@@ -239,6 +261,7 @@ export interface CreateEventSubscriptionInput {
 	topicPatterns: string[];
 	condition?: EventCondition;
 	cooldownSec?: number;
+	cooldownScope?: EventCooldownScope;
 	consecutiveHits?: number;
 	orderedBySubject?: boolean;
 	targetType: EventTargetType;
@@ -253,6 +276,7 @@ export interface UpdateEventSubscriptionInput {
 	topicPatterns?: string[];
 	condition?: EventCondition;
 	cooldownSec?: number;
+	cooldownScope?: EventCooldownScope;
 	consecutiveHits?: number;
 	orderedBySubject?: boolean;
 	targetConfig?: EventTargetConfig;
@@ -455,6 +479,7 @@ const TYPE_RE = /^[a-z0-9][a-z0-9._:-]{0,127}$/;
 const TOPIC_PATTERN_RE = /^[a-z0-9*][a-z0-9._:*-]{0,127}$/;
 const SUB_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const NOTIFICATION_MAP_TABLE_RE = /^[a-zA-Z0-9_-]{1,32}$/;
+const HH_MM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
 function assertPlainObject(
 	value: unknown,
@@ -522,6 +547,79 @@ export function isEventTargetType(value: unknown): value is EventTargetType {
 		typeof value === "string" &&
 		(EVENT_TARGET_TYPES as readonly string[]).includes(value)
 	);
+}
+
+export function isEventCooldownScope(
+	value: unknown,
+): value is EventCooldownScope {
+	return (
+		typeof value === "string" &&
+		(EVENT_COOLDOWN_SCOPES as readonly string[]).includes(value)
+	);
+}
+
+function parseQuietHoursConfig(
+	value: unknown,
+): NotificationQuietHoursConfig | undefined {
+	if (value === undefined || value === null) return undefined;
+	const raw = assertPlainObject(value, "targetConfig.quietHours");
+	const enabled = raw.enabled === undefined ? true : Boolean(raw.enabled);
+	const start = reqString(raw.start, "targetConfig.quietHours.start", 5, HH_MM_RE);
+	const end = reqString(raw.end, "targetConfig.quietHours.end", 5, HH_MM_RE);
+	let mode: EventQuietHoursMode = "suppress";
+	if (raw.mode !== undefined && raw.mode !== null && raw.mode !== "") {
+		if (
+			typeof raw.mode !== "string" ||
+			!(EVENT_QUIET_HOURS_MODES as readonly string[]).includes(raw.mode)
+		) {
+			throw new EventBusProtocolError(
+				`targetConfig.quietHours.mode 必须是 ${EVENT_QUIET_HOURS_MODES.join(" / ")}`,
+			);
+		}
+		mode = raw.mode as EventQuietHoursMode;
+	}
+	let allowTypes: string[] | undefined;
+	if (raw.allowTypes !== undefined && raw.allowTypes !== null) {
+		if (!Array.isArray(raw.allowTypes)) {
+			throw new EventBusProtocolError(
+				"targetConfig.quietHours.allowTypes 必须是字符串数组",
+			);
+		}
+		if (raw.allowTypes.length > EVENT_BUS_LIMITS.TOPIC_PATTERNS_MAX) {
+			throw new EventBusProtocolError(
+				`targetConfig.quietHours.allowTypes 数量不得超过 ${EVENT_BUS_LIMITS.TOPIC_PATTERNS_MAX}`,
+			);
+		}
+		const seen = new Set<string>();
+		const list: string[] = [];
+		for (const item of raw.allowTypes) {
+			const p = reqString(
+				item,
+				"targetConfig.quietHours.allowTypes[]",
+				EVENT_BUS_LIMITS.TYPE_MAX_LENGTH,
+				TOPIC_PATTERN_RE,
+			);
+			if (!seen.has(p)) {
+				seen.add(p);
+				list.push(p);
+			}
+		}
+		if (list.length > 0) allowTypes = list;
+	}
+	const timezoneOffsetMin = optInt(
+		raw.timezoneOffsetMin,
+		"targetConfig.quietHours.timezoneOffsetMin",
+		-720,
+		840,
+	);
+	return {
+		enabled,
+		start,
+		end,
+		mode,
+		...(allowTypes ? { allowTypes } : {}),
+		...(timezoneOffsetMin !== undefined ? { timezoneOffsetMin } : {}),
+	};
 }
 
 export function isEventDeliveryStatus(
@@ -773,6 +871,7 @@ export function parseTargetConfig(
 			cfg.skipIfEmptyBody === undefined
 				? undefined
 				: Boolean(cfg.skipIfEmptyBody);
+		const quietHours = parseQuietHoursConfig(cfg.quietHours);
 		let maps: Record<string, Record<string, string>> | undefined;
 		if (cfg.maps !== undefined && cfg.maps !== null) {
 			const rawMaps = assertPlainObject(cfg.maps, "targetConfig.maps");
@@ -829,6 +928,7 @@ export function parseTargetConfig(
 			...(markdown !== undefined ? { markdown } : {}),
 			...(maps ? { maps } : {}),
 			...(skipIfEmptyBody !== undefined ? { skipIfEmptyBody } : {}),
+			...(quietHours ? { quietHours } : {}),
 		};
 	}
 	// webhook
@@ -897,6 +997,15 @@ export function parseCreateEventSubscriptionInput(
 	const cooldownSec =
 		optInt(input.cooldownSec, "cooldownSec", 0, EVENT_BUS_LIMITS.COOLDOWN_SEC_MAX) ??
 		0;
+	let cooldownScope: EventCooldownScope = "dedupeKey";
+	if (input.cooldownScope !== undefined && input.cooldownScope !== null && input.cooldownScope !== "") {
+		if (!isEventCooldownScope(input.cooldownScope)) {
+			throw new EventBusProtocolError(
+				`cooldownScope 必须是 ${EVENT_COOLDOWN_SCOPES.join(" / ")}`,
+			);
+		}
+		cooldownScope = input.cooldownScope;
+	}
 	const consecutiveHits =
 		optInt(
 			input.consecutiveHits,
@@ -926,6 +1035,7 @@ export function parseCreateEventSubscriptionInput(
 		topicPatterns,
 		condition,
 		cooldownSec,
+		cooldownScope,
 		consecutiveHits,
 		orderedBySubject,
 		targetType: input.targetType,
@@ -972,6 +1082,14 @@ export function parseUpdateEventSubscriptionInput(
 			0,
 			EVENT_BUS_LIMITS.COOLDOWN_SEC_MAX,
 		);
+	}
+	if (input.cooldownScope !== undefined) {
+		if (!isEventCooldownScope(input.cooldownScope)) {
+			throw new EventBusProtocolError(
+				`cooldownScope 必须是 ${EVENT_COOLDOWN_SCOPES.join(" / ")}`,
+			);
+		}
+		out.cooldownScope = input.cooldownScope;
 	}
 	if (input.consecutiveHits !== undefined) {
 		out.consecutiveHits = optInt(

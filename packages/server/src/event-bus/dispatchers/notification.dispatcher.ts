@@ -2,11 +2,15 @@ import { Inject, Injectable } from "@nestjs/common";
 import type {
 	DomainEventInfo,
 	NotificationLevel,
+	NotificationQuietHoursConfig,
 	NotificationTargetConfig,
 	PreviewNotificationRenderResult,
 } from "@vcpdeck/shared";
 import { NotificationService } from "../../notification/notification.service.js";
-import { renderNotificationTemplate } from "../event-matcher.js";
+import {
+	matchAnyTopic,
+	renderNotificationTemplate,
+} from "../event-matcher.js";
 
 export interface NotificationDispatchResult {
 	ok: boolean;
@@ -45,11 +49,66 @@ function sanitizeHttpUrl(raw: string): string | undefined {
 	}
 }
 
+function parseHhMmToMinutes(raw: string): number | null {
+	const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(raw.trim());
+	if (!m) return null;
+	return Number(m[1]) * 60 + Number(m[2]);
+}
+
+export function getActiveQuietHoursWindowStart(
+	quietHours?: NotificationQuietHoursConfig,
+	now = new Date(),
+): Date | null {
+	if (!quietHours?.enabled) return null;
+	const startMin = parseHhMmToMinutes(quietHours.start);
+	const endMin = parseHhMmToMinutes(quietHours.end);
+	if (startMin === null || endMin === null || startMin === endMin) return null;
+	const startH = Math.floor(startMin / 60);
+	const startM = startMin % 60;
+	if (typeof quietHours.timezoneOffsetMin === "number") {
+		const offsetMs = quietHours.timezoneOffsetMin * 60_000;
+		const shifted = new Date(now.getTime() + offsetMs);
+		const curMin = shifted.getUTCHours() * 60 + shifted.getUTCMinutes();
+		const inWindow = startMin < endMin ? curMin >= startMin && curMin < endMin : curMin >= startMin || curMin < endMin;
+		if (!inWindow) return null;
+		const baseUtcMs = Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate(), startH, startM, 0, 0);
+		const windowShiftedMs = startMin > endMin && curMin < endMin ? baseUtcMs - 86_400_000 : baseUtcMs;
+		return new Date(windowShiftedMs - offsetMs);
+	}
+	const curMin = now.getHours() * 60 + now.getMinutes();
+	const inWindow = startMin < endMin ? curMin >= startMin && curMin < endMin : curMin >= startMin || curMin < endMin;
+	if (!inWindow) return null;
+	const dt = new Date(now.getFullYear(), now.getMonth(), now.getDate(), startH, startM, 0, 0);
+	if (startMin > endMin && curMin < endMin) dt.setDate(dt.getDate() - 1);
+	return dt;
+}
+
+export function evaluateQuietHours(
+	event: DomainEventInfo,
+	quietHours?: NotificationQuietHoursConfig,
+	now = new Date(),
+): "suppressed" | "silenced" | undefined {
+	const windowStart = getActiveQuietHoursWindowStart(quietHours, now);
+	if (!windowStart || !quietHours) return undefined;
+	const hasAllowTypes = Boolean(quietHours.allowTypes && quietHours.allowTypes.length > 0);
+	const typeAllowed = hasAllowTypes ? matchAnyTopic(quietHours.allowTypes!, event.type) : false;
+	if (quietHours.mode === "once") {
+		if (hasAllowTypes && !typeAllowed) return "suppressed";
+		return undefined;
+	}
+	if (typeAllowed) return undefined;
+	return quietHours.mode === "silent" ? "silenced" : "suppressed";
+}
+
 export function renderNotificationPreview(
 	event: DomainEventInfo,
 	config: NotificationTargetConfig,
+	now = new Date(),
 ): PreviewNotificationRenderResult {
-	const level = resolveNotificationLevel(config.level, event.severity);
+	const quietHoursApplied = evaluateQuietHours(event, config.quietHours, now);
+	const baseLevel = resolveNotificationLevel(config.level, event.severity);
+	const level: NotificationLevel =
+		quietHoursApplied === "silenced" ? "info" : baseLevel;
 	const title = config.titleTemplate
 		? renderNotificationTemplate(config.titleTemplate, event, config.maps).trim() ||
 			undefined
@@ -73,7 +132,8 @@ export function renderNotificationPreview(
 				renderNotificationTemplate(config.clickUrlTemplate, event, config.maps),
 			)
 		: undefined;
-	const skipped = Boolean(config.skipIfEmptyBody && body.trim() === "");
+	const emptyBodySkipped = Boolean(config.skipIfEmptyBody && body.trim() === "");
+	const skipped = emptyBodySkipped || quietHoursApplied === "suppressed";
 
 	return {
 		channel: config.channel?.trim() || "(default)",
@@ -84,6 +144,7 @@ export function renderNotificationPreview(
 		...(clickUrl ? { clickUrl } : {}),
 		...(config.markdown !== undefined ? { markdown: config.markdown } : {}),
 		skipped,
+		...(quietHoursApplied ? { quietHoursApplied } : {}),
 	};
 }
 
@@ -97,8 +158,9 @@ export class NotificationDispatcher {
 	render(
 		event: DomainEventInfo,
 		config: NotificationTargetConfig,
+		now = new Date(),
 	): PreviewNotificationRenderResult {
-		return renderNotificationPreview(event, config);
+		return renderNotificationPreview(event, config, now);
 	}
 
 	async dispatch(
@@ -106,8 +168,15 @@ export class NotificationDispatcher {
 		_subscriptionName: string,
 		event: DomainEventInfo,
 		config: NotificationTargetConfig,
+		now = new Date(),
 	): Promise<NotificationDispatchResult> {
-		const rendered = this.render(event, config);
+		const rendered = this.render(event, config, now);
+		if (rendered.quietHoursApplied === "suppressed") {
+			return {
+				ok: true,
+				summary: "suppressed: quiet hours",
+			};
+		}
 		if (rendered.skipped) {
 			return {
 				ok: true,
@@ -137,9 +206,13 @@ export class NotificationDispatcher {
 				{ source: "event-bus" },
 			);
 			if (res.ok) {
+				const suffix =
+					rendered.quietHoursApplied === "silenced"
+						? " [quiet-hours:silenced]"
+						: "";
 				return {
 					ok: true,
-					summary: `Notification sent via ${res.channelSlug} (log:${res.logId})`,
+					summary: `Notification sent via ${res.channelSlug} (log:${res.logId})${suffix}`,
 				};
 			}
 			return {

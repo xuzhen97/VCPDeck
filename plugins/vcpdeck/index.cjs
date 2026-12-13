@@ -32,7 +32,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.41.0";
+    exports2.VERSION = "0.42.0";
   }
 });
 
@@ -7631,9 +7631,10 @@ var require_event_bus = __commonJS({
   "../shared/dist/event-bus.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
-    exports2.EVENT_CATALOG_TARGET_TYPES = exports2.EVENT_PROBE_CLIENT_SCOPES = exports2.EventBusProtocolError = exports2.EVENT_BUS_ERROR_CODES = exports2.EVENT_BUS_LIMITS = exports2.EVENT_DELIVERY_STATUSES = exports2.EVENT_TARGET_TYPES = exports2.EVENT_SEVERITIES = void 0;
+    exports2.EVENT_CATALOG_TARGET_TYPES = exports2.EVENT_PROBE_CLIENT_SCOPES = exports2.EventBusProtocolError = exports2.EVENT_BUS_ERROR_CODES = exports2.EVENT_BUS_LIMITS = exports2.EVENT_QUIET_HOURS_MODES = exports2.EVENT_COOLDOWN_SCOPES = exports2.EVENT_DELIVERY_STATUSES = exports2.EVENT_TARGET_TYPES = exports2.EVENT_SEVERITIES = void 0;
     exports2.isEventSeverity = isEventSeverity;
     exports2.isEventTargetType = isEventTargetType;
+    exports2.isEventCooldownScope = isEventCooldownScope;
     exports2.isEventDeliveryStatus = isEventDeliveryStatus;
     exports2.parsePublishEventInput = parsePublishEventInput;
     exports2.parseTargetConfig = parseTargetConfig;
@@ -7664,6 +7665,12 @@ var require_event_bus = __commonJS({
       "failed",
       "dead"
     ];
+    exports2.EVENT_COOLDOWN_SCOPES = [
+      "dedupeKey",
+      "subject",
+      "subscription"
+    ];
+    exports2.EVENT_QUIET_HOURS_MODES = ["suppress", "silent", "once"];
     exports2.EVENT_BUS_LIMITS = {
       DOMAIN_MAX_LENGTH: 64,
       TYPE_MAX_LENGTH: 128,
@@ -7725,6 +7732,7 @@ var require_event_bus = __commonJS({
     var TOPIC_PATTERN_RE = /^[a-z0-9*][a-z0-9._:*-]{0,127}$/;
     var SUB_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
     var NOTIFICATION_MAP_TABLE_RE = /^[a-zA-Z0-9_-]{1,32}$/;
+    var HH_MM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
     function assertPlainObject(value, label) {
       if (!value || typeof value !== "object" || Array.isArray(value)) {
         throw new EventBusProtocolError(`${label} \u5FC5\u987B\u662F JSON \u5BF9\u8C61`);
@@ -7762,6 +7770,53 @@ var require_event_bus = __commonJS({
     }
     function isEventTargetType(value) {
       return typeof value === "string" && exports2.EVENT_TARGET_TYPES.includes(value);
+    }
+    function isEventCooldownScope(value) {
+      return typeof value === "string" && exports2.EVENT_COOLDOWN_SCOPES.includes(value);
+    }
+    function parseQuietHoursConfig(value) {
+      if (value === void 0 || value === null)
+        return void 0;
+      const raw = assertPlainObject(value, "targetConfig.quietHours");
+      const enabled = raw.enabled === void 0 ? true : Boolean(raw.enabled);
+      const start = reqString(raw.start, "targetConfig.quietHours.start", 5, HH_MM_RE);
+      const end = reqString(raw.end, "targetConfig.quietHours.end", 5, HH_MM_RE);
+      let mode = "suppress";
+      if (raw.mode !== void 0 && raw.mode !== null && raw.mode !== "") {
+        if (typeof raw.mode !== "string" || !exports2.EVENT_QUIET_HOURS_MODES.includes(raw.mode)) {
+          throw new EventBusProtocolError(`targetConfig.quietHours.mode \u5FC5\u987B\u662F ${exports2.EVENT_QUIET_HOURS_MODES.join(" / ")}`);
+        }
+        mode = raw.mode;
+      }
+      let allowTypes;
+      if (raw.allowTypes !== void 0 && raw.allowTypes !== null) {
+        if (!Array.isArray(raw.allowTypes)) {
+          throw new EventBusProtocolError("targetConfig.quietHours.allowTypes \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6570\u7EC4");
+        }
+        if (raw.allowTypes.length > exports2.EVENT_BUS_LIMITS.TOPIC_PATTERNS_MAX) {
+          throw new EventBusProtocolError(`targetConfig.quietHours.allowTypes \u6570\u91CF\u4E0D\u5F97\u8D85\u8FC7 ${exports2.EVENT_BUS_LIMITS.TOPIC_PATTERNS_MAX}`);
+        }
+        const seen = /* @__PURE__ */ new Set();
+        const list = [];
+        for (const item of raw.allowTypes) {
+          const p = reqString(item, "targetConfig.quietHours.allowTypes[]", exports2.EVENT_BUS_LIMITS.TYPE_MAX_LENGTH, TOPIC_PATTERN_RE);
+          if (!seen.has(p)) {
+            seen.add(p);
+            list.push(p);
+          }
+        }
+        if (list.length > 0)
+          allowTypes = list;
+      }
+      const timezoneOffsetMin = optInt(raw.timezoneOffsetMin, "targetConfig.quietHours.timezoneOffsetMin", -720, 840);
+      return {
+        enabled,
+        start,
+        end,
+        mode,
+        ...allowTypes ? { allowTypes } : {},
+        ...timezoneOffsetMin !== void 0 ? { timezoneOffsetMin } : {}
+      };
     }
     function isEventDeliveryStatus(value) {
       return typeof value === "string" && exports2.EVENT_DELIVERY_STATUSES.includes(value);
@@ -7912,6 +7967,7 @@ var require_event_bus = __commonJS({
         const clickUrlTemplate = optString(cfg.clickUrlTemplate, "targetConfig.clickUrlTemplate", exports2.EVENT_BUS_LIMITS.NOTIFICATION_CLICK_URL_TEMPLATE_MAX_LENGTH);
         const markdown = cfg.markdown === void 0 ? void 0 : Boolean(cfg.markdown);
         const skipIfEmptyBody = cfg.skipIfEmptyBody === void 0 ? void 0 : Boolean(cfg.skipIfEmptyBody);
+        const quietHours = parseQuietHoursConfig(cfg.quietHours);
         let maps;
         if (cfg.maps !== void 0 && cfg.maps !== null) {
           const rawMaps = assertPlainObject(cfg.maps, "targetConfig.maps");
@@ -7951,7 +8007,8 @@ var require_event_bus = __commonJS({
           ...clickUrlTemplate ? { clickUrlTemplate } : {},
           ...markdown !== void 0 ? { markdown } : {},
           ...maps ? { maps } : {},
-          ...skipIfEmptyBody !== void 0 ? { skipIfEmptyBody } : {}
+          ...skipIfEmptyBody !== void 0 ? { skipIfEmptyBody } : {},
+          ...quietHours ? { quietHours } : {}
         };
       }
       const url = reqString(cfg.url, "targetConfig.url", 2048);
@@ -7994,6 +8051,13 @@ var require_event_bus = __commonJS({
       const topicPatterns = parseTopicPatterns(input.topicPatterns);
       const condition = parseCondition(input.condition);
       const cooldownSec = optInt(input.cooldownSec, "cooldownSec", 0, exports2.EVENT_BUS_LIMITS.COOLDOWN_SEC_MAX) ?? 0;
+      let cooldownScope = "dedupeKey";
+      if (input.cooldownScope !== void 0 && input.cooldownScope !== null && input.cooldownScope !== "") {
+        if (!isEventCooldownScope(input.cooldownScope)) {
+          throw new EventBusProtocolError(`cooldownScope \u5FC5\u987B\u662F ${exports2.EVENT_COOLDOWN_SCOPES.join(" / ")}`);
+        }
+        cooldownScope = input.cooldownScope;
+      }
       const consecutiveHits = optInt(input.consecutiveHits, "consecutiveHits", 1, exports2.EVENT_BUS_LIMITS.CONSECUTIVE_HITS_MAX) ?? 1;
       const maxAttempts = optInt(input.maxAttempts, "maxAttempts", exports2.EVENT_BUS_LIMITS.MAX_ATTEMPTS_MIN, exports2.EVENT_BUS_LIMITS.MAX_ATTEMPTS_MAX) ?? 5;
       const enabled = input.enabled === void 0 ? true : Boolean(input.enabled);
@@ -8006,6 +8070,7 @@ var require_event_bus = __commonJS({
         topicPatterns,
         condition,
         cooldownSec,
+        cooldownScope,
         consecutiveHits,
         orderedBySubject,
         targetType: input.targetType,
@@ -8033,6 +8098,12 @@ var require_event_bus = __commonJS({
       }
       if (input.cooldownSec !== void 0) {
         out.cooldownSec = optInt(input.cooldownSec, "cooldownSec", 0, exports2.EVENT_BUS_LIMITS.COOLDOWN_SEC_MAX);
+      }
+      if (input.cooldownScope !== void 0) {
+        if (!isEventCooldownScope(input.cooldownScope)) {
+          throw new EventBusProtocolError(`cooldownScope \u5FC5\u987B\u662F ${exports2.EVENT_COOLDOWN_SCOPES.join(" / ")}`);
+        }
+        out.cooldownScope = input.cooldownScope;
       }
       if (input.consecutiveHits !== void 0) {
         out.consecutiveHits = optInt(input.consecutiveHits, "consecutiveHits", 1, exports2.EVENT_BUS_LIMITS.CONSECUTIVE_HITS_MAX);

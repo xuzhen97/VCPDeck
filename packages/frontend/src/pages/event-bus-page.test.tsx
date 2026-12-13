@@ -533,12 +533,14 @@ describe("EventBusPage", () => {
 			expect.objectContaining({
 				name: "lan-device-presence",
 				domain: "network",
+				cooldownSec: 300,
+				cooldownScope: "subject",
 				targetType: "notification",
-				targetConfig: expect.objectContaining({
-					maps: expect.objectContaining({
-						person: expect.objectContaining({ "aa:bb:cc:dd:ee:01": "张三" }),
-					}),
-				}),
+                targetConfig: expect.objectContaining({
+                    maps: expect.objectContaining({
+                        person: expect.objectContaining({ "aa:bb:cc:dd:ee:01": "张三" }),
+                    }),
+                }),
 			}),
 		);
 	});

@@ -605,7 +605,7 @@ PUT    /api/event-bus/catalog/annotations        # 更新或清空 domain / sour
 - **A2A 防环熔断**：`a2a_agent` 订阅在 `event.hopCount >= 3` 时拒绝派发并标记失败，避免 Agent 自激死循环；
 - **内置系统探针**：`EventProbesService` 支持总开关/分项开关（上下线、CPU、内存、磁盘）、动态阈值、小盘/忽略挂载点过滤（按 `clientId:mount` 独立跟踪状态）与按机白/黑名单（`all` / `whitelist` / `blacklist`），持续超标采用边沿触发 + 滞回恢复 + 冷却抑制，回落正常值时发出 `*.recovered` 并归零对应 `dedupeKey` 的连续命中计数；
 - **通知消费端与模板预览（[ADR-0082](./adr/0082-event-bus-notification-consumer.md)）**：`targetType="notification"` 复用 `EventDeliveryWorker` 退避重试、冷却防抖与死信队列，经 `NotificationDispatcher` 调用 `NotificationService.send(..., { source: "event-bus" })`；支持 `inIgnoreCase` 大小写无关条件匹配、`maps` 字典查表、零依赖无 `eval` 模板引擎（`??` 回退链、`lower`/`upper`/`trim`/`map:<tableName>`/`duration`/`time` 管道与 `{{#if}}...{{else}}...{{/if}}` 条件块）及 `POST /api/event-bus/subscriptions/preview` Dry-Run 预览；
-- **内建 MCP 工具**：`builtin://vcpdeck` 暴露 `emit_event`、`pull_events`、`ack_event`、`nack_event`、`list_events` 五个工具（内置总数 `78` → `83`）。完整架构决策见 [ADR-0080](./adr/0080-domain-event-bus.md)。
+- **主轴防抖与静默时段（[ADR-0083](./adr/0083-event-bus-debounce-quiet-hours.md)）**：`EventSubscription` 新增 `cooldownScope`（`"dedupeKey" | "subject" | "subscription"`）；`NotificationTargetConfig.quietHours` 支持跨午夜 `HH:mm` 窗口（`suppress` 抑制、`silent` 降级 `level="info"` 或 `once` 窗口内每主题仅推 1 次）、`allowTypes` 白名单与显式 `timezoneOffsetMin`，并在预览响应返回 `quietHoursApplied`；
 
 ### 8.13 统一消息通知系统协议（`/api/notifications/*` + 内建 MCP 工具）
 

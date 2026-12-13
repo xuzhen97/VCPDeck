@@ -12,7 +12,11 @@ import type {
 } from "@vcpdeck/shared";
 import { PrismaService } from "../prisma/prisma.service.js";
 import { A2aDispatcher } from "./dispatchers/a2a.dispatcher.js";
-import { NotificationDispatcher } from "./dispatchers/notification.dispatcher.js";
+import {
+	NotificationDispatcher,
+	getActiveQuietHoursWindowStart,
+} from "./dispatchers/notification.dispatcher.js";
+import { matchAnyTopic } from "./event-matcher.js";
 import { WebhookDispatcher } from "./dispatchers/webhook.dispatcher.js";
 import {
 	EventBusService,
@@ -224,15 +228,23 @@ export class EventDeliveryWorker implements OnModuleInit, OnModuleDestroy {
 			if (!this.notificationDispatcher) {
 				errorMsg = "NotificationDispatcher not available";
 			} else {
-				const res = await this.notificationDispatcher.dispatch(
-					item.id,
-					sub.name,
-					event,
-					sub.targetConfig as NotificationTargetConfig,
-				);
-				ok = res.ok;
-				summary = res.summary;
-				errorMsg = res.error;
+				const notifConfig = sub.targetConfig as NotificationTargetConfig;
+				let suppressedOnce = false;
+				if (notifConfig.quietHours?.mode === "once") {
+					const windowStart = getActiveQuietHoursWindowStart(notifConfig.quietHours, now);
+					const allowTypes = notifConfig.quietHours.allowTypes;
+					const typeAllowed = !allowTypes || allowTypes.length === 0 || matchAnyTopic(allowTypes, event.type);
+					if (windowStart && typeAllowed) {
+						const alreadySent = await this.prisma.eventDelivery.findFirst({ where: { subscriptionId: sub.id, id: { not: item.id }, status: "acked", ackedAt: { gte: windowStart }, NOT: { responseSummary: { startsWith: "suppressed:" } }, ...(sub.cooldownScope === "subject" ? { event: { subject: event.subject ?? null } } : {}) }, select: { id: true } });
+						if (alreadySent) { ok = true; summary = "suppressed: quiet hours (once per window)"; suppressedOnce = true; }
+					}
+				}
+				if (!suppressedOnce) {
+					const res = await this.notificationDispatcher.dispatch(item.id, sub.name, event, notifConfig, now);
+					ok = res.ok;
+					summary = res.summary;
+					errorMsg = res.error;
+				}
 			}
 		} else {
 			errorMsg = `Unsupported push targetType: ${item.targetType}`;
@@ -243,7 +255,7 @@ export class EventDeliveryWorker implements OnModuleInit, OnModuleDestroy {
 				where: { id: item.id },
 				data: {
 					status: "acked",
-					ackedAt: new Date(),
+					ackedAt: now,
 					nextRetryAt: null,
 					taskId: taskId ?? null,
 					responseSummary: summary ?? null,

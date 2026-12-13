@@ -7,10 +7,12 @@ import {
 	type EventBusCatalog,
 	type EventCatalogTargetType,
 	type EventCondition,
+	type EventCooldownScope,
 	type EventDeliveryInfo,
 	type EventDeliveryStatus,
 	type EventProbeClientScope,
 	type EventProbeConfig,
+	type EventQuietHoursMode,
 	type EventSeverity,
 	type EventSubscriptionInfo,
 	type EventTargetType,
@@ -140,6 +142,7 @@ interface NotificationPreset {
 	domain: string;
 	topicPatterns: string;
 	cooldownSec: string;
+	cooldownScope?: EventCooldownScope;
 	condition?: EventCondition;
 	targetConfig: NotificationTargetConfig;
 }
@@ -151,7 +154,8 @@ const NOTIFICATION_PRESETS: NotificationPreset[] = [
 		name: "lan-device-presence",
 		domain: "network",
 		topicPatterns: "lan.device.*",
-		cooldownSec: "30",
+		cooldownSec: "300",
+		cooldownScope: "subject",
 		condition: {
 			"payload.mac": {
 				inIgnoreCase: ["aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02"],
@@ -167,6 +171,14 @@ const NOTIFICATION_PRESETS: NotificationPreset[] = [
 			tags: ["house", "lan"],
 			markdown: true,
 			skipIfEmptyBody: true,
+			quietHours: {
+				enabled: false,
+				start: "22:00",
+				end: "08:00",
+				mode: "once",
+				allowTypes: ["lan.device.offline"],
+				timezoneOffsetMin: 480,
+			},
 			maps: {
 				person: {
 					"aa:bb:cc:dd:ee:01": "张三",
@@ -391,6 +403,8 @@ export function EventBusPage() {
 		"处理事件 {{event.domain}}/{{event.type}}: {{event.payloadJson}}",
 	);
 	const [subCooldown, setSubCooldown] = useState("0");
+	const [subCooldownScope, setSubCooldownScope] =
+		useState<EventCooldownScope>("dedupeKey");
 	const [subConsecutive, setSubConsecutive] = useState("1");
 	const [subOrdered, setSubOrdered] = useState(false);
 	const [subConditionJson, setSubConditionJson] = useState("");
@@ -406,6 +420,13 @@ export function EventBusPage() {
 	const [subNotifClickUrl, setSubNotifClickUrl] = useState("");
 	const [subNotifMarkdown, setSubNotifMarkdown] = useState(true);
 	const [subNotifSkipEmpty, setSubNotifSkipEmpty] = useState(true);
+	const [subQuietEnabled, setSubQuietEnabled] = useState(false);
+	const [subQuietStart, setSubQuietStart] = useState("23:00");
+	const [subQuietEnd, setSubQuietEnd] = useState("07:30");
+	const [subQuietMode, setSubQuietMode] =
+		useState<EventQuietHoursMode>("suppress");
+	const [subQuietAllowTypes, setSubQuietAllowTypes] = useState("");
+	const [subQuietTzOffset, setSubQuietTzOffset] = useState("480");
 	const [subNotifMapTables, setSubNotifMapTables] = useState<MapTableDraft[]>(
 		[],
 	);
@@ -714,6 +735,11 @@ export function EventBusPage() {
 				.map((s) => s.trim())
 				.filter(Boolean);
 			const maps = resolveSubMaps();
+			const quietAllowTypes = subQuietAllowTypes
+				.split(/[,，]/)
+				.map((s) => s.trim())
+				.filter(Boolean);
+			const parsedTzOffset = Number.parseInt(subQuietTzOffset, 10);
 			return {
 				...(subNotifChannel.trim() ? { channel: subNotifChannel.trim() } : {}),
 				level: subNotifLevel,
@@ -726,6 +752,22 @@ export function EventBusPage() {
 				markdown: subNotifMarkdown,
 				skipIfEmptyBody: subNotifSkipEmpty,
 				...(maps ? { maps } : {}),
+				...(subQuietEnabled
+					? {
+							quietHours: {
+								enabled: true,
+								start: subQuietStart.trim() || "23:00",
+								end: subQuietEnd.trim() || "07:30",
+								mode: subQuietMode,
+								...(quietAllowTypes.length > 0
+									? { allowTypes: quietAllowTypes }
+									: {}),
+								...(Number.isInteger(parsedTzOffset)
+									? { timezoneOffsetMin: parsedTzOffset }
+									: {}),
+							},
+						}
+					: {}),
 			};
 		}
 		return { leaseSec: 60 };
@@ -737,6 +779,14 @@ export function EventBusPage() {
 		setSubDomain(preset.domain);
 		setSubTopics(preset.topicPatterns);
 		setSubCooldown(preset.cooldownSec);
+		setSubCooldownScope(preset.cooldownScope ?? "dedupeKey");
+		const qh = preset.targetConfig.quietHours;
+		setSubQuietEnabled(Boolean(qh?.enabled));
+		setSubQuietStart(qh?.start ?? "23:00");
+		setSubQuietEnd(qh?.end ?? "07:30");
+		setSubQuietMode(qh?.mode ?? "suppress");
+		setSubQuietAllowTypes((qh?.allowTypes ?? []).join(", "));
+		setSubQuietTzOffset(String(qh?.timezoneOffsetMin ?? 480));
 		setSubConditionJson(
 			preset.condition ? JSON.stringify(preset.condition, null, 2) : "",
 		);
@@ -823,13 +873,13 @@ export function EventBusPage() {
 				.filter(Boolean);
 			const condition = parseSubCondition();
 			const targetConfig = buildTargetConfig();
-
 			await sdk.eventBus.createSubscription({
 				name: subName.trim(),
 				domain: subDomain.trim() || "default",
 				topicPatterns: topics,
 				...(condition ? { condition } : {}),
 				cooldownSec: Number.parseInt(subCooldown, 10) || 0,
+				cooldownScope: subCooldownScope,
 				consecutiveHits: Number.parseInt(subConsecutive, 10) || 1,
 				orderedBySubject: subOrdered,
 				targetType: subTargetType,
@@ -1816,6 +1866,96 @@ export function EventBusPage() {
 														正文为空时跳过发送（skipIfEmptyBody）
 													</label>
 												</div>
+												<div className="space-y-2 rounded-md border bg-background/60 p-2.5 sm:col-span-2">
+													<label className="flex items-center gap-2 text-xs font-medium">
+														<input
+															id="sub-quiet-enabled"
+															type="checkbox"
+															checked={subQuietEnabled}
+															onChange={(e) =>
+																setSubQuietEnabled(e.target.checked)
+															}
+														/>
+														启用夜间静默时段（quietHours）
+													</label>
+													{subQuietEnabled && (
+														<div className="grid gap-2 sm:grid-cols-3">
+															<div className="space-y-1">
+																<Label htmlFor="sub-quiet-start">开始时间</Label>
+																<Input
+																	id="sub-quiet-start"
+																	value={subQuietStart}
+																	onChange={(e) =>
+																		setSubQuietStart(e.target.value)
+																	}
+																	placeholder="23:00"
+																/>
+															</div>
+															<div className="space-y-1">
+																<Label htmlFor="sub-quiet-end">结束时间</Label>
+																<Input
+																	id="sub-quiet-end"
+																	value={subQuietEnd}
+																	onChange={(e) =>
+																		setSubQuietEnd(e.target.value)
+																	}
+																	placeholder="07:30"
+																/>
+															</div>
+															<div className="space-y-1">
+																<Label htmlFor="sub-quiet-mode">静默模式</Label>
+																<select
+																	id="sub-quiet-mode"
+																	className="h-9 w-full rounded-md border bg-background px-2 text-xs"
+																	value={subQuietMode}
+																	onChange={(e) =>
+																		setSubQuietMode(
+																			e.target.value as EventQuietHoursMode,
+																		)
+																	}
+																>
+																	<option value="suppress">
+																		suppress（直接静默不推送）
+																	</option>
+																	<option value="silent">
+																		silent（降级 min 级别推送）
+																	</option>
+																	<option value="once">
+																		once（窗口内仅推 1 次）
+																	</option>
+																</select>
+															</div>
+															<div className="space-y-1 sm:col-span-2">
+																<Label htmlFor="sub-quiet-allow-types">
+																	白名单主题（allowTypes，逗号分隔，可选）
+																</Label>
+																<Input
+																	id="sub-quiet-allow-types"
+																	value={subQuietAllowTypes}
+																	onChange={(e) =>
+																		setSubQuietAllowTypes(e.target.value)
+																	}
+																	placeholder="lan.device.online"
+																/>
+															</div>
+															<div className="space-y-1">
+																<Label htmlFor="sub-quiet-tz-offset">
+																	时区偏移（分钟，480=UTC+8）
+																</Label>
+																<Input
+																	id="sub-quiet-tz-offset"
+																	type="number"
+																	min={-720}
+																	max={840}
+																	value={subQuietTzOffset}
+																	onChange={(e) =>
+																		setSubQuietTzOffset(e.target.value)
+																	}
+																/>
+															</div>
+														</div>
+													)}
+												</div>
 											</div>
 
 											<div className="space-y-2 border-t pt-3">
@@ -2150,6 +2290,16 @@ export function EventBusPage() {
 																			已触发空正文跳过
 																		</span>
 																	)}
+																	{previewResult.renderedNotification
+																		.quietHoursApplied && (
+																		<span className="text-amber-600">
+																			夜间静默：
+																			{previewResult.renderedNotification
+																				.quietHoursApplied === "suppressed"
+																				? "已静默抑制"
+																				: "已降级无声通知"}
+																		</span>
+																	)}
 																</div>
 																{previewResult.renderedNotification.title && (
 																	<div className="font-semibold">
@@ -2175,6 +2325,27 @@ export function EventBusPage() {
 											value={subCooldown}
 											onChange={(e) => setSubCooldown(e.target.value)}
 										/>
+									</div>
+									<div className="space-y-1">
+										<Label htmlFor="sub-cooldown-scope">
+											冷却作用域（cooldownScope）
+										</Label>
+										<select
+											id="sub-cooldown-scope"
+											className="h-9 w-full rounded-md border bg-background px-3 text-sm"
+											value={subCooldownScope}
+											onChange={(e) =>
+												setSubCooldownScope(e.target.value as EventCooldownScope)
+											}
+										>
+											<option value="dedupeKey">dedupeKey（按事件去重键）</option>
+											<option value="subject">
+												subject（同主体防抖，抑制上下线对偶抖动）
+											</option>
+											<option value="subscription">
+												subscription（整条订阅全局冷却）
+											</option>
+										</select>
 									</div>
 									<div className="space-y-1">
 										<Label htmlFor="sub-consecutive">
@@ -2249,6 +2420,10 @@ export function EventBusPage() {
 																" · " +
 																((sub.targetConfig as NotificationTargetConfig)
 																	?.level ?? "auto")}
+															{(sub.targetConfig as NotificationTargetConfig)
+																?.quietHours?.enabled
+																? ` · quiet=${(sub.targetConfig as NotificationTargetConfig).quietHours?.start}-${(sub.targetConfig as NotificationTargetConfig).quietHours?.end}(${(sub.targetConfig as NotificationTargetConfig).quietHours?.mode})`
+																: ""}
 														</span>
 													)}
 													{sub.orderedBySubject && (
@@ -2259,7 +2434,9 @@ export function EventBusPage() {
 												</div>
 												<div className="font-mono text-xs text-muted-foreground">
 													topics: {sub.topicPatterns.join(", ")} · cooldown=
-													{sub.cooldownSec}s · hits={sub.consecutiveHits}x
+													{sub.cooldownSec}s({sub.cooldownScope ?? "dedupeKey"})
+													{" "}
+													· hits={sub.consecutiveHits}x
 												</div>
 											</div>
 											<div className="flex items-center gap-2">

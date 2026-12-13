@@ -435,3 +435,4 @@ shared  ←  sdk  ←  frontend
 - [ADR-0080：统一领域事件总线](./adr/0080-domain-event-bus.md) — SQLite 四表持久事件流、业务区（domain）隔离与分层主题通配、三轨消费（A2A / Pull 队列 / Webhook）、冷却防抖/连击归零、按主体保序与防环熔断
 - [ADR-0081：统一消息通知系统](./adr/0081-notification-system.md) — 渠道无关 Provider/Adapter 抽象、V1 `ntfy` JSON Publish 适配器、独立根密钥（`data/notification/root.key`）AES-256-GCM 凭据托管、出站代理复用、REST/MCP/SDK/CLI/UI 全栈入口及与 `event-bus` 解耦边界
 - [ADR-0082：领域事件总线接入通知系统消费端](./adr/0082-event-bus-notification-consumer.md) — 零新增表复用 `EventSubscription(targetType="notification")`、`NotificationDispatcher` 桥接 `NotificationService`、`inIgnoreCase` 条件匹配、零依赖模板引擎与 `maps` 查表映射、`POST /api/event-bus/subscriptions/preview` Dry-Run 预览及前端预设模板
+- [ADR-0083：领域事件总线主轴防抖与静默时段](./adr/0083-event-bus-debounce-quiet-hours.md) — `cooldownScope` 主轴冷却与 `NotificationTargetConfig.quietHours` 跨午夜免打扰（`suppress` / `silent` / `once` 与 `allowTypes` 白名单）

@@ -911,4 +911,39 @@ describe("EventBusService & Dispatchers", () => {
 		expect(dels.data[0].attempts).toBe(2);
 		expect(dels.data[0].lastError).toContain("ntfy unreachable");
 	});
+
+	it("supports cooldownScope (subject/subscription) to suppress paired online/offline flip-flop", async () => {
+		// cooldownScope="subject" suppresses paired online/offline flip-flop on same subject, but allows other subjects
+		await bus.createSubscription({
+			name: "subject-cooldown",
+			domain: "network",
+			topicPatterns: ["lan.device.*"],
+			cooldownSec: 300,
+			cooldownScope: "subject",
+			targetType: "pull_queue",
+			targetConfig: { leaseSec: 60 },
+		});
+
+		const t0 = new Date("2026-12-12T10:00:00.000Z");
+		const r1 = await bus.publish(
+			{ domain: "network", type: "lan.device.online", source: "gw", subject: "mac:aa" },
+			ADMIN_ACTOR,
+			t0,
+		);
+		expect(r1.createdDeliveries).toBe(1);
+
+		const r2 = await bus.publish(
+			{ domain: "network", type: "lan.device.offline", source: "gw", subject: "mac:aa" },
+			ADMIN_ACTOR,
+			new Date(t0.getTime() + 60_000),
+		);
+		expect(r2.createdDeliveries).toBe(0);
+
+		const r3 = await bus.publish(
+			{ domain: "network", type: "lan.device.offline", source: "gw", subject: "mac:bb" },
+			ADMIN_ACTOR,
+			new Date(t0.getTime() + 60_000),
+		);
+		expect(r3.createdDeliveries).toBe(1);
+	});
 });

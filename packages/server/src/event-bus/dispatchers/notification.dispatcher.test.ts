@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { NotificationService } from "../../notification/notification.service.js";
 import {
 	NotificationDispatcher,
+	getActiveQuietHoursWindowStart,
 	renderNotificationPreview,
 	resolveNotificationLevel,
 } from "./notification.dispatcher.js";
@@ -135,5 +136,94 @@ describe("NotificationDispatcher", () => {
 			bodyTemplate: "hello",
 		});
 		expect(failed).toEqual({ ok: false, error: "upstream 502" });
+	});
+
+	it("evaluates cross-midnight quietHours with suppress, silent downgrade, and allowTypes whitelist", async () => {
+		const sendMock = vi.fn<
+			() => Promise<{
+				ok: boolean;
+				channelId: string;
+				channelSlug: string;
+				logId: string;
+			}>
+		>(async () => ({
+			ok: true,
+			channelId: "ch-1",
+			channelSlug: "ntfy-home",
+			logId: "log-qh",
+		}));
+		const dispatcher = new NotificationDispatcher({
+			send: sendMock,
+		} as unknown as NotificationService);
+
+		// 2026-12-12T16:30:00.000Z + 480min (UTC+8) = 2026-12-13 00:30 (inside 23:00-07:00)
+		const midnightUtc = new Date("2026-12-12T16:30:00.000Z");
+		// 2026-12-12T10:00:00.000Z + 480min (UTC+8) = 2026-12-12 18:00 (outside 23:00-07:00)
+		const eveningUtc = new Date("2026-12-12T10:00:00.000Z");
+
+		const evOffline = makeEvent({ type: "lan.device.offline", severity: "warn" });
+		const evOnline = makeEvent({ type: "lan.device.online", severity: "info" });
+
+		const suppressCfg: NotificationTargetConfig = {
+			bodyTemplate: "{{event.type}}",
+			quietHours: {
+				enabled: true,
+				start: "23:00",
+				end: "07:00",
+				mode: "suppress",
+				allowTypes: ["lan.device.online"],
+				timezoneOffsetMin: 480,
+			},
+		};
+
+		// Preview reflects quietHoursApplied
+		expect(renderNotificationPreview(evOffline, suppressCfg, midnightUtc).quietHoursApplied).toBe(
+			"suppressed",
+		);
+		expect(renderNotificationPreview(evOnline, suppressCfg, midnightUtc).quietHoursApplied).toBeUndefined();
+
+		// Suppressed during quietHours
+		const suppressed = await dispatcher.dispatch("del-q1", "sub-1", evOffline, suppressCfg, midnightUtc);
+		expect(suppressed.ok).toBe(true);
+    expect(suppressed.summary).toContain("quiet hours");
+		expect(sendMock).not.toHaveBeenCalled();
+
+		// Whitelisted allowTypes still dispatches during quietHours
+		await dispatcher.dispatch("del-q2", "sub-1", evOnline, suppressCfg, midnightUtc);
+		expect(sendMock).toHaveBeenCalledTimes(1);
+
+        // Silent mode downgrades level to info
+        sendMock.mockClear();
+        const silentCfg: NotificationTargetConfig = {
+            level: "auto",
+            bodyTemplate: "{{event.type}}",
+            quietHours: {
+                enabled: true,
+                start: "23:00",
+                end: "07:00",
+                mode: "silent",
+                timezoneOffsetMin: 480,
+            },
+        };
+        expect(renderNotificationPreview(evOffline, silentCfg, midnightUtc).quietHoursApplied).toBe(
+            "silenced",
+        );
+        await dispatcher.dispatch("del-q3", "sub-1", evOffline, silentCfg, midnightUtc);
+        expect(sendMock).toHaveBeenCalledWith(
+            expect.objectContaining({ level: "info" }),
+            { source: "event-bus" },
+        );
+		// Outside quietHours dispatches with original level
+		sendMock.mockClear();
+		await dispatcher.dispatch("del-q4", "sub-1", evOffline, silentCfg, eveningUtc);
+		expect(sendMock).toHaveBeenCalledWith(
+			expect.objectContaining({ level: "warn" }),
+			{ source: "event-bus" },
+		);
+		const onceCfg: NotificationTargetConfig = { level: "info", bodyTemplate: "{{event.type}}", quietHours: { enabled: true, start: "22:00", end: "08:00", mode: "once", allowTypes: ["lan.device.offline"], timezoneOffsetMin: 480 } };
+		const utc0230 = new Date("2026-12-13T18:30:00.000Z");
+		expect(getActiveQuietHoursWindowStart(onceCfg.quietHours, utc0230)?.toISOString()).toBe("2026-12-13T14:00:00.000Z");
+		expect(renderNotificationPreview(evOnline, onceCfg, utc0230).quietHoursApplied).toBe("suppressed");
+		expect(renderNotificationPreview(evOffline, onceCfg, utc0230).quietHoursApplied).toBeUndefined();
 	});
 });

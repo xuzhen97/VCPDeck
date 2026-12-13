@@ -530,4 +530,165 @@ describe("vcpdeck event CLI command", () => {
 		expect(logs.some((l) => l.includes("MATCHED"))).toBe(true);
 		expect(logs.some((l) => l.includes("时鎏回来了"))).toBe(true);
 	});
+
+	it("passes cooldownScope and quietHours flags on sub create/update and displays quietHoursApplied in preview", async () => {
+		const calls: Array<{ method: string; url: string; body: unknown }> = [];
+		const { port } = await listen(async (req, res) => {
+			let bodyStr = "";
+			for await (const chunk of req) bodyStr += chunk;
+			const body = bodyStr ? JSON.parse(bodyStr) : undefined;
+			calls.push({ method: req.method ?? "", url: req.url ?? "", body });
+			res.setHeader("content-type", "application/json");
+
+			if (req.method === "POST" && req.url === "/api/event-bus/subscriptions") {
+				res.end(
+					JSON.stringify({
+						id: "sub-qh-1",
+						name: body.name,
+						enabled: true,
+						domain: body.domain ?? "*",
+						topicPatterns: body.topicPatterns,
+						condition: {},
+						cooldownSec: body.cooldownSec ?? 0,
+						cooldownScope: body.cooldownScope ?? "dedupeKey",
+						consecutiveHits: 1,
+						orderedBySubject: true,
+						targetType: body.targetType,
+						targetConfig: body.targetConfig,
+						maxAttempts: 5,
+						createdAt: "2026-12-13T00:00:00.000Z",
+						updatedAt: "2026-12-13T00:00:00.000Z",
+					}),
+				);
+				return;
+			}
+
+			if (req.method === "PATCH" && req.url === "/api/event-bus/subscriptions/sub-qh-1") {
+				res.end(
+					JSON.stringify({
+						id: "sub-qh-1",
+						name: "dundun-home-presence",
+						enabled: true,
+						domain: "network",
+						topicPatterns: ["lan.device.*"],
+						condition: {},
+						cooldownSec: 300,
+						cooldownScope: "subject",
+						consecutiveHits: 1,
+						orderedBySubject: true,
+						targetType: "notification",
+						targetConfig: { bodyTemplate: "x" },
+						maxAttempts: 5,
+						createdAt: "2026-12-13T00:00:00.000Z",
+						updatedAt: "2026-12-13T00:05:00.000Z",
+					}),
+				);
+				return;
+			}
+
+			if (req.method === "POST" && req.url === "/api/event-bus/subscriptions/preview") {
+				res.end(
+					JSON.stringify({
+						event: {
+							id: "01EV_QH",
+							domain: "network",
+							type: "lan.device.offline",
+							source: "istoreos:lan-monitor",
+							severity: "warn",
+							subject: "mac:fe:9d:65:ec:a5:4e",
+							dedupeKey: null,
+							idempotencyKey: null,
+							correlationId: "01EV_QH",
+							causationId: null,
+							hopCount: 0,
+							payload: { mac: "FE:9D:65:EC:A5:4E" },
+							actorId: null,
+							occurredAt: "2026-12-13T00:00:00.000Z",
+							createdAt: "2026-12-13T00:00:00.000Z",
+						},
+						domainMatched: true,
+						topicMatched: true,
+						conditionMatched: true,
+						matched: true,
+						renderedNotification: {
+							channel: "(default)",
+							level: "warn",
+							title: "离线",
+							body: "墩墩离开了",
+							tags: [],
+							markdown: false,
+							skipped: false,
+							quietHoursApplied: "suppressed",
+						},
+					}),
+				);
+				return;
+			}
+
+			res.statusCode = 404;
+			res.end("{}");
+		});
+
+		const ctx = await fixture(port);
+		const logs: string[] = [];
+		const log = (m: string) => logs.push(m);
+
+		await runEventBusCommand(
+			"sub",
+			[
+				"create",
+				"dundun-home-presence",
+				"--domain=network",
+				"--topics=lan.device.*",
+				"--cooldown=300",
+				"--cooldown-scope=subject",
+				"--target-type=notification",
+				"--body-template=墩墩状态变化",
+				"--quiet-hours",
+				"--quiet-hours-start=23:00",
+				"--quiet-hours-end=07:00",
+				"--quiet-hours-mode=suppress",
+				"--quiet-hours-allow-types=lan.device.online",
+				"--quiet-hours-tz-offset=480",
+			],
+			{ ...ctx, log },
+		);
+
+		expect(calls[0]?.body).toMatchObject({
+			cooldownSec: 300,
+			cooldownScope: "subject",
+			targetConfig: {
+				bodyTemplate: "墩墩状态变化",
+				quietHours: {
+					enabled: true,
+					start: "23:00",
+					end: "07:00",
+					mode: "suppress",
+					allowTypes: ["lan.device.online"],
+					timezoneOffsetMin: 480,
+				},
+			},
+		});
+
+		await runEventBusCommand(
+			"sub",
+			["update", "sub-qh-1", "--cooldown=600", "--cooldown-scope=subscription"],
+			{ ...ctx, log },
+		);
+		expect(calls[1]?.body).toMatchObject({ cooldownSec: 600, cooldownScope: "subscription" });
+
+		await runEventBusCommand(
+			"sub",
+			[
+				"preview",
+				"--domain=network",
+				"--topics=lan.device.*",
+				"--target-type=notification",
+				"--body-template=墩墩离开了",
+				'--sample-event={"domain":"network","type":"lan.device.offline"}',
+			],
+			{ ...ctx, log },
+		);
+        expect(logs.some((l) => l.includes("[QUIET HOURS: suppressed]"))).toBe(true);
+    });
 });

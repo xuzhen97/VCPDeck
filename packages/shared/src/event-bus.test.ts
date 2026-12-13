@@ -161,4 +161,63 @@ describe("event-bus shared contracts (ADR-0082)", () => {
 			}),
 		).toThrow(EventBusProtocolError);
 	});
+
+	it("parses cooldownScope and notification quietHours (ADR-0083)", () => {
+		const created = parseCreateEventSubscriptionInput({
+			name: "dundun-home-presence",
+			domain: "network",
+			topicPatterns: ["lan.device.*"],
+			cooldownSec: 300,
+			cooldownScope: "subject",
+			targetType: "notification",
+			targetConfig: {
+				bodyTemplate: "{{event.type}}",
+				quietHours: {
+					enabled: true,
+					start: "23:00",
+					end: "07:00",
+					mode: "suppress",
+					allowTypes: ["lan.device.online"],
+					timezoneOffsetMin: 480,
+				},
+			},
+		});
+
+		expect(created.cooldownScope).toBe("subject");
+		expect(created.targetConfig).toMatchObject({
+			quietHours: {
+				enabled: true,
+				start: "23:00",
+				end: "07:00",
+				mode: "suppress",
+				allowTypes: ["lan.device.online"],
+				timezoneOffsetMin: 480,
+			},
+		});
+
+		expect(() =>
+			parseCreateEventSubscriptionInput({
+				name: "bad-scope",
+				topicPatterns: ["*"],
+				cooldownScope: "global" as never,
+				targetType: "notification",
+				targetConfig: { bodyTemplate: "x" },
+			}),
+		).toThrow(EventBusProtocolError);
+
+		expect(() =>
+			parseTargetConfig("notification", {
+				bodyTemplate: "x",
+				quietHours: {
+					enabled: true,
+					start: "25:00",
+					end: "07:00",
+					mode: "suppress",
+				},
+			}),
+		).toThrow(EventBusProtocolError);
+
+		const onceCfg = parseTargetConfig("notification", { bodyTemplate: "x", quietHours: { enabled: true, start: "22:00", end: "08:00", mode: "once", allowTypes: ["lan.device.offline"], timezoneOffsetMin: 480 } });
+		expect((onceCfg as { quietHours?: { mode: string } }).quietHours?.mode).toBe("once");
+	});
 });

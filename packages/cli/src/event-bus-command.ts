@@ -3,12 +3,15 @@ import type {
 	CreateEventSubscriptionInput,
 	EventCatalogTargetType,
 	EventCondition,
+	EventCooldownScope,
 	EventDeliveryStatus,
 	EventProbeClientScope,
+	EventQuietHoursMode,
 	EventSeverity,
 	EventTargetConfig,
 	EventTargetType,
 	NotificationLevel,
+	NotificationQuietHoursConfig,
 	NotificationTargetConfig,
 	PreviewSubscriptionInput,
 	PublishEventInput,
@@ -44,11 +47,13 @@ function eventUsage(): string {
 		"  vcpdeck event sub list [--domain=<d>] [--target-type=a2a_agent|pull_queue|webhook|notification] [--enabled|--disabled] [--env=<name>] [--json]",
 		"  vcpdeck event sub get <idOrName> [--env=<name>] [--json]",
 		"  vcpdeck event sub create <name> --topics=<a,b> --target-type=a2a_agent|pull_queue|webhook|notification",
-		"      [--domain=<d>] [--condition=<json>] [--cooldown=<sec>] [--consecutive=<n>] [--ordered] [--max-attempts=<n>] [--disabled]",
+		"      [--domain=<d>] [--condition=<json>] [--cooldown=<sec>] [--cooldown-scope=dedupeKey|subject|subscription] [--consecutive=<n>] [--ordered] [--max-attempts=<n>] [--disabled]",
 		"      [--agent-id=<id>] [--agent-placement-id=<id>] [--prompt=<tpl> | --prompt-file=<path>]",
 		"      [--lease=<sec>] [--url=<url>] [--secret=<sec>] [--headers=<json>] [--timeout-ms=<ms>]",
 		"      [--channel=<slug>] [--level=auto|info|warn|error|urgent] [--title-template=<tpl>] --body-template=<tpl>",
-		"      [--maps=<json|@file>] [--tags=<a,b>] [--click-url-template=<tpl>] [--markdown] [--skip-if-empty-body] [--env=<name>] [--json]",
+		"      [--maps=<json|@file>] [--tags=<a,b>] [--click-url-template=<tpl>] [--markdown] [--skip-if-empty-body]",
+		"      [--quiet-hours|--no-quiet-hours] [--quiet-hours-start=<HH:mm>] [--quiet-hours-end=<HH:mm>] [--quiet-hours-mode=suppress|silent|once] [--quiet-hours-allow-types=<a,b>] [--quiet-hours-tz-offset=<min>] [--env=<name>] [--json]",
+		"  vcpdeck event sub update <idOrName> [--cooldown=<sec>] [--cooldown-scope=dedupeKey|subject|subscription] [...]",
 		"  vcpdeck event sub preview [--event-id=<id> | --sample-event=<json|@file>] [--domain=<d>] [--topics=<a,b>] [--condition=<json>]",
 		"      [--target-type=notification|a2a_agent|pull_queue|webhook] [target options...] [--env=<name>] [--json]",
 		"      [--cooldown=<sec>] [--consecutive=<n>] [--ordered|--unordered] [--max-attempts=<n>] [--enable|--disable]",
@@ -82,6 +87,21 @@ function parseIntOption(
 	const min = allowZero ? 0 : 1;
 	if (!Number.isInteger(n) || n < min) {
 		throw new Error(`--${name} 必须是${allowZero ? "非负" : "正"}整数`);
+	}
+	return n;
+}
+
+function parseSignedIntOption(
+	options: Record<string, string | true>,
+	name: string,
+	min: number,
+	max: number,
+): number | undefined {
+	const raw = stringOption(options, name);
+	if (!raw) return undefined;
+	const n = Number.parseInt(raw, 10);
+	if (!Number.isInteger(n) || n < min || n > max) {
+		throw new Error(`--${name} 必须是 ${min}..${max} 之间的整数`);
 	}
 	return n;
 }
@@ -152,6 +172,7 @@ const SUB_OPTION_SCHEMA = {
 		"target-type",
 		"condition",
 		"cooldown",
+		"cooldown-scope",
 		"consecutive",
 		"max-attempts",
 		"target-config",
@@ -171,6 +192,11 @@ const SUB_OPTION_SCHEMA = {
 		"maps",
 		"tags",
 		"click-url-template",
+		"quiet-hours-start",
+		"quiet-hours-end",
+		"quiet-hours-mode",
+		"quiet-hours-allow-types",
+		"quiet-hours-tz-offset",
 		"event-id",
 		"sample-event",
 	],
@@ -184,6 +210,8 @@ const SUB_OPTION_SCHEMA = {
 		"unordered",
 		"markdown",
 		"skip-if-empty-body",
+		"quiet-hours",
+		"no-quiet-hours",
 	],
 } as const;
 const EVENT_OPTION_SCHEMA = {
@@ -332,6 +360,39 @@ async function resolveTargetConfig(
 					Record<string, string>
 				>)
 			: undefined;
+		const hasQuietHoursFlag = Boolean(
+			options["quiet-hours"] ||
+				options["no-quiet-hours"] ||
+				stringOption(options, "quiet-hours-start") ||
+				stringOption(options, "quiet-hours-end") ||
+				stringOption(options, "quiet-hours-mode") ||
+				stringOption(options, "quiet-hours-allow-types") ||
+				stringOption(options, "quiet-hours-tz-offset"),
+		);
+		const quietHoursTzOffset = parseSignedIntOption(
+			options,
+			"quiet-hours-tz-offset",
+			-720,
+			840,
+		);
+		const quietHoursAllowTypes = splitCsv(
+			stringOption(options, "quiet-hours-allow-types"),
+		);
+		const quietHours: NotificationQuietHoursConfig | undefined = hasQuietHoursFlag
+			? {
+					enabled: options["no-quiet-hours"] ? false : true,
+					start: stringOption(options, "quiet-hours-start") ?? "23:00",
+					end: stringOption(options, "quiet-hours-end") ?? "07:30",
+					mode:
+						(stringOption(options, "quiet-hours-mode") as
+							| EventQuietHoursMode
+							| undefined) ?? "suppress",
+					...(quietHoursAllowTypes ? { allowTypes: quietHoursAllowTypes } : {}),
+					...(quietHoursTzOffset !== undefined
+						? { timezoneOffsetMin: quietHoursTzOffset }
+						: {}),
+				}
+			: undefined;
 		const config: NotificationTargetConfig = {
 			channel: stringOption(options, "channel"),
 			level: stringOption(options, "level") as
@@ -345,6 +406,7 @@ async function resolveTargetConfig(
 			...(options.markdown ? { markdown: true } : {}),
 			...(options["skip-if-empty-body"] ? { skipIfEmptyBody: true } : {}),
 			...(maps ? { maps } : {}),
+			...(quietHours ? { quietHours } : {}),
 		};
 		return config;
 	}
@@ -394,7 +456,7 @@ async function runSubCommand(
 					domain: s.domain,
 					topics: s.topicPatterns.join(", "),
 					target: s.targetType,
-					debounce: `${s.cooldownSec}s / ${s.consecutiveHits}x`,
+					debounce: `${s.cooldownSec}s(${s.cooldownScope ?? "dedupeKey"}) / ${s.consecutiveHits}x`,
 					ordered: s.orderedBySubject ? "yes" : "no",
 				})),
 				["name", "status", "domain", "topics", "target", "debounce", "ordered"],
@@ -439,6 +501,9 @@ async function runSubCommand(
 			topicPatterns,
 			condition,
 			cooldownSec: parseIntOption(parsed.options, "cooldown", true),
+			cooldownScope: stringOption(parsed.options, "cooldown-scope") as
+				| EventCooldownScope
+				| undefined,
 			consecutiveHits: parseIntOption(parsed.options, "consecutive"),
 			orderedBySubject: Boolean(parsed.options.ordered),
 			targetType,
@@ -475,6 +540,10 @@ async function runSubCommand(
 		if (condition) input.condition = condition;
 		const cooldownSec = parseIntOption(parsed.options, "cooldown", true);
 		if (cooldownSec !== undefined) input.cooldownSec = cooldownSec;
+		const cooldownScope = stringOption(parsed.options, "cooldown-scope") as
+			| EventCooldownScope
+			| undefined;
+		if (cooldownScope) input.cooldownScope = cooldownScope;
 		const consecutiveHits = parseIntOption(parsed.options, "consecutive");
 		if (consecutiveHits !== undefined) input.consecutiveHits = consecutiveHits;
 		if (parsed.options.ordered) input.orderedBySubject = true;
@@ -549,7 +618,9 @@ async function runSubCommand(
 		);
 		if (result.renderedNotification) {
 			const n = result.renderedNotification;
-			log(`通知渠道: ${n.channel} | 级别: ${n.level}${n.skipped ? " | [SKIPPED: empty body]" : ""}`);
+			log(
+				`通知渠道: ${n.channel} | 级别: ${n.level}${n.skipped ? " | [SKIPPED: empty body]" : ""}${n.quietHoursApplied ? ` | [QUIET HOURS: ${n.quietHoursApplied}]` : ""}`,
+			);
 			if (n.title) log(`标题: ${n.title}`);
 			log(`正文: ${n.body}`);
 			if (n.tags?.length) log(`标签: ${n.tags.join(", ")}`);

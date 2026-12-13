@@ -18,6 +18,7 @@ import {
 	type EventBusCatalog,
 	type EventCatalogAnnotationInfo,
 	type EventCondition,
+	type EventCooldownScope,
 	type EventDeliveryInfo,
 	type EventDeliveryStatus,
 	type EventDomainSummary,
@@ -107,6 +108,7 @@ export function toSubscriptionInfo(row: {
 	topicPatterns: string;
 	condition: string;
 	cooldownSec: number;
+	cooldownScope?: string | null;
 	consecutiveHits: number;
 	orderedBySubject: boolean;
 	targetType: string;
@@ -123,6 +125,7 @@ export function toSubscriptionInfo(row: {
 		topicPatterns: safeJsonParse<string[]>(row.topicPatterns, []),
 		condition: safeJsonParse<EventCondition>(row.condition, {}),
 		cooldownSec: row.cooldownSec,
+		cooldownScope: (row.cooldownScope ?? "dedupeKey") as EventCooldownScope,
 		consecutiveHits: row.consecutiveHits,
 		orderedBySubject: row.orderedBySubject,
 		targetType: row.targetType as EventTargetType,
@@ -294,10 +297,15 @@ export class EventBusService {
 				continue;
 			}
 
-			// 防抖冷却与连续命中判定
+			// 防抖冷却与连续命中判定（按 cooldownScope 选择状态键）
+			const ruleStateKey = this.resolveRuleStateKey(
+				sub.cooldownScope,
+				event.subject,
+				dedupeKey,
+			);
 			const shouldTrigger = await this.evaluateRuleState(
 				sub.id,
-				dedupeKey,
+				ruleStateKey,
 				sub.consecutiveHits,
 				sub.cooldownSec,
 				nowDate,
@@ -351,6 +359,18 @@ export class EventBusService {
 			matchedSubscriptions,
 			createdDeliveries,
 		};
+	}
+
+	private resolveRuleStateKey(
+		scope: EventCooldownScope,
+		subject: string | null,
+		dedupeKey: string,
+	): string {
+		if (scope === "subscription") return "subscription:*";
+		if (scope === "subject") {
+			return subject ? `subject:${subject}` : dedupeKey;
+		}
+		return dedupeKey;
 	}
 
 	private async evaluateRuleState(
@@ -554,6 +574,7 @@ export class EventBusService {
 				topicPatterns: JSON.stringify(input.topicPatterns),
 				condition: JSON.stringify(input.condition ?? {}),
 				cooldownSec: input.cooldownSec ?? 0,
+				cooldownScope: input.cooldownScope ?? "dedupeKey",
 				consecutiveHits: input.consecutiveHits ?? 1,
 				orderedBySubject: input.orderedBySubject ?? false,
 				targetType: input.targetType,
@@ -598,6 +619,9 @@ export class EventBusService {
 					: {}),
 				...(patch.cooldownSec !== undefined
 					? { cooldownSec: patch.cooldownSec }
+					: {}),
+				...(patch.cooldownScope !== undefined
+					? { cooldownScope: patch.cooldownScope }
 					: {}),
 				...(patch.consecutiveHits !== undefined
 					? { consecutiveHits: patch.consecutiveHits }

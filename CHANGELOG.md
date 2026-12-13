@@ -2,6 +2,16 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
+## [0.42.0] - 2026-12-13
+
+### Added
+
+- **领域事件总线主轴防抖与通知静默时段（[ADR-0083](docs/adr/0083-event-bus-debounce-quiet-hours.md)）**：
+  - `@vcpdeck/shared`（[`event-bus.ts`](packages/shared/src/event-bus.ts)）新增 `EventCooldownScope`（`"dedupeKey" | "subject" | "subscription"`）、`EventQuietHoursMode`（`"suppress" | "silent" | "once"`）、`NotificationQuietHoursConfig`（`enabled` / `start` / `end` / `mode` / `allowTypes` / `timezoneOffsetMin`）与 `PreviewNotificationRenderResult.quietHoursApplied`；
+  - `@vcpdeck/server`（[`schema.prisma`](packages/server/prisma/schema.prisma)、[`event-bus.service.ts`](packages/server/src/event-bus/event-bus.service.ts)、[`notification.dispatcher.ts`](packages/server/src/event-bus/dispatchers/notification.dispatcher.ts)）为 `EventSubscription` 增量扩展 `cooldownScope`（默认 `"dedupeKey"`，Zero Schema Breaking Change）；实现按 `subject` 主轴合并冷却，并在 `NotificationDispatcher` 支持跨午夜 `HH:mm` 静默窗口（`suppress` / `silent` 降级 `info` / `once` 窗内单次配额）、`allowTypes` 白名单与 `timezoneOffsetMin`；
+  - `@vcpdeck/cli`（[`event-bus-command.ts`](packages/cli/src/event-bus-command.ts)）新增 `--cooldown-scope` 与 `--quiet-hours*`（含 `once` 模式与 `--quiet-hours-tz-offset`）参数及预览静默标记展示；
+  - `@vcpdeck/frontend`（[`event-bus-page.tsx`](packages/frontend/src/pages/event-bus-page.tsx)）在订阅表单与「局域网设备上下线（MAC->人名）」预设中集成主轴冷却与静默时段配置。
+
 ## [0.41.0] - 2026-12-12
 
 ### Added
