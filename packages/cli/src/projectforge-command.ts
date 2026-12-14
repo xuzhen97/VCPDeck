@@ -11,6 +11,7 @@ import {
 	probeLocalProjectForge,
 } from "./projectforge-local-client.js";
 import { runLocalProjectForgeMcpServer } from "./projectforge-local-mcp.js";
+import { runProjectForgeLocalSetup } from "./projectforge-setup.js";
 import { formatTable } from "./table.js";
 
 export interface ProjectForgeCommandContext {
@@ -35,6 +36,7 @@ function pfUsage(): string {
 		"  vcpdeck pf invoke <client|local> <command> [--params=<json> | --params-file=<path>] [--local] [--local-token=<tok>] [--timeout=<ms>] [--env=<name>] [--json]",
 		"  vcpdeck pf local-token [set <token> | rotate | health] [--reveal] [--local-token=<tok>] [--env=<name>] [--json]",
 		"  vcpdeck pf mcp [--local-token=<tok>] [--local-url=<url>]",
+		"  vcpdeck pf setup [--env=<name>] [--local-token=<tok>] [--cli-path=<path>] [--skip-agy] [--skip-health] [--dry-run] [--json]",
 	].join("\n");
 }
 
@@ -93,6 +95,10 @@ export async function runProjectForgeCommand(
 			baseUrl: stringOption(options, "local-url"),
 			processEnv: context.processEnv,
 		});
+		return;
+	}
+	if (subcommand === "setup") {
+		await runSetup(argv, context);
 		return;
 	}
 	throw new Error(pfUsage());
@@ -468,4 +474,45 @@ async function runLocalToken(
 	log(`版本: v${info.version}`);
 	log(`凭证: ${info.token ?? info.tokenPreview ?? "(未配置)"}`);
 	log(`更新于: ${info.updatedAt ?? "-"} (${info.updatedBy ?? "-"})`);
+}
+
+async function runSetup(
+	argv: string[],
+	context: ProjectForgeCommandContext,
+): Promise<void> {
+	const log = context.log ?? console.log;
+	const { options } = parseCommandArgs(argv, {
+		value: ["env", "environment", "local-token", "cli-path"],
+		boolean: ["skip-agy", "skip-health", "dry-run", "json"],
+	});
+	const res = await runProjectForgeLocalSetup({
+		processEnv: context.processEnv,
+		localToken: stringOption(options, "local-token"),
+		cliEntryPath: stringOption(options, "cli-path"),
+		skipAgy: Boolean(options["skip-agy"]),
+		skipHealth: Boolean(options["skip-health"]),
+		dryRun: Boolean(options["dry-run"]),
+		connectClient: () => connectClient(options, context),
+	});
+	if (options.json) {
+		log(JSON.stringify(res, null, 2));
+		return;
+	}
+	log(
+		res.dryRun
+			? "以下为 dry-run 预览（未写入任何文件）："
+			: "本机 ProjectForge 直连环境已一键配置完成：",
+	);
+	log(`  平台: ${res.platform} (Token 来源: ${res.tokenSource})`);
+	log(`  CLI 入口: ${res.cliEntryPath}`);
+	if (res.mcpConfigPath) log(`  agy MCP 配置: ${res.mcpConfigPath}`);
+	log(`  通用 Skill (agy/dsh): ${res.skillPath}`);
+	if (res.rulePath) log(`  agy 全局 Rule: ${res.rulePath}`);
+	if (res.posixEnvFile) {
+		log(`  Shell 环境文件: ${res.posixEnvFile}（如需在终端直用 --local，可 source 该文件）`);
+	}
+	if (res.windowsUserEnvUpdated) {
+		log("  Windows 用户环境变量 VCPDECK_PF_LOCAL_TOKEN: 已更新");
+	}
+	log(`  本机通道探测: ${res.healthCheck.ok ? "通过" : "未就绪"} (${res.healthCheck.detail})`);
 }

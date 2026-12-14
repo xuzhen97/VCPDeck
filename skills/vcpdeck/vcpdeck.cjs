@@ -2730,7 +2730,7 @@ var require_projectforge = __commonJS({
     exports2.parseProjectForgeClientResponse = parseProjectForgeClientResponse;
     exports2.parseProjectForgeProjectSummary = parseProjectForgeProjectSummary;
     exports2.parseProjectForgeProjectsSync = parseProjectForgeProjectsSync;
-    exports2.validateProjectForgeLocalToken = validateProjectForgeLocalToken;
+    exports2.validateProjectForgeLocalToken = validateProjectForgeLocalToken2;
     exports2.parseProjectForgeLocalAuthSyncPayload = parseProjectForgeLocalAuthSyncPayload2;
     exports2.parseProjectForgeLocalAuthSetInput = parseProjectForgeLocalAuthSetInput;
     exports2.parseProjectForgeLocalEndpointPointer = parseProjectForgeLocalEndpointPointer2;
@@ -3157,7 +3157,7 @@ var require_projectforge = __commonJS({
         ...purgedProjectIds !== void 0 ? { purgedProjectIds } : {}
       };
     }
-    function validateProjectForgeLocalToken(raw) {
+    function validateProjectForgeLocalToken2(raw) {
       if (typeof raw !== "string") {
         throw new ProjectForgeProtocolError("token \u5FC5\u987B\u4E3A\u5B57\u7B26\u4E32");
       }
@@ -3189,7 +3189,7 @@ var require_projectforge = __commonJS({
       if (typeof value2.version !== "number" || !Number.isInteger(value2.version) || value2.version < 1) {
         throw new ProjectForgeProtocolError("pf:local-auth-sync.version \u5FC5\u987B\u4E3A\u6B63\u6574\u6570");
       }
-      const token = validateProjectForgeLocalToken(value2.token);
+      const token = validateProjectForgeLocalToken2(value2.token);
       const updatedAt = requireNonEmptyString(value2.updatedAt, "updatedAt", 64);
       return { version: value2.version, token, updatedAt };
     }
@@ -3203,7 +3203,7 @@ var require_projectforge = __commonJS({
           throw new ProjectForgeProtocolError(`\u8BF7\u6C42\u4F53\u542B\u672A\u77E5\u5B57\u6BB5 ${key}`);
         }
       }
-      return { token: validateProjectForgeLocalToken(value2.token) };
+      return { token: validateProjectForgeLocalToken2(value2.token) };
     }
     function parseProjectForgeLocalEndpointPointer2(value2) {
       if (!isRecord3(value2)) {
@@ -23673,6 +23673,232 @@ var init_projectforge_local_mcp = __esm({
   }
 });
 
+// dist/projectforge-setup.js
+async function atomicWriteText(targetPath, content, mode) {
+  await (0, import_promises9.mkdir)((0, import_node_path7.dirname)(targetPath), { recursive: true });
+  const tmp = `${targetPath}.tmp-${process.pid}-${Date.now()}`;
+  await (0, import_promises9.writeFile)(tmp, content, { encoding: "utf8", ...mode ? { mode } : {} });
+  if (mode) {
+    try {
+      await (0, import_promises9.chmod)(tmp, mode);
+    } catch {
+    }
+  }
+  await (0, import_promises9.rename)(tmp, targetPath);
+}
+function resolveCliEntryPath(home = (0, import_node_os7.homedir)(), explicit, argv1 = process.argv[1], platform = process.platform) {
+  const p = platform === "win32" ? import_node_path7.win32 : import_node_path7.posix;
+  if (explicit?.trim())
+    return p.resolve(explicit.trim());
+  const globalBin = p.join(home, ".vcpdeck", "bin", "vcpdeck.cjs");
+  if ((0, import_node_fs6.existsSync)(globalBin))
+    return globalBin;
+  if (argv1?.trim())
+    return p.resolve(argv1.trim());
+  return globalBin;
+}
+function defaultWindowsEnvSetter(token) {
+  (0, import_node_child_process2.execFileSync)("powershell.exe", [
+    "-NoProfile",
+    "-NonInteractive",
+    "-Command",
+    "[Environment]::SetEnvironmentVariable('VCPDECK_PF_LOCAL_TOKEN', $env:__VCP_PF_TOK, 'User')"
+  ], {
+    env: { ...process.env, __VCP_PF_TOK: token },
+    windowsHide: true,
+    stdio: "pipe"
+  });
+}
+async function runProjectForgeLocalSetup(options = {}) {
+  const home = options.homeDir ?? (0, import_node_os7.homedir)();
+  const platform = options.platform ?? process.platform;
+  const env = options.processEnv ?? process.env;
+  const dryRun = Boolean(options.dryRun);
+  const cliEntryPath = resolveCliEntryPath(home, options.cliEntryPath, process.argv[1], platform);
+  let token = null;
+  let tokenSource = "env_or_cache";
+  if (options.localToken?.trim()) {
+    token = (0, import_shared17.validateProjectForgeLocalToken)(options.localToken.trim());
+    tokenSource = "flag";
+  } else {
+    const cached = resolveLocalAuthToken(void 0, env, home);
+    if (options.connectClient) {
+      try {
+        const sdk = await options.connectClient();
+        const info = await sdk.projectforge.getLocalAuth({ reveal: true });
+        if (info.token) {
+          token = (0, import_shared17.validateProjectForgeLocalToken)(info.token);
+          tokenSource = "server";
+        }
+      } catch (err) {
+        if (!cached) {
+          throw new Error(`\u65E0\u6CD5\u4ECE Server \u83B7\u53D6\u96C6\u7FA4\u7EDF\u4E00 Token\uFF0C\u4E14\u672C\u673A\u65E0\u53EF\u7528\u7F13\u5B58\uFF1A${err instanceof Error ? err.message : String(err)}\uFF08\u53EF\u7528 --local-token=<tok> \u79BB\u7EBF\u914D\u7F6E\uFF09`);
+        }
+      }
+    }
+    if (!token && cached) {
+      token = (0, import_shared17.validateProjectForgeLocalToken)(cached);
+      tokenSource = "env_or_cache";
+    }
+  }
+  if (!token) {
+    throw new Error("\u672A\u83B7\u53D6\u5230\u96C6\u7FA4\u7EDF\u4E00 Token\uFF1A\u8BF7\u5148\u914D\u7F6E CLI \u73AF\u5883\uFF08vcpdeck env add\uFF09\u6216\u4F20\u5165 --local-token=<tok>");
+  }
+  const skillPath = (0, import_node_path7.join)(home, ".agents", "skills", "projectforge-local", "SKILL.md");
+  const mcpConfigPath = options.skipAgy ? null : (0, import_node_path7.join)(home, ".gemini", "config", "mcp_config.json");
+  const rulePath = options.skipAgy ? null : (0, import_node_path7.join)(home, ".gemini", "config", "rules", "projectforge-local.md");
+  const posixEnvFile = platform === "win32" ? null : (0, import_node_path7.join)(home, ".vcpdeck", "pf-local.env");
+  let windowsUserEnvUpdated = false;
+  if (!dryRun) {
+    await atomicWriteText(skillPath, PROJECTFORGE_LOCAL_SKILL_MD);
+    if (rulePath) {
+      await atomicWriteText(rulePath, PROJECTFORGE_LOCAL_RULE_MD);
+    }
+    if (mcpConfigPath) {
+      let existing = {};
+      try {
+        const raw = await (0, import_promises9.readFile)(mcpConfigPath, "utf8");
+        const parsed = JSON.parse(raw);
+        if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+          existing = parsed;
+        }
+      } catch {
+      }
+      const prevServers = typeof existing.mcpServers === "object" && existing.mcpServers !== null && !Array.isArray(existing.mcpServers) ? existing.mcpServers : {};
+      const nextConfig = {
+        ...existing,
+        mcpServers: {
+          ...prevServers,
+          "vcpdeck-pf-local": {
+            command: "node",
+            args: [cliEntryPath, "pf", "mcp"],
+            env: {
+              VCPDECK_PF_LOCAL_TOKEN: token
+            }
+          }
+        }
+      };
+      await atomicWriteText(mcpConfigPath, `${JSON.stringify(nextConfig, null, 2)}
+`, 384);
+    }
+    if (platform === "win32") {
+      try {
+        const setter = options.persistWindowsUserEnv ?? defaultWindowsEnvSetter;
+        setter(token);
+        windowsUserEnvUpdated = true;
+      } catch {
+        windowsUserEnvUpdated = false;
+      }
+    } else if (posixEnvFile) {
+      const safeQuoted = `'${token.replace(/'/g, "'\\''")}'`;
+      await atomicWriteText(posixEnvFile, `# VCPDeck ProjectForge \u672C\u673A\u76F4\u8FDE\u51ED\u8BC1\uFF08\u7531 vcpdeck pf setup \u751F\u6210\uFF09
+export VCPDECK_PF_LOCAL_TOKEN=${safeQuoted}
+`, 384);
+    }
+  }
+  let healthCheck = {
+    ok: false,
+    detail: "\u5DF2\u8DF3\u8FC7\u8FDE\u901A\u6027\u63A2\u6D4B"
+  };
+  if (!options.skipHealth) {
+    try {
+      const probe = options.probeHealth ?? probeLocalProjectForge;
+      const res = await probe({
+        token,
+        processEnv: env,
+        homeDir: home
+      });
+      healthCheck = {
+        ok: Boolean(res.ok),
+        detail: `127.0.0.1:${String(res.port ?? 28765)} \u5C31\u7EEA`
+      };
+    } catch (error) {
+      healthCheck = {
+        ok: false,
+        detail: `\u672C\u673A Client \u6682\u672A\u5C31\u7EEA\uFF1A${error instanceof Error ? error.message : String(error)}`
+      };
+    }
+  }
+  return {
+    platform,
+    tokenSource,
+    cliEntryPath,
+    mcpConfigPath,
+    skillPath,
+    rulePath,
+    posixEnvFile,
+    windowsUserEnvUpdated,
+    healthCheck,
+    dryRun
+  };
+}
+var import_node_child_process2, import_node_fs6, import_promises9, import_node_os7, import_node_path7, import_shared17, PROJECTFORGE_LOCAL_SKILL_MD, PROJECTFORGE_LOCAL_RULE_MD;
+var init_projectforge_setup = __esm({
+  "dist/projectforge-setup.js"() {
+    "use strict";
+    import_node_child_process2 = require("node:child_process");
+    import_node_fs6 = require("node:fs");
+    import_promises9 = require("node:fs/promises");
+    import_node_os7 = require("node:os");
+    import_node_path7 = require("node:path");
+    import_shared17 = __toESM(require_dist(), 1);
+    init_projectforge_local_client();
+    PROJECTFORGE_LOCAL_SKILL_MD = `---
+name: projectforge-local
+description: \u672C\u673A\u76F4\u8FDE ProjectForge\uFF08V \u5DE5\u7A0B\uFF09\u65BD\u5DE5\u6307\u5357\uFF08\u9002\u7528\u4E8E agy\u3001dsh \u7B49\u4EFB\u610F\u672C\u5730\u5BBF\u4E3B\uFF09\u3002\u5F53\u4F7F\u7528 pf_local_* MCP \u5DE5\u5177\u6216 vcpdeck pf invoke --local \u8FDB\u884C\u4EE3\u7801\u5B9A\u4F4D\uFF08Outline/FindSymbol/References/Trace\uFF09\u3001\u5207\u7247\u8BFB\u53D6\uFF08ReadCode\uFF09\u3001\u539F\u5B50\u7F16\u8F91\uFF08EditCode/ResolveEdit\uFF09\u3001\u8282\u70B9\u56DE\u9000\uFF08GetNodeDiff/Rollback\uFF09\u3001\u539F\u4F4D\u8BD5\u8DD1\uFF08EvalSymbol\uFF09\u53CA\u5DE5\u7A0B Todo/\u9A8C\u6536\u62A5\u544A\u7BA1\u7406\u65F6\u9605\u8BFB\u3002
+---
+
+# \u672C\u673A ProjectForge\uFF08V \u5DE5\u7A0B\uFF09\u65BD\u5DE5\u89C4\u8303
+
+\u672C\u673A\u5DF2\u901A\u8FC7 \`vcpdeck-client\` \u5728 \`127.0.0.1:28765\` \u63D0\u4F9B\u76F4\u8FDE ProjectForge \u670D\u52A1\uFF0C\u7ECF \`vcpdeck pf mcp\`\uFF08\`pf_local_*\` \u5DE5\u5177\uFF09\u8C03\u7528\uFF0C**\u4E0D\u7ECF Server \u4E2D\u8F6C\u3001\u65AD\u7F51\u53EF\u7528**\u3002
+
+## 1. \u5BF9\u9F50\u5BBF\u4E3B\u5DE5\u4F5C\u76EE\u5F55\uFF08\u5F00\u5C40\u7B2C\u4E00\u6B65\uFF09
+
+\u4E0D\u540C\u5BBF\u4E3B\u83B7\u53D6\u5DE5\u4F5C\u76EE\u5F55\u7684\u65B9\u5F0F\u4E0D\u540C\uFF1A
+- **IDE \u5BBF\u4E3B\uFF08\u5982 \`agy\`\uFF09**\uFF1A\u663E\u5F0F\u628A\u5F53\u524D Active Workspace \u7EDD\u5BF9\u8DEF\u5F84\u4F20\u7ED9 \`pf_local_ensure_workspace\`\uFF1B
+- **\u7EC8\u7AEF/CLI \u5BBF\u4E3B\uFF08\u5982 \`dsh\`\uFF09**\uFF1A\u82E5\u542F\u52A8\u76EE\u5F55\u5C31\u662F\u4ED3\u5E93\u6839\uFF0C\u53EF\u76F4\u63A5\u65E0\u53C2\u8C03\u7528 \`pf_local_ensure_workspace({})\`\uFF08\u9ED8\u8BA4\u53D6 \`process.cwd()\`\uFF09\u3002
+
+\u8FD4\u56DE \`{ workspace, createdWorkspace, projects, activeProjectId }\`\uFF1A
+- \u82E5 \`activeProjectId\` \u4E3A \`null\`\uFF08\u9996\u6B21\u5728\u8BE5\u76EE\u5F55\u5EFA\u5DE5\u7A0B\uFF09\uFF0C\u8C03\u7528 \`pf_local_projects(CreateProject, { name, workspaceId, todos })\` \u521B\u5EFA\u3002
+
+## 2. \u5148\u9AA8\u67B6\u540E\u5207\u7247\uFF08\u7701 Token\uFF09
+
+\u5B9A\u4F4D\u4EE3\u7801\u4F18\u5148\u4F7F\u7528 \`pf_local_inspect\`\uFF1A
+1. \`Outline\`\uFF1A\u67E5\u770B\u5355\u6587\u4EF6\u7B26\u53F7\u5927\u7EB2\u4E0E\u884C\u53F7\u533A\u95F4\uFF08\`{ projectId, path }\`\uFF09\uFF1B
+2. \`FindSymbol\`\uFF1A\u8DE8\u4ED3\u6309\u540D\u79F0\u641C\u7B26\u53F7\uFF08\`{ projectId, query }\`\uFF09\uFF1B
+3. \`References\` / \`Trace\`\uFF1A\u67E5\u8DE8\u6587\u4EF6\u5F15\u7528\u6216\u5165\u53E3\u94FE\u8DEF\uFF1B
+4. \`ReadCode\`\uFF1A\u6309\u884C\u53F7\u6216\u7B26\u53F7\u7CBE\u786E\u5207\u7247\u8BFB\u53D6\uFF0C**\u7981\u6B62\u65E0\u5DEE\u522B\u5168\u6587\u4EF6\u8BFB\u53D6**\u3002
+
+## 3. \u539F\u5B50\u7F16\u8F91\u4E0E\u6D88\u6B67
+
+- \`EditCode\`\uFF1A\u652F\u6301 \`symbol\` \u5B9A\u4F4D\u3001\`expect\` + \`drift\` \u9632\u6F02\u79FB\u3001\`...\` \u7701\u7565\u53F7\u5757\uFF0C\u6BCF\u6B21\u5C3D\u91CF\u9644\u5E26\u7B80\u6D01 \`reason\`\uFF1B
+- \u591A\u5019\u9009\u6B67\u4E49\u65F6\u6838\u5BF9 \`scope\` \u4E0E\u884C\u53F7\u540E\u8C03\u7528 \`ResolveEdit\`\uFF1B
+- \u9700\u8981\u64A4\u56DE\u4FEE\u6539\u65F6\uFF0C\u7528 \`pf_local_history(GetNodeDiff / Rollback)\` \u6309\u8282\u70B9\u56DE\u9000\u3002
+
+## 4. \u8BD5\u8DD1\u3001Todo \u4E0E\u9A8C\u6536
+
+- \u5355\u51FD\u6570/\u5355\u6D4B\u8BD5\u8DD1\u4F18\u5148 \`pf_local_run(EvalSymbol)\`\uFF1B\u5B8C\u6574\u6784\u5EFA/\u5355\u6D4B\u7528 \`pf_local_run(Bash)\`\uFF1B
+- \u6BCF\u5B8C\u6210\u4E00\u6B65\u8C03\u7528 \`pf_local_projects(UpdateTodos)\`\uFF1B\u5168\u90E8\u9A8C\u8BC1\u901A\u8FC7\u540E\u8C03\u7528 \`SubmitReport\` \u63D0\u4EA4\u9A8C\u6536\u62A5\u544A\u3002
+`;
+    PROJECTFORGE_LOCAL_RULE_MD = `# \u672C\u673A ProjectForge\uFF08V \u5DE5\u7A0B\uFF09\u4E3B\u52A8\u4F7F\u7528\u51C6\u5219
+
+\u5F53\u73AF\u5883\u91CC\u6302\u8F7D\u4E86 \`vcpdeck-pf-local\` MCP\uFF08\`pf_local_*\` \u5DE5\u5177\uFF09\u65F6\uFF0C\u9047\u5230\u4EE5\u4E0B\u573A\u666F**\u4E3B\u52A8\u4F18\u5148\u4F7F\u7528 V \u5DE5\u7A0B**\uFF0C\u800C\u4E0D\u662F\u9000\u56DE\u6574\u6587\u4EF6\u8BFB\u53D6\u4E0E\u624B\u5DE5\u76F2\u6539\uFF1A
+- \u591A\u6587\u4EF6\u91CD\u6784\u3001\u8DE8\u6587\u4EF6\u7B26\u53F7\u5F15\u7528/\u8C03\u7528\u94FE\u8FFD\u8E2A\uFF08\`References\` / \`Trace\` / \`FindSymbol\`\uFF09\uFF1B
+- \u9700\u8981\u6309 AST \u7B26\u53F7\u8FB9\u754C\u7CBE\u786E\u8BFB\u5199\u3001\u4FDD\u7559\u6BCF\u6B65\u5FEB\u7167\u8D26\u672C\u4E0E\u8282\u70B9\u7EA7 \`Diff\` / \`Rollback\`\uFF1B
+- \u7528\u6237\u660E\u786E\u8981\u6C42\u4F7F\u7528\u300CV \u5DE5\u7A0B\u300D\u6216 \`ProjectForge\`\u3002
+
+## \u65BD\u5DE5\u6D41\u7A0B
+1. **\u5BF9\u9F50\u5DE5\u4F5C\u533A**\uFF1A\u5148\u8C03\u7528 \`pf_local_ensure_workspace\`\uFF08\`agy\` \u7B49 IDE \u4F20\u5165\u5F53\u524D\u5DE5\u4F5C\u533A\u7EDD\u5BF9\u8DEF\u5F84\uFF1B\`dsh\` \u7B49\u7EC8\u7AEF\u5BBF\u4E3B\u53EF\u7701\u7565 \`path\` \u9ED8\u8BA4\u53D6 \`cwd\`\uFF09\uFF0C\u83B7\u53D6 \`workspace.id\` \u4E0E \`activeProjectId\`\u3002
+2. **\u7ACB\u9879**\uFF1A\u82E5 \`activeProjectId\` \u4E3A\u7A7A\uFF0C\u7528 \`pf_local_projects(CreateProject)\` \u521B\u5EFA\u5DE5\u7A0B\u5E76\u62C6\u89E3 \`todos\`\u3002
+3. **\u5148\u9AA8\u67B6\u540E\u5207\u7247**\uFF1A\u5148\u7528 \`pf_local_inspect(Outline / FindSymbol / References / Trace)\` \u5B9A\u4F4D\u7B26\u53F7\u4E0E\u884C\u53F7\uFF0C\u518D\u7528 \`ReadCode\` \u6309\u884C/\u7B26\u53F7\u5207\u7247\u8BFB\u53D6\u3002
+4. **\u539F\u5B50\u7F16\u8F91\u4E0E\u56DE\u9000**\uFF1A\u7528 \`pf_local_edit(EditCode)\`\uFF08\`symbol\` + \`expect\`/\`drift\`\uFF09\u4FEE\u6539\uFF0C\u6B67\u4E49\u65F6\u7528 \`ResolveEdit\`\uFF1B\u6539\u504F\u65F6\u7528 \`pf_local_history(GetNodeDiff / Rollback)\` \u56DE\u9000\u3002
+5. **\u8BD5\u8DD1\u4E0E\u9A8C\u6536**\uFF1A\u5355\u51FD\u6570/\u5355\u6D4B\u4F18\u5148 \`pf_local_run(EvalSymbol)\`\uFF0C\u5168\u91CF\u6784\u5EFA\u6D4B\u8BD5\u7528 \`Bash\`\uFF1B\u5B8C\u6210\u540E \`UpdateTodos\` \u5E76 \`SubmitReport\`\u3002
+
+\u8BE6\u7EC6\u53C2\u6570\u89C4\u8303\u89C1\u6280\u80FD \`projectforge-local\`\uFF08\`~/.agents/skills/projectforge-local/SKILL.md\`\uFF09\u3002
+`;
+  }
+});
+
 // dist/projectforge-command.js
 var projectforge_command_exports = {};
 __export(projectforge_command_exports, {
@@ -23692,7 +23918,8 @@ function pfUsage() {
     "  vcpdeck pf audits [--client=<name|id>] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
     "  vcpdeck pf invoke <client|local> <command> [--params=<json> | --params-file=<path>] [--local] [--local-token=<tok>] [--timeout=<ms>] [--env=<name>] [--json]",
     "  vcpdeck pf local-token [set <token> | rotate | health] [--reveal] [--local-token=<tok>] [--env=<name>] [--json]",
-    "  vcpdeck pf mcp [--local-token=<tok>] [--local-url=<url>]"
+    "  vcpdeck pf mcp [--local-token=<tok>] [--local-url=<url>]",
+    "  vcpdeck pf setup [--env=<name>] [--local-token=<tok>] [--cli-path=<path>] [--skip-agy] [--skip-health] [--dry-run] [--json]"
   ].join("\n");
 }
 async function connectClient(options, context) {
@@ -23742,6 +23969,10 @@ async function runProjectForgeCommand(subcommand, argv, context = {}) {
       baseUrl: stringOption(options, "local-url"),
       processEnv: context.processEnv
     });
+    return;
+  }
+  if (subcommand === "setup") {
+    await runSetup(argv, context);
     return;
   }
   throw new Error(pfUsage());
@@ -23952,7 +24183,7 @@ async function runInvoke(argv, context) {
   if (rawParams) {
     params = JSON.parse(rawParams);
   } else if (paramsFile) {
-    params = JSON.parse(await (0, import_promises9.readFile)(paramsFile, "utf8"));
+    params = JSON.parse(await (0, import_promises10.readFile)(paramsFile, "utf8"));
   }
   const timeoutRaw = stringOption(options, "timeout");
   const timeoutMs = timeoutRaw ? Number.parseInt(timeoutRaw, 10) : void 0;
@@ -24036,17 +24267,53 @@ async function runLocalToken(argv, context) {
   log(`\u51ED\u8BC1: ${info.token ?? info.tokenPreview ?? "(\u672A\u914D\u7F6E)"}`);
   log(`\u66F4\u65B0\u4E8E: ${info.updatedAt ?? "-"} (${info.updatedBy ?? "-"})`);
 }
-var import_promises9;
+async function runSetup(argv, context) {
+  const log = context.log ?? console.log;
+  const { options } = parseCommandArgs(argv, {
+    value: ["env", "environment", "local-token", "cli-path"],
+    boolean: ["skip-agy", "skip-health", "dry-run", "json"]
+  });
+  const res = await runProjectForgeLocalSetup({
+    processEnv: context.processEnv,
+    localToken: stringOption(options, "local-token"),
+    cliEntryPath: stringOption(options, "cli-path"),
+    skipAgy: Boolean(options["skip-agy"]),
+    skipHealth: Boolean(options["skip-health"]),
+    dryRun: Boolean(options["dry-run"]),
+    connectClient: () => connectClient(options, context)
+  });
+  if (options.json) {
+    log(JSON.stringify(res, null, 2));
+    return;
+  }
+  log(res.dryRun ? "\u4EE5\u4E0B\u4E3A dry-run \u9884\u89C8\uFF08\u672A\u5199\u5165\u4EFB\u4F55\u6587\u4EF6\uFF09\uFF1A" : "\u672C\u673A ProjectForge \u76F4\u8FDE\u73AF\u5883\u5DF2\u4E00\u952E\u914D\u7F6E\u5B8C\u6210\uFF1A");
+  log(`  \u5E73\u53F0: ${res.platform} (Token \u6765\u6E90: ${res.tokenSource})`);
+  log(`  CLI \u5165\u53E3: ${res.cliEntryPath}`);
+  if (res.mcpConfigPath)
+    log(`  agy MCP \u914D\u7F6E: ${res.mcpConfigPath}`);
+  log(`  \u901A\u7528 Skill (agy/dsh): ${res.skillPath}`);
+  if (res.rulePath)
+    log(`  agy \u5168\u5C40 Rule: ${res.rulePath}`);
+  if (res.posixEnvFile) {
+    log(`  Shell \u73AF\u5883\u6587\u4EF6: ${res.posixEnvFile}\uFF08\u5982\u9700\u5728\u7EC8\u7AEF\u76F4\u7528 --local\uFF0C\u53EF source \u8BE5\u6587\u4EF6\uFF09`);
+  }
+  if (res.windowsUserEnvUpdated) {
+    log("  Windows \u7528\u6237\u73AF\u5883\u53D8\u91CF VCPDECK_PF_LOCAL_TOKEN: \u5DF2\u66F4\u65B0");
+  }
+  log(`  \u672C\u673A\u901A\u9053\u63A2\u6D4B: ${res.healthCheck.ok ? "\u901A\u8FC7" : "\u672A\u5C31\u7EEA"} (${res.healthCheck.detail})`);
+}
+var import_promises10;
 var init_projectforge_command = __esm({
   "dist/projectforge-command.js"() {
     "use strict";
-    import_promises9 = require("node:fs/promises");
+    import_promises10 = require("node:fs/promises");
     init_arguments();
     init_authenticated_client();
     init_client_resolver();
     init_environment();
     init_projectforge_local_client();
     init_projectforge_local_mcp();
+    init_projectforge_setup();
     init_table();
   }
 });
@@ -24111,7 +24378,7 @@ async function resolveSecretOption(options, envKeyOpt, fileOpt, processEnv) {
   }
   const filePath = stringOption(options, fileOpt);
   if (filePath) {
-    const text = (await (0, import_promises10.readFile)(filePath, "utf8")).trim();
+    const text = (await (0, import_promises11.readFile)(filePath, "utf8")).trim();
     if (!text)
       throw new Error(`\u5BC6\u94A5\u6587\u4EF6 ${filePath} \u4E3A\u7A7A`);
     return text;
@@ -24364,12 +24631,12 @@ ${agent.personaText}` : "\uFF08\u672A\u8BBE\u7F6E\uFF09"}`
       throw new Error("--persona \u4E0E --persona-file \u4E0D\u80FD\u540C\u65F6\u4F7F\u7528");
     }
     if (personaFile !== void 0) {
-      personaText = await (0, import_promises10.readFile)(personaFile, "utf8");
+      personaText = await (0, import_promises11.readFile)(personaFile, "utf8");
     } else if (personaInline !== void 0) {
       personaText = personaInline;
     }
     if (personaText !== void 0 && options["clean-persona"]) {
-      personaText = (0, import_shared17.cleanVcpPersonaText)(personaText);
+      personaText = (0, import_shared18.cleanVcpPersonaText)(personaText);
     }
     const input = {
       name,
@@ -24445,12 +24712,12 @@ ${agent.personaText}` : "\uFF08\u672A\u8BBE\u7F6E\uFF09"}`
     if (options["clear-persona"]) {
       personaText = null;
     } else if (personaFile !== void 0) {
-      personaText = await (0, import_promises10.readFile)(personaFile, "utf8");
+      personaText = await (0, import_promises11.readFile)(personaFile, "utf8");
     } else if (personaInline !== void 0) {
       personaText = personaInline;
     }
     if (typeof personaText === "string" && options["clean-persona"]) {
-      personaText = (0, import_shared17.cleanVcpPersonaText)(personaText);
+      personaText = (0, import_shared18.cleanVcpPersonaText)(personaText);
     }
     const patch = {
       ...stringOption(options, "name") ? { name: stringOption(options, "name") } : {},
@@ -24642,12 +24909,12 @@ async function runOneRing(argv, context) {
 
 ${vcpUsage()}`);
 }
-var import_promises10, import_shared17;
+var import_promises11, import_shared18;
 var init_vcp_bridge_command = __esm({
   "dist/vcp-bridge-command.js"() {
     "use strict";
-    import_promises10 = require("node:fs/promises");
-    import_shared17 = __toESM(require_dist(), 1);
+    import_promises11 = require("node:fs/promises");
+    import_shared18 = __toESM(require_dist(), 1);
     init_arguments();
     init_authenticated_client();
     init_environment();
@@ -24735,7 +25002,7 @@ async function parseJsonObjectOption(options, inlineKey, fileKey) {
   if (rawInline && filePath) {
     throw new Error(`--${inlineKey} \u4E0E --${fileKey} \u4E0D\u80FD\u540C\u65F6\u6307\u5B9A`);
   }
-  const rawText = filePath ? await (0, import_promises11.readFile)(filePath, "utf8") : rawInline;
+  const rawText = filePath ? await (0, import_promises12.readFile)(filePath, "utf8") : rawInline;
   if (!rawText)
     return void 0;
   let parsed;
@@ -24761,7 +25028,7 @@ async function connectClient3(options, context) {
   return createAuthenticatedClient(env);
 }
 async function parseJsonOrAtFile(raw, flagName) {
-  const rawText = raw.startsWith("@") ? await (0, import_promises11.readFile)(raw.slice(1), "utf8") : raw;
+  const rawText = raw.startsWith("@") ? await (0, import_promises12.readFile)(raw.slice(1), "utf8") : raw;
   let parsed;
   try {
     parsed = JSON.parse(rawText);
@@ -24780,7 +25047,7 @@ async function resolveTargetConfig(targetType, options) {
   }
   if (targetType === "a2a_agent") {
     const promptFile = stringOption(options, "prompt-file");
-    const promptTemplate = promptFile ? await (0, import_promises11.readFile)(promptFile, "utf8") : stringOption(options, "prompt");
+    const promptTemplate = promptFile ? await (0, import_promises12.readFile)(promptFile, "utf8") : stringOption(options, "prompt");
     if (!promptTemplate) {
       throw new Error("a2a_agent \u8BA2\u9605\u5FC5\u987B\u63D0\u4F9B --prompt=<tpl> \u6216 --prompt-file=<path>");
     }
@@ -25441,11 +25708,11 @@ async function runEventBusCommand(subcommand, argv, context = {}) {
 
 ${eventUsage()}`);
 }
-var import_promises11, SUB_OPTION_SCHEMA, EVENT_OPTION_SCHEMA;
+var import_promises12, SUB_OPTION_SCHEMA, EVENT_OPTION_SCHEMA;
 var init_event_bus_command = __esm({
   "dist/event-bus-command.js"() {
     "use strict";
-    import_promises11 = require("node:fs/promises");
+    import_promises12 = require("node:fs/promises");
     init_arguments();
     init_authenticated_client();
     init_environment();
@@ -25709,7 +25976,7 @@ async function runNotifyCommand(subcommand, rest, context = {}) {
       throw new Error("\u7F3A\u5C11 --body=<text> \u53C2\u6570");
     }
     const levelRaw = stringOption(parsed.options, "level");
-    if (levelRaw && !import_shared18.NOTIFICATION_LEVELS.includes(levelRaw)) {
+    if (levelRaw && !import_shared19.NOTIFICATION_LEVELS.includes(levelRaw)) {
       throw new Error(`\u65E0\u6548 --level: ${levelRaw}`);
     }
     const tagsRaw = stringOption(parsed.options, "tags");
@@ -25816,7 +26083,7 @@ async function runNotifyCommand(subcommand, rest, context = {}) {
         throw new Error("\u7F3A\u5C11 --topic");
       const kind = stringOption(parsed.options, "kind") ?? "ntfy";
       const authRaw = stringOption(parsed.options, "auth") ?? "none";
-      if (!import_shared18.NTFY_AUTH_TYPES.includes(authRaw)) {
+      if (!import_shared19.NTFY_AUTH_TYPES.includes(authRaw)) {
         throw new Error(`\u65E0\u6548 --auth: ${authRaw}`);
       }
       const priorityRaw = parseOptionalInt(stringOption(parsed.options, "priority"), "--priority");
@@ -25932,11 +26199,11 @@ ${notifyUsage()}`);
 
 ${notifyUsage()}`);
 }
-var import_shared18;
+var import_shared19;
 var init_notify_command = __esm({
   "dist/notify-command.js"() {
     "use strict";
-    import_shared18 = __toESM(require_dist(), 1);
+    import_shared19 = __toESM(require_dist(), 1);
     init_arguments();
     init_authenticated_client();
     init_environment();
@@ -25951,7 +26218,7 @@ __export(index_exports, {
   run: () => run
 });
 module.exports = __toCommonJS(index_exports);
-var import_shared19 = __toESM(require_dist(), 1);
+var import_shared20 = __toESM(require_dist(), 1);
 
 // dist/env-command.js
 init_authenticated_client();
@@ -28689,7 +28956,7 @@ async function run(argv, context = {}) {
   const [command, subcommand, ...rest] = argv;
   try {
     if (command === "version" || command === "--version" || command === "-v") {
-      log(import_shared19.VERSION);
+      log(import_shared20.VERSION);
       return 0;
     }
     if (command === "env") {
