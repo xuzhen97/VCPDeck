@@ -77,6 +77,50 @@ vcpdeck env check
 
 Tab 补全：`vcpdeck completions bash` 追加到 `~/.bashrc`，或 `vcpdeck completions powershell` 追加到 `$PROFILE`。仓库开发机可用 `pnpm vcpdeck:link` 把构建产物装成全局命令。详见 [`docs/design/cli.md`](docs/design/cli.md) §16。
 
+### 本机直连 ProjectForge（V 工程 MCP & CLI，[ADR-0085](docs/adr/0085-local-projectforge-direct-bridge.md)）
+
+当本机已运行 `vcpdeck-client`（`>= 0.44.0`）时，Client 会在 `127.0.0.1:28765` 暴露本机回环端点，使用 Server 统一维护的集群认证 Token（`VCPDECK_PF_LOCAL_TOKEN`），**无需经过 Server 中转、断网可用**，且与远程通道共享同一 `ProjectForgeHost`（零锁冲突）。
+
+1. **一键配置（Windows / Linux / macOS）**：
+   - 若已配好 CLI 登录环境（自动从 Server 拉取集群统一 Token）：
+     ```bash
+     vcpdeck pf setup
+     ```
+   - 若不想配 CLI 登录 Server，直接离线配置：
+     ```bash
+     vcpdeck pf setup --local-token=<你的集群统一Token>
+     ```
+   `vcpdeck pf setup` 会自动合并写入 `~/.gemini/config/mcp_config.json`、通用 Skill `~/.agents/skills/projectforge-local/SKILL.md`（`agy` 与 `dsh` 共用）、全局 Rule `~/.gemini/config/rules/projectforge-local.md` 及环境变量（Windows 用户变量 / POSIX `~/.vcpdeck/pf-local.env`），并探测 `127.0.0.1:28765/health`。
+
+2. **通用 `mcp.json` / `mcp_config.json` 示例（适用定制版 `dsh` / `agy` / 其他 MCP 宿主）**：
+   即使你的 `dsh` 或其他宿主目录结构是定制的，只需在其 `mcp.json` 中加入下面这段（**只用本机 MCP 时不需要配置 CLI 登录 Server 的 Token**）：
+
+   ```json
+   {
+     "mcpServers": {
+       "vcpdeck-pf-local": {
+         "command": "node",
+         "args": [
+           "<你的HOME目录>/.vcpdeck/bin/vcpdeck.cjs",
+           "pf",
+           "mcp"
+         ],
+         "env": {
+           "VCPDECK_PF_LOCAL_TOKEN": "<你的集群统一Token>"
+         }
+       }
+     }
+   }
+   ```
+
+   - Linux / macOS 路径示例：`"/home/<user>/.vcpdeck/bin/vcpdeck.cjs"`；Windows 路径示例：`"C:\\Users\\<user>\\.vcpdeck\\bin\\vcpdeck.cjs"`。
+   - 若 `vcpdeck` 已在 `PATH` 且当前环境已注入 `VCPDECK_PF_LOCAL_TOKEN`（或 Client 以当前普通用户运行），可简化为 `"command": "vcpdeck", "args": ["pf", "mcp"]` 并省略 `env`。
+   - 宿主启动后调用 `pf_local_ensure_workspace`（IDE 传入当前工作区路径，终端宿主可省略 `path` 默认取 `cwd`）即可自动对齐工作目录与工程。
+
+3. **常用直连命令**：
+   - `vcpdeck pf local-token [--reveal | set <token> | rotate | health]`
+   - `vcpdeck pf invoke --local ListWorkspaces` / `vcpdeck pf invoke local Outline --params '{"projectId":"...","path":"..."}'`
+
 ### Pi Skill
 
 Node.js 24+ 环境中按稳定 Tag 用户级安装：
