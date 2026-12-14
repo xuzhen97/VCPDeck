@@ -2720,7 +2720,7 @@ var require_projectforge = __commonJS({
   "../shared/dist/projectforge.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
-    exports2.PROJECTFORGE_PROJECT_STATUSES = exports2.PROJECTFORGE_MUTATING_COMMANDS = exports2.PROJECTFORGE_COMMANDS = exports2.ProjectForgeProtocolError = exports2.PROJECTFORGE_ERROR_CODES = exports2.PROJECTFORGE_MAX_SYNC_PROJECTS = exports2.PROJECTFORGE_MAX_TIMEOUT_MS = exports2.PROJECTFORGE_MIN_TIMEOUT_MS = exports2.PROJECTFORGE_DEFAULT_TIMEOUT_MS = exports2.PROJECTFORGE_PROTOCOL_VERSION = exports2.PROJECTFORGE_CAPABILITY = void 0;
+    exports2.PROJECTFORGE_PROJECT_STATUSES = exports2.PROJECTFORGE_MUTATING_COMMANDS = exports2.PROJECTFORGE_COMMANDS = exports2.ProjectForgeProtocolError = exports2.PROJECTFORGE_ERROR_CODES = exports2.PROJECTFORGE_MAX_SYNC_PROJECTS = exports2.PROJECTFORGE_MAX_TIMEOUT_MS = exports2.PROJECTFORGE_MIN_TIMEOUT_MS = exports2.PROJECTFORGE_DEFAULT_TIMEOUT_MS = exports2.PROJECTFORGE_LOCAL_TOKEN_MAX_LENGTH = exports2.PROJECTFORGE_LOCAL_TOKEN_MIN_LENGTH = exports2.PROJECTFORGE_LOCAL_ENDPOINT_VERSION = exports2.PROJECTFORGE_LOCAL_DEFAULT_PORT = exports2.PROJECTFORGE_PROTOCOL_VERSION = exports2.PROJECTFORGE_CAPABILITY = void 0;
     exports2.isProjectForgeCommand = isProjectForgeCommand;
     exports2.normalizeProjectForgeTimeout = normalizeProjectForgeTimeout;
     exports2.parseProjectForgeCapabilityStatus = parseProjectForgeCapabilityStatus;
@@ -2730,8 +2730,17 @@ var require_projectforge = __commonJS({
     exports2.parseProjectForgeClientResponse = parseProjectForgeClientResponse;
     exports2.parseProjectForgeProjectSummary = parseProjectForgeProjectSummary;
     exports2.parseProjectForgeProjectsSync = parseProjectForgeProjectsSync;
+    exports2.validateProjectForgeLocalToken = validateProjectForgeLocalToken;
+    exports2.parseProjectForgeLocalAuthSyncPayload = parseProjectForgeLocalAuthSyncPayload2;
+    exports2.parseProjectForgeLocalAuthSetInput = parseProjectForgeLocalAuthSetInput;
+    exports2.parseProjectForgeLocalEndpointPointer = parseProjectForgeLocalEndpointPointer2;
+    exports2.parseProjectForgeLocalInvokeRequest = parseProjectForgeLocalInvokeRequest;
     exports2.PROJECTFORGE_CAPABILITY = "projectforge";
     exports2.PROJECTFORGE_PROTOCOL_VERSION = 1;
+    exports2.PROJECTFORGE_LOCAL_DEFAULT_PORT = 28765;
+    exports2.PROJECTFORGE_LOCAL_ENDPOINT_VERSION = 1;
+    exports2.PROJECTFORGE_LOCAL_TOKEN_MIN_LENGTH = 24;
+    exports2.PROJECTFORGE_LOCAL_TOKEN_MAX_LENGTH = 256;
     exports2.PROJECTFORGE_DEFAULT_TIMEOUT_MS = 3e4;
     exports2.PROJECTFORGE_MIN_TIMEOUT_MS = 1e3;
     exports2.PROJECTFORGE_MAX_TIMEOUT_MS = 18e4;
@@ -2746,7 +2755,9 @@ var require_projectforge = __commonJS({
       COMMAND_FAILED: "PF_COMMAND_FAILED",
       RESPONSE_TOO_LARGE: "PF_RESPONSE_TOO_LARGE",
       WORKSPACE_NOT_FOUND: "PF_WORKSPACE_NOT_FOUND",
-      PROJECT_NOT_FOUND: "PF_PROJECT_NOT_FOUND"
+      PROJECT_NOT_FOUND: "PF_PROJECT_NOT_FOUND",
+      UNAUTHORIZED: "PF_UNAUTHORIZED",
+      LOCAL_AUTH_NOT_READY: "PF_LOCAL_AUTH_NOT_READY"
     };
     var ProjectForgeProtocolError = class extends Error {
       code = exports2.PROJECTFORGE_ERROR_CODES.PROTOCOL_INVALID;
@@ -3144,6 +3155,126 @@ var require_projectforge = __commonJS({
         full: value2.full,
         projects,
         ...purgedProjectIds !== void 0 ? { purgedProjectIds } : {}
+      };
+    }
+    function validateProjectForgeLocalToken(raw) {
+      if (typeof raw !== "string") {
+        throw new ProjectForgeProtocolError("token \u5FC5\u987B\u4E3A\u5B57\u7B26\u4E32");
+      }
+      const trimmed = raw.trim();
+      if (trimmed.length < exports2.PROJECTFORGE_LOCAL_TOKEN_MIN_LENGTH || trimmed.length > exports2.PROJECTFORGE_LOCAL_TOKEN_MAX_LENGTH) {
+        throw new ProjectForgeProtocolError(`token \u957F\u5EA6\u5FC5\u987B\u5728 ${exports2.PROJECTFORGE_LOCAL_TOKEN_MIN_LENGTH} \u5230 ${exports2.PROJECTFORGE_LOCAL_TOKEN_MAX_LENGTH} \u4E2A\u5B57\u7B26\u4E4B\u95F4`);
+      }
+      if (/\s/.test(trimmed)) {
+        throw new ProjectForgeProtocolError("token \u4E0D\u5F97\u5305\u542B\u7A7A\u767D\u6216\u63A7\u5236\u5B57\u7B26");
+      }
+      for (let i = 0; i < trimmed.length; i += 1) {
+        const code = trimmed.charCodeAt(i);
+        if (code <= 31 || code === 127) {
+          throw new ProjectForgeProtocolError("token \u4E0D\u5F97\u5305\u542B\u7A7A\u767D\u6216\u63A7\u5236\u5B57\u7B26");
+        }
+      }
+      return trimmed;
+    }
+    function parseProjectForgeLocalAuthSyncPayload2(value2) {
+      if (!isRecord3(value2)) {
+        throw new ProjectForgeProtocolError("pf:local-auth-sync \u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const allowed = /* @__PURE__ */ new Set(["version", "token", "updatedAt"]);
+      for (const key of Object.keys(value2)) {
+        if (!allowed.has(key)) {
+          throw new ProjectForgeProtocolError(`pf:local-auth-sync \u542B\u672A\u77E5\u5B57\u6BB5 ${key}`);
+        }
+      }
+      if (typeof value2.version !== "number" || !Number.isInteger(value2.version) || value2.version < 1) {
+        throw new ProjectForgeProtocolError("pf:local-auth-sync.version \u5FC5\u987B\u4E3A\u6B63\u6574\u6570");
+      }
+      const token = validateProjectForgeLocalToken(value2.token);
+      const updatedAt = requireNonEmptyString(value2.updatedAt, "updatedAt", 64);
+      return { version: value2.version, token, updatedAt };
+    }
+    function parseProjectForgeLocalAuthSetInput(value2) {
+      if (!isRecord3(value2)) {
+        throw new ProjectForgeProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const allowed = /* @__PURE__ */ new Set(["token"]);
+      for (const key of Object.keys(value2)) {
+        if (!allowed.has(key)) {
+          throw new ProjectForgeProtocolError(`\u8BF7\u6C42\u4F53\u542B\u672A\u77E5\u5B57\u6BB5 ${key}`);
+        }
+      }
+      return { token: validateProjectForgeLocalToken(value2.token) };
+    }
+    function parseProjectForgeLocalEndpointPointer2(value2) {
+      if (!isRecord3(value2)) {
+        throw new ProjectForgeProtocolError("local-endpoint \u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const allowed = /* @__PURE__ */ new Set([
+        "version",
+        "pid",
+        "clientId",
+        "host",
+        "port",
+        "protocolVersion",
+        "updatedAt"
+      ]);
+      for (const key of Object.keys(value2)) {
+        if (!allowed.has(key)) {
+          throw new ProjectForgeProtocolError(`local-endpoint \u542B\u672A\u77E5\u5B57\u6BB5 ${key}`);
+        }
+      }
+      if (value2.version !== exports2.PROJECTFORGE_LOCAL_ENDPOINT_VERSION) {
+        throw new ProjectForgeProtocolError(`\u4E0D\u652F\u6301\u7684 local-endpoint \u7248\u672C: ${String(value2.version)}`);
+      }
+      if (typeof value2.pid !== "number" || !Number.isInteger(value2.pid) || value2.pid < 1) {
+        throw new ProjectForgeProtocolError("local-endpoint.pid \u5FC5\u987B\u4E3A\u6B63\u6574\u6570");
+      }
+      const clientId = requireNonEmptyString(value2.clientId, "clientId", 128);
+      if (value2.host !== "127.0.0.1") {
+        throw new ProjectForgeProtocolError("local-endpoint.host \u5FC5\u987B\u4E3A 127.0.0.1");
+      }
+      if (typeof value2.port !== "number" || !Number.isInteger(value2.port) || value2.port < 1 || value2.port > 65535) {
+        throw new ProjectForgeProtocolError("local-endpoint.port \u5FC5\u987B\u4E3A 1\u201365535 \u7684\u6574\u6570");
+      }
+      if (value2.protocolVersion !== exports2.PROJECTFORGE_PROTOCOL_VERSION) {
+        throw new ProjectForgeProtocolError(`\u4E0D\u652F\u6301\u7684\u534F\u8BAE\u7248\u672C: ${String(value2.protocolVersion)}`);
+      }
+      const updatedAt = requireNonEmptyString(value2.updatedAt, "updatedAt", 64);
+      return {
+        version: exports2.PROJECTFORGE_LOCAL_ENDPOINT_VERSION,
+        pid: value2.pid,
+        clientId,
+        host: "127.0.0.1",
+        port: value2.port,
+        protocolVersion: exports2.PROJECTFORGE_PROTOCOL_VERSION,
+        updatedAt
+      };
+    }
+    function parseProjectForgeLocalInvokeRequest(value2) {
+      if (!isRecord3(value2)) {
+        throw new ProjectForgeProtocolError("local invoke \u8BF7\u6C42\u4F53\u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const allowed = /* @__PURE__ */ new Set(["command", "params", "actorName"]);
+      for (const key of Object.keys(value2)) {
+        if (!allowed.has(key)) {
+          throw new ProjectForgeProtocolError(`local invoke \u542B\u672A\u77E5\u5B57\u6BB5 ${key}`);
+        }
+      }
+      if (!isProjectForgeCommand(value2.command)) {
+        throw new ProjectForgeProtocolError(`\u4E0D\u652F\u6301\u7684 ProjectForge \u547D\u4EE4: ${String(value2.command)}`);
+      }
+      let params = {};
+      if (value2.params !== void 0) {
+        if (!isRecord3(value2.params)) {
+          throw new ProjectForgeProtocolError("params \u5FC5\u987B\u4E3A\u666E\u901A\u5BF9\u8C61");
+        }
+        params = { ...value2.params };
+      }
+      const actorName = optionalString(value2.actorName, "actorName", 128) ?? "local-operator";
+      return {
+        command: value2.command,
+        params,
+        actorName
       };
     }
   }
@@ -8652,6 +8783,8 @@ var require_dist = __commonJS({
       PF_REQUEST: "pf:request",
       PF_RESPONSE: "pf:response",
       PF_PROJECTS_SYNC: "pf:projects-sync",
+      /** Server → Client：全集群本机 ProjectForge 认证 Token 同步（ADR-0085） */
+      PF_LOCAL_AUTH_SYNC: "pf:local-auth-sync",
       /** Server → /app 浏览器：领域事件总线实时推送（ADR-0080） */
       EVENTBUS_EVENT: "eventbus:event"
     };
@@ -9847,7 +9980,13 @@ function createProjectForgeApi(client) {
       command,
       params,
       ...options.timeoutMs !== void 0 ? { timeoutMs: options.timeoutMs } : {}
-    }, options.signal)
+    }, options.signal),
+    getLocalAuth: (options = {}) => {
+      const qs = options.reveal ? "?reveal=true" : "";
+      return client.request("GET", `/api/projectforge/local-auth${qs}`, void 0, options.signal);
+    },
+    setLocalAuth: (token, signal) => client.request("PUT", "/api/projectforge/local-auth", { token }, signal),
+    rotateLocalAuth: (signal) => client.request("POST", "/api/projectforge/local-auth/rotate", {}, signal)
   };
 }
 var init_projectforge = __esm({
@@ -22944,6 +23083,109 @@ var init_proxies_command = __esm({
   }
 });
 
+// dist/projectforge-local-client.js
+function isPidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    const code = error?.code;
+    return code === "EPERM";
+  }
+}
+function resolveLocalEndpointUrl(env = process.env, home = (0, import_node_os6.homedir)()) {
+  const override = env.VCPDECK_PF_LOCAL_URL?.trim();
+  if (override) {
+    return { baseUrl: override.replace(/\/+$/, ""), source: "env" };
+  }
+  const pointerPath = env.VCPDECK_PF_LOCAL_ENDPOINT_FILE?.trim() || (0, import_node_path6.join)(home, ".vcpdeck", "projectforge", "local-endpoint.json");
+  try {
+    const raw = JSON.parse((0, import_node_fs5.readFileSync)(pointerPath, "utf8"));
+    const pointer = (0, import_shared16.parseProjectForgeLocalEndpointPointer)(raw);
+    if (isPidAlive(pointer.pid)) {
+      return {
+        baseUrl: `http://${pointer.host}:${pointer.port}`,
+        source: "pointer"
+      };
+    }
+  } catch {
+  }
+  return {
+    baseUrl: `http://127.0.0.1:${import_shared16.PROJECTFORGE_LOCAL_DEFAULT_PORT}`,
+    source: "default"
+  };
+}
+function resolveLocalAuthToken(explicitToken, env = process.env, home = (0, import_node_os6.homedir)()) {
+  if (explicitToken?.trim())
+    return explicitToken.trim();
+  const envToken = env.VCPDECK_PF_LOCAL_TOKEN?.trim();
+  if (envToken)
+    return envToken;
+  const authFile = env.VCPDECK_PF_LOCAL_AUTH_FILE?.trim() || (0, import_node_path6.join)(home, ".vcpdeck", "projectforge", "local-auth.json");
+  try {
+    const raw = JSON.parse((0, import_node_fs5.readFileSync)(authFile, "utf8"));
+    return (0, import_shared16.parseProjectForgeLocalAuthSyncPayload)(raw).token;
+  } catch {
+    return null;
+  }
+}
+async function callLocalEndpoint(path, init, options) {
+  const env = options.processEnv ?? process.env;
+  const home = options.homeDir ?? (0, import_node_os6.homedir)();
+  const baseUrl = options.baseUrl?.replace(/\/+$/, "") ?? resolveLocalEndpointUrl(env, home).baseUrl;
+  const token = resolveLocalAuthToken(options.token, env, home);
+  if (!token) {
+    throw new Error("\u672A\u627E\u5230\u672C\u673A ProjectForge \u8BA4\u8BC1 Token\uFF1A\u8BF7\u5148\u8FDE\u63A5\u8FC7 Server\uFF0C\u6216\u901A\u8FC7 --local-token / VCPDECK_PF_LOCAL_TOKEN \u6307\u5B9A");
+  }
+  const fetchImpl = options.fetch ?? fetch;
+  const timeoutMs = options.timeoutMs ?? 3e4;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetchImpl(`${baseUrl}${path}`, {
+      ...init,
+      signal: controller.signal,
+      headers: {
+        ...init.headers ?? {},
+        Authorization: `Bearer ${token}`
+      }
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json || json.ok === false) {
+      const msg = json?.error?.message || `\u672C\u673A ProjectForge \u8BF7\u6C42\u5931\u8D25 (HTTP ${res.status})`;
+      const code = json?.error?.code;
+      throw new Error(code ? `[${code}] ${msg}` : msg);
+    }
+    return json.data !== void 0 ? json.data : json;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function probeLocalProjectForge(options = {}) {
+  return callLocalEndpoint("/health", { method: "GET" }, options);
+}
+async function invokeLocalProjectForge(command, params = {}, options = {}) {
+  return callLocalEndpoint("/pf/invoke", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      command,
+      params,
+      ...options.actorName ? { actorName: options.actorName } : {}
+    })
+  }, options);
+}
+var import_node_fs5, import_node_os6, import_node_path6, import_shared16;
+var init_projectforge_local_client = __esm({
+  "dist/projectforge-local-client.js"() {
+    "use strict";
+    import_node_fs5 = require("node:fs");
+    import_node_os6 = require("node:os");
+    import_node_path6 = require("node:path");
+    import_shared16 = __toESM(require_dist(), 1);
+  }
+});
+
 // dist/projectforge-command.js
 var projectforge_command_exports = {};
 __export(projectforge_command_exports, {
@@ -22961,7 +23203,8 @@ function pfUsage() {
     "  vcpdeck pf workspaces remove <client> <id-or-alias> [--env=<name>] [--json]",
     "  vcpdeck pf projects [--client=<name|id>] [--status=<active|review|accepted>] [--q=<keyword>] [--include-deleted] [--online-only] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
     "  vcpdeck pf audits [--client=<name|id>] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
-    "  vcpdeck pf invoke <client> <command> [--params=<json> | --params-file=<path>] [--timeout=<ms>] [--env=<name>] [--json]"
+    "  vcpdeck pf invoke <client|local> <command> [--params=<json> | --params-file=<path>] [--local] [--local-token=<tok>] [--timeout=<ms>] [--env=<name>] [--json]",
+    "  vcpdeck pf local-token [set <token> | rotate | health] [--reveal] [--local-token=<tok>] [--env=<name>] [--json]"
   ].join("\n");
 }
 async function connectClient(options, context) {
@@ -22996,6 +23239,10 @@ async function runProjectForgeCommand(subcommand, argv, context = {}) {
   }
   if (subcommand === "invoke") {
     await runInvoke(argv, context);
+    return;
+  }
+  if (subcommand === "local-token") {
+    await runLocalToken(argv, context);
     return;
   }
   throw new Error(pfUsage());
@@ -23169,12 +23416,33 @@ async function runAudits(argv, context) {
 async function runInvoke(argv, context) {
   const log = context.log ?? console.log;
   const { positionals, options } = parseCommandArgs(argv, {
-    value: ["env", "environment", "params", "params-file", "timeout"],
-    boolean: ["json"]
+    value: [
+      "env",
+      "environment",
+      "params",
+      "params-file",
+      "timeout",
+      "local-token"
+    ],
+    boolean: ["json", "local", "via-server"]
   });
-  const [clientRef, command] = positionals;
+  const forceLocal = Boolean(options.local);
+  const forceServer = Boolean(options["via-server"]);
+  if (forceLocal && forceServer) {
+    throw new Error("--local \u4E0E --via-server \u4E0D\u80FD\u540C\u65F6\u4F7F\u7528");
+  }
+  const [firstArg, secondArg] = positionals;
+  let clientRef;
+  let command;
+  if (forceLocal && positionals.length === 1) {
+    clientRef = "local";
+    command = firstArg;
+  } else {
+    clientRef = firstArg;
+    command = secondArg;
+  }
   if (!clientRef || !command) {
-    throw new Error("\u7528\u6CD5: vcpdeck pf invoke <client> <command> [--params=<json>]");
+    throw new Error("\u7528\u6CD5: vcpdeck pf invoke <client|local> <command> [--params=<json>] [--local]");
   }
   let params = {};
   const rawParams = stringOption(options, "params");
@@ -23189,9 +23457,19 @@ async function runInvoke(argv, context) {
   }
   const timeoutRaw = stringOption(options, "timeout");
   const timeoutMs = timeoutRaw ? Number.parseInt(timeoutRaw, 10) : void 0;
-  const client = await connectClient(options, context);
-  const clientId = await resolveClientId(clientRef, client);
-  const result = await client.projectforge.invoke(clientId, command, params, { ...timeoutMs !== void 0 ? { timeoutMs } : {} });
+  const useLocal = forceLocal || !forceServer && (clientRef === "local" || clientRef === "self");
+  let result;
+  if (useLocal) {
+    result = await invokeLocalProjectForge(command, params, {
+      token: stringOption(options, "local-token"),
+      timeoutMs,
+      processEnv: context.processEnv
+    });
+  } else {
+    const client = await connectClient(options, context);
+    const clientId = await resolveClientId(clientRef, client);
+    result = await client.projectforge.invoke(clientId, command, params, { ...timeoutMs !== void 0 ? { timeoutMs } : {} });
+  }
   if (options.json) {
     log(JSON.stringify(result, null, 2));
     return;
@@ -23207,6 +23485,58 @@ async function runInvoke(argv, context) {
   }
   log(JSON.stringify(result, null, 2));
 }
+async function runLocalToken(argv, context) {
+  const log = context.log ?? console.log;
+  const [action, ...rest] = argv;
+  if (action === "health") {
+    const { options: options2 } = parseCommandArgs(rest, {
+      value: ["local-token"],
+      boolean: ["json"]
+    });
+    const health = await probeLocalProjectForge({
+      token: stringOption(options2, "local-token"),
+      processEnv: context.processEnv
+    });
+    log(JSON.stringify(health, null, 2));
+    return;
+  }
+  const { positionals, options } = parseCommandArgs(action && action !== "set" && action !== "rotate" ? argv : rest, {
+    value: ["env", "environment"],
+    boolean: ["json", "reveal"]
+  });
+  const client = await connectClient(options, context);
+  if (action === "set") {
+    const token = positionals[0];
+    if (!token)
+      throw new Error("\u7528\u6CD5: vcpdeck pf local-token set <token>");
+    const res = await client.projectforge.setLocalAuth(token);
+    if (options.json) {
+      log(JSON.stringify(res, null, 2));
+      return;
+    }
+    log(`\u5DF2\u66F4\u65B0\u96C6\u7FA4\u672C\u673A\u76F4\u8FDE Token\uFF08v${res.version}\uFF09\uFF0C\u5DF2\u63A8\u9001\u5230 ${res.connectedSyncedClients ?? 0} \u53F0\u5728\u7EBF\u673A\u5668`);
+    return;
+  }
+  if (action === "rotate") {
+    const res = await client.projectforge.rotateLocalAuth();
+    if (options.json) {
+      log(JSON.stringify(res, null, 2));
+      return;
+    }
+    log(`\u5DF2\u8F6E\u6362\u96C6\u7FA4\u672C\u673A\u76F4\u8FDE Token\uFF08v${res.version}\uFF09\uFF1A${res.token ?? res.tokenPreview}\uFF08\u5DF2\u63A8\u9001 ${res.connectedSyncedClients ?? 0} \u53F0\u5728\u7EBF\u673A\u5668\uFF09`);
+    return;
+  }
+  const info = await client.projectforge.getLocalAuth({
+    reveal: Boolean(options.reveal)
+  });
+  if (options.json) {
+    log(JSON.stringify(info, null, 2));
+    return;
+  }
+  log(`\u7248\u672C: v${info.version}`);
+  log(`\u51ED\u8BC1: ${info.token ?? info.tokenPreview ?? "(\u672A\u914D\u7F6E)"}`);
+  log(`\u66F4\u65B0\u4E8E: ${info.updatedAt ?? "-"} (${info.updatedBy ?? "-"})`);
+}
 var import_promises9;
 var init_projectforge_command = __esm({
   "dist/projectforge-command.js"() {
@@ -23216,6 +23546,7 @@ var init_projectforge_command = __esm({
     init_authenticated_client();
     init_client_resolver();
     init_environment();
+    init_projectforge_local_client();
     init_table();
   }
 });
@@ -23538,7 +23869,7 @@ ${agent.personaText}` : "\uFF08\u672A\u8BBE\u7F6E\uFF09"}`
       personaText = personaInline;
     }
     if (personaText !== void 0 && options["clean-persona"]) {
-      personaText = (0, import_shared16.cleanVcpPersonaText)(personaText);
+      personaText = (0, import_shared17.cleanVcpPersonaText)(personaText);
     }
     const input = {
       name,
@@ -23619,7 +23950,7 @@ ${agent.personaText}` : "\uFF08\u672A\u8BBE\u7F6E\uFF09"}`
       personaText = personaInline;
     }
     if (typeof personaText === "string" && options["clean-persona"]) {
-      personaText = (0, import_shared16.cleanVcpPersonaText)(personaText);
+      personaText = (0, import_shared17.cleanVcpPersonaText)(personaText);
     }
     const patch = {
       ...stringOption(options, "name") ? { name: stringOption(options, "name") } : {},
@@ -23811,12 +24142,12 @@ async function runOneRing(argv, context) {
 
 ${vcpUsage()}`);
 }
-var import_promises10, import_shared16;
+var import_promises10, import_shared17;
 var init_vcp_bridge_command = __esm({
   "dist/vcp-bridge-command.js"() {
     "use strict";
     import_promises10 = require("node:fs/promises");
-    import_shared16 = __toESM(require_dist(), 1);
+    import_shared17 = __toESM(require_dist(), 1);
     init_arguments();
     init_authenticated_client();
     init_environment();
@@ -24878,7 +25209,7 @@ async function runNotifyCommand(subcommand, rest, context = {}) {
       throw new Error("\u7F3A\u5C11 --body=<text> \u53C2\u6570");
     }
     const levelRaw = stringOption(parsed.options, "level");
-    if (levelRaw && !import_shared17.NOTIFICATION_LEVELS.includes(levelRaw)) {
+    if (levelRaw && !import_shared18.NOTIFICATION_LEVELS.includes(levelRaw)) {
       throw new Error(`\u65E0\u6548 --level: ${levelRaw}`);
     }
     const tagsRaw = stringOption(parsed.options, "tags");
@@ -24985,7 +25316,7 @@ async function runNotifyCommand(subcommand, rest, context = {}) {
         throw new Error("\u7F3A\u5C11 --topic");
       const kind = stringOption(parsed.options, "kind") ?? "ntfy";
       const authRaw = stringOption(parsed.options, "auth") ?? "none";
-      if (!import_shared17.NTFY_AUTH_TYPES.includes(authRaw)) {
+      if (!import_shared18.NTFY_AUTH_TYPES.includes(authRaw)) {
         throw new Error(`\u65E0\u6548 --auth: ${authRaw}`);
       }
       const priorityRaw = parseOptionalInt(stringOption(parsed.options, "priority"), "--priority");
@@ -25101,11 +25432,11 @@ ${notifyUsage()}`);
 
 ${notifyUsage()}`);
 }
-var import_shared17;
+var import_shared18;
 var init_notify_command = __esm({
   "dist/notify-command.js"() {
     "use strict";
-    import_shared17 = __toESM(require_dist(), 1);
+    import_shared18 = __toESM(require_dist(), 1);
     init_arguments();
     init_authenticated_client();
     init_environment();
@@ -25120,7 +25451,7 @@ __export(index_exports, {
   run: () => run
 });
 module.exports = __toCommonJS(index_exports);
-var import_shared18 = __toESM(require_dist(), 1);
+var import_shared19 = __toESM(require_dist(), 1);
 
 // dist/env-command.js
 init_authenticated_client();
@@ -27858,7 +28189,7 @@ async function run(argv, context = {}) {
   const [command, subcommand, ...rest] = argv;
   try {
     if (command === "version" || command === "--version" || command === "-v") {
-      log(import_shared18.VERSION);
+      log(import_shared19.VERSION);
       return 0;
     }
     if (command === "env") {

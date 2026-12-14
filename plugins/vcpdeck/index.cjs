@@ -2712,7 +2712,7 @@ var require_projectforge = __commonJS({
   "../shared/dist/projectforge.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
-    exports2.PROJECTFORGE_PROJECT_STATUSES = exports2.PROJECTFORGE_MUTATING_COMMANDS = exports2.PROJECTFORGE_COMMANDS = exports2.ProjectForgeProtocolError = exports2.PROJECTFORGE_ERROR_CODES = exports2.PROJECTFORGE_MAX_SYNC_PROJECTS = exports2.PROJECTFORGE_MAX_TIMEOUT_MS = exports2.PROJECTFORGE_MIN_TIMEOUT_MS = exports2.PROJECTFORGE_DEFAULT_TIMEOUT_MS = exports2.PROJECTFORGE_PROTOCOL_VERSION = exports2.PROJECTFORGE_CAPABILITY = void 0;
+    exports2.PROJECTFORGE_PROJECT_STATUSES = exports2.PROJECTFORGE_MUTATING_COMMANDS = exports2.PROJECTFORGE_COMMANDS = exports2.ProjectForgeProtocolError = exports2.PROJECTFORGE_ERROR_CODES = exports2.PROJECTFORGE_MAX_SYNC_PROJECTS = exports2.PROJECTFORGE_MAX_TIMEOUT_MS = exports2.PROJECTFORGE_MIN_TIMEOUT_MS = exports2.PROJECTFORGE_DEFAULT_TIMEOUT_MS = exports2.PROJECTFORGE_LOCAL_TOKEN_MAX_LENGTH = exports2.PROJECTFORGE_LOCAL_TOKEN_MIN_LENGTH = exports2.PROJECTFORGE_LOCAL_ENDPOINT_VERSION = exports2.PROJECTFORGE_LOCAL_DEFAULT_PORT = exports2.PROJECTFORGE_PROTOCOL_VERSION = exports2.PROJECTFORGE_CAPABILITY = void 0;
     exports2.isProjectForgeCommand = isProjectForgeCommand;
     exports2.normalizeProjectForgeTimeout = normalizeProjectForgeTimeout;
     exports2.parseProjectForgeCapabilityStatus = parseProjectForgeCapabilityStatus;
@@ -2722,8 +2722,17 @@ var require_projectforge = __commonJS({
     exports2.parseProjectForgeClientResponse = parseProjectForgeClientResponse;
     exports2.parseProjectForgeProjectSummary = parseProjectForgeProjectSummary;
     exports2.parseProjectForgeProjectsSync = parseProjectForgeProjectsSync;
+    exports2.validateProjectForgeLocalToken = validateProjectForgeLocalToken;
+    exports2.parseProjectForgeLocalAuthSyncPayload = parseProjectForgeLocalAuthSyncPayload;
+    exports2.parseProjectForgeLocalAuthSetInput = parseProjectForgeLocalAuthSetInput;
+    exports2.parseProjectForgeLocalEndpointPointer = parseProjectForgeLocalEndpointPointer;
+    exports2.parseProjectForgeLocalInvokeRequest = parseProjectForgeLocalInvokeRequest;
     exports2.PROJECTFORGE_CAPABILITY = "projectforge";
     exports2.PROJECTFORGE_PROTOCOL_VERSION = 1;
+    exports2.PROJECTFORGE_LOCAL_DEFAULT_PORT = 28765;
+    exports2.PROJECTFORGE_LOCAL_ENDPOINT_VERSION = 1;
+    exports2.PROJECTFORGE_LOCAL_TOKEN_MIN_LENGTH = 24;
+    exports2.PROJECTFORGE_LOCAL_TOKEN_MAX_LENGTH = 256;
     exports2.PROJECTFORGE_DEFAULT_TIMEOUT_MS = 3e4;
     exports2.PROJECTFORGE_MIN_TIMEOUT_MS = 1e3;
     exports2.PROJECTFORGE_MAX_TIMEOUT_MS = 18e4;
@@ -2738,7 +2747,9 @@ var require_projectforge = __commonJS({
       COMMAND_FAILED: "PF_COMMAND_FAILED",
       RESPONSE_TOO_LARGE: "PF_RESPONSE_TOO_LARGE",
       WORKSPACE_NOT_FOUND: "PF_WORKSPACE_NOT_FOUND",
-      PROJECT_NOT_FOUND: "PF_PROJECT_NOT_FOUND"
+      PROJECT_NOT_FOUND: "PF_PROJECT_NOT_FOUND",
+      UNAUTHORIZED: "PF_UNAUTHORIZED",
+      LOCAL_AUTH_NOT_READY: "PF_LOCAL_AUTH_NOT_READY"
     };
     var ProjectForgeProtocolError = class extends Error {
       code = exports2.PROJECTFORGE_ERROR_CODES.PROTOCOL_INVALID;
@@ -3136,6 +3147,126 @@ var require_projectforge = __commonJS({
         full: value.full,
         projects,
         ...purgedProjectIds !== void 0 ? { purgedProjectIds } : {}
+      };
+    }
+    function validateProjectForgeLocalToken(raw) {
+      if (typeof raw !== "string") {
+        throw new ProjectForgeProtocolError("token \u5FC5\u987B\u4E3A\u5B57\u7B26\u4E32");
+      }
+      const trimmed = raw.trim();
+      if (trimmed.length < exports2.PROJECTFORGE_LOCAL_TOKEN_MIN_LENGTH || trimmed.length > exports2.PROJECTFORGE_LOCAL_TOKEN_MAX_LENGTH) {
+        throw new ProjectForgeProtocolError(`token \u957F\u5EA6\u5FC5\u987B\u5728 ${exports2.PROJECTFORGE_LOCAL_TOKEN_MIN_LENGTH} \u5230 ${exports2.PROJECTFORGE_LOCAL_TOKEN_MAX_LENGTH} \u4E2A\u5B57\u7B26\u4E4B\u95F4`);
+      }
+      if (/\s/.test(trimmed)) {
+        throw new ProjectForgeProtocolError("token \u4E0D\u5F97\u5305\u542B\u7A7A\u767D\u6216\u63A7\u5236\u5B57\u7B26");
+      }
+      for (let i = 0; i < trimmed.length; i += 1) {
+        const code = trimmed.charCodeAt(i);
+        if (code <= 31 || code === 127) {
+          throw new ProjectForgeProtocolError("token \u4E0D\u5F97\u5305\u542B\u7A7A\u767D\u6216\u63A7\u5236\u5B57\u7B26");
+        }
+      }
+      return trimmed;
+    }
+    function parseProjectForgeLocalAuthSyncPayload(value) {
+      if (!isRecord3(value)) {
+        throw new ProjectForgeProtocolError("pf:local-auth-sync \u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const allowed = /* @__PURE__ */ new Set(["version", "token", "updatedAt"]);
+      for (const key of Object.keys(value)) {
+        if (!allowed.has(key)) {
+          throw new ProjectForgeProtocolError(`pf:local-auth-sync \u542B\u672A\u77E5\u5B57\u6BB5 ${key}`);
+        }
+      }
+      if (typeof value.version !== "number" || !Number.isInteger(value.version) || value.version < 1) {
+        throw new ProjectForgeProtocolError("pf:local-auth-sync.version \u5FC5\u987B\u4E3A\u6B63\u6574\u6570");
+      }
+      const token = validateProjectForgeLocalToken(value.token);
+      const updatedAt = requireNonEmptyString(value.updatedAt, "updatedAt", 64);
+      return { version: value.version, token, updatedAt };
+    }
+    function parseProjectForgeLocalAuthSetInput(value) {
+      if (!isRecord3(value)) {
+        throw new ProjectForgeProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const allowed = /* @__PURE__ */ new Set(["token"]);
+      for (const key of Object.keys(value)) {
+        if (!allowed.has(key)) {
+          throw new ProjectForgeProtocolError(`\u8BF7\u6C42\u4F53\u542B\u672A\u77E5\u5B57\u6BB5 ${key}`);
+        }
+      }
+      return { token: validateProjectForgeLocalToken(value.token) };
+    }
+    function parseProjectForgeLocalEndpointPointer(value) {
+      if (!isRecord3(value)) {
+        throw new ProjectForgeProtocolError("local-endpoint \u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const allowed = /* @__PURE__ */ new Set([
+        "version",
+        "pid",
+        "clientId",
+        "host",
+        "port",
+        "protocolVersion",
+        "updatedAt"
+      ]);
+      for (const key of Object.keys(value)) {
+        if (!allowed.has(key)) {
+          throw new ProjectForgeProtocolError(`local-endpoint \u542B\u672A\u77E5\u5B57\u6BB5 ${key}`);
+        }
+      }
+      if (value.version !== exports2.PROJECTFORGE_LOCAL_ENDPOINT_VERSION) {
+        throw new ProjectForgeProtocolError(`\u4E0D\u652F\u6301\u7684 local-endpoint \u7248\u672C: ${String(value.version)}`);
+      }
+      if (typeof value.pid !== "number" || !Number.isInteger(value.pid) || value.pid < 1) {
+        throw new ProjectForgeProtocolError("local-endpoint.pid \u5FC5\u987B\u4E3A\u6B63\u6574\u6570");
+      }
+      const clientId = requireNonEmptyString(value.clientId, "clientId", 128);
+      if (value.host !== "127.0.0.1") {
+        throw new ProjectForgeProtocolError("local-endpoint.host \u5FC5\u987B\u4E3A 127.0.0.1");
+      }
+      if (typeof value.port !== "number" || !Number.isInteger(value.port) || value.port < 1 || value.port > 65535) {
+        throw new ProjectForgeProtocolError("local-endpoint.port \u5FC5\u987B\u4E3A 1\u201365535 \u7684\u6574\u6570");
+      }
+      if (value.protocolVersion !== exports2.PROJECTFORGE_PROTOCOL_VERSION) {
+        throw new ProjectForgeProtocolError(`\u4E0D\u652F\u6301\u7684\u534F\u8BAE\u7248\u672C: ${String(value.protocolVersion)}`);
+      }
+      const updatedAt = requireNonEmptyString(value.updatedAt, "updatedAt", 64);
+      return {
+        version: exports2.PROJECTFORGE_LOCAL_ENDPOINT_VERSION,
+        pid: value.pid,
+        clientId,
+        host: "127.0.0.1",
+        port: value.port,
+        protocolVersion: exports2.PROJECTFORGE_PROTOCOL_VERSION,
+        updatedAt
+      };
+    }
+    function parseProjectForgeLocalInvokeRequest(value) {
+      if (!isRecord3(value)) {
+        throw new ProjectForgeProtocolError("local invoke \u8BF7\u6C42\u4F53\u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const allowed = /* @__PURE__ */ new Set(["command", "params", "actorName"]);
+      for (const key of Object.keys(value)) {
+        if (!allowed.has(key)) {
+          throw new ProjectForgeProtocolError(`local invoke \u542B\u672A\u77E5\u5B57\u6BB5 ${key}`);
+        }
+      }
+      if (!isProjectForgeCommand(value.command)) {
+        throw new ProjectForgeProtocolError(`\u4E0D\u652F\u6301\u7684 ProjectForge \u547D\u4EE4: ${String(value.command)}`);
+      }
+      let params = {};
+      if (value.params !== void 0) {
+        if (!isRecord3(value.params)) {
+          throw new ProjectForgeProtocolError("params \u5FC5\u987B\u4E3A\u666E\u901A\u5BF9\u8C61");
+        }
+        params = { ...value.params };
+      }
+      const actorName = optionalString(value.actorName, "actorName", 128) ?? "local-operator";
+      return {
+        command: value.command,
+        params,
+        actorName
       };
     }
   }
@@ -8644,6 +8775,8 @@ var require_dist = __commonJS({
       PF_REQUEST: "pf:request",
       PF_RESPONSE: "pf:response",
       PF_PROJECTS_SYNC: "pf:projects-sync",
+      /** Server → Client：全集群本机 ProjectForge 认证 Token 同步（ADR-0085） */
+      PF_LOCAL_AUTH_SYNC: "pf:local-auth-sync",
       /** Server → /app 浏览器：领域事件总线实时推送（ADR-0080） */
       EVENTBUS_EVENT: "eventbus:event"
     };
@@ -9743,7 +9876,13 @@ function createProjectForgeApi(client) {
       command,
       params,
       ...options.timeoutMs !== void 0 ? { timeoutMs: options.timeoutMs } : {}
-    }, options.signal)
+    }, options.signal),
+    getLocalAuth: (options = {}) => {
+      const qs = options.reveal ? "?reveal=true" : "";
+      return client.request("GET", `/api/projectforge/local-auth${qs}`, void 0, options.signal);
+    },
+    setLocalAuth: (token, signal) => client.request("PUT", "/api/projectforge/local-auth", { token }, signal),
+    rotateLocalAuth: (signal) => client.request("POST", "/api/projectforge/local-auth/rotate", {}, signal)
   };
 }
 

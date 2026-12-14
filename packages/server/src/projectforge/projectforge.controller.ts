@@ -3,19 +3,24 @@ import {
 	Body,
 	Controller,
 	Delete,
+	ForbiddenException,
 	Get,
 	HttpException,
 	Inject,
+	Optional,
 	Param,
 	Post,
+	Put,
 	Query,
 } from "@nestjs/common";
 import {
 	PROJECTFORGE_ERROR_CODES,
 	ProjectForgeProtocolError,
+	parseProjectForgeLocalAuthSetInput,
 	type ActorContext,
 } from "@vcpdeck/shared";
 import { Actor } from "../auth/actor.decorator.js";
+import { ProjectForgeLocalAuthService } from "./projectforge-local-auth.service.js";
 import { ProjectForgeService } from "./projectforge.service.js";
 
 function mapProjectForgeError(error: unknown): HttpException {
@@ -60,6 +65,9 @@ export class ProjectForgeController {
 	constructor(
 		@Inject(ProjectForgeService)
 		private readonly projectForge: ProjectForgeService,
+		@Optional()
+		@Inject(ProjectForgeLocalAuthService)
+		private readonly pfLocalAuth?: ProjectForgeLocalAuthService,
 	) {}
 
 	@Get("projectforge/clients")
@@ -151,6 +159,66 @@ export class ProjectForgeController {
 	) {
 		try {
 			return await this.projectForge.invoke(clientId, body, actor);
+		} catch (error) {
+			throw mapProjectForgeError(error);
+		}
+	}
+
+	@Get("projectforge/local-auth")
+	async getLocalAuth(@Query("reveal") reveal?: string) {
+		if (!this.pfLocalAuth) {
+			throw mapProjectForgeError(
+				new Error("ProjectForgeLocalAuthService 未注入"),
+			);
+		}
+		try {
+			return await this.pfLocalAuth.getAuthInfo({
+				reveal: reveal === "true",
+			});
+		} catch (error) {
+			throw mapProjectForgeError(error);
+		}
+	}
+
+	@Put("projectforge/local-auth")
+	async setLocalAuth(@Body() body: unknown, @Actor() actor: ActorContext) {
+		if (!actor.isAdmin) {
+			throw new ForbiddenException({
+				code: "FORBIDDEN",
+				message: "仅管理员可修改集群本机直连凭证",
+			});
+		}
+		if (!this.pfLocalAuth) {
+			throw mapProjectForgeError(
+				new Error("ProjectForgeLocalAuthService 未注入"),
+			);
+		}
+		try {
+			const parsed = parseProjectForgeLocalAuthSetInput(body);
+			return await this.pfLocalAuth.setCustomToken(
+				parsed.token,
+				actor.displayName,
+			);
+		} catch (error) {
+			throw mapProjectForgeError(error);
+		}
+	}
+
+	@Post("projectforge/local-auth/rotate")
+	async rotateLocalAuth(@Actor() actor: ActorContext) {
+		if (!actor.isAdmin) {
+			throw new ForbiddenException({
+				code: "FORBIDDEN",
+				message: "仅管理员可轮换集群本机直连凭证",
+			});
+		}
+		if (!this.pfLocalAuth) {
+			throw mapProjectForgeError(
+				new Error("ProjectForgeLocalAuthService 未注入"),
+			);
+		}
+		try {
+			return await this.pfLocalAuth.rotateToken(actor.displayName);
 		} catch (error) {
 			throw mapProjectForgeError(error);
 		}

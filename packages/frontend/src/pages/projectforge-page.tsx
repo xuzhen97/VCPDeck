@@ -1,10 +1,21 @@
-import type {
-	PaginatedResult,
-	ProjectForgeAuditInfo,
-	ProjectForgeClientOverview,
-	ProjectForgeRemoteProjectItem,
+import {
+	PROJECTFORGE_LOCAL_DEFAULT_PORT,
+	type PaginatedResult,
+	type ProjectForgeAuditInfo,
+	type ProjectForgeClientOverview,
+	type ProjectForgeLocalAuthInfo,
+	type ProjectForgeRemoteProjectItem,
 } from "@vcpdeck/shared";
-import { FolderGit2, RefreshCw, Search } from "lucide-react";
+import {
+	Copy,
+	Eye,
+	EyeOff,
+	FolderGit2,
+	KeyRound,
+	RefreshCw,
+	RotateCw,
+	Search,
+} from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useSdk } from "@/api/context";
@@ -38,10 +49,17 @@ export function ProjectForgePage() {
 	const [onlineOnly, setOnlineOnly] = useState(false);
 	const [page, setPage] = useState(1);
 	const [viewMode, setViewMode] = useState<"projects" | "audits">("projects");
+	const [localAuth, setLocalAuth] = useState<ProjectForgeLocalAuthInfo | null>(
+		null,
+	);
+	const [revealedToken, setRevealedToken] = useState<string | null>(null);
+	const [customTokenInput, setCustomTokenInput] = useState("");
+	const [authBusy, setAuthBusy] = useState(false);
+	const [authNotice, setAuthNotice] = useState<string | null>(null);
 
 	const loadBundle = useCallback(
 		async (signal: AbortSignal) => {
-			const [clients, projects, audits] = await Promise.all([
+			const [clients, projects, audits, authInfo] = await Promise.all([
 				sdk.projectforge.listClients(signal),
 				sdk.projectforge.listProjects(
 					{
@@ -59,7 +77,12 @@ export function ProjectForgePage() {
 					{ ...(clientId ? { clientId } : {}), page: 1, pageSize: 20 },
 					signal,
 				),
+				sdk.projectforge.getLocalAuth?.({ signal }).catch(() => null) ??
+					Promise.resolve(null),
 			]);
+			if (authInfo) {
+				setLocalAuth(authInfo);
+			}
 			return {
 				clients,
 				projects,
@@ -72,6 +95,91 @@ export function ProjectForgePage() {
 		},
 		[sdk, clientId, status, q, includeDeleted, onlineOnly, page],
 	);
+
+	const handleToggleReveal = useCallback(async () => {
+		if (revealedToken) {
+			setRevealedToken(null);
+			return;
+		}
+		if (!sdk.projectforge.getLocalAuth) return;
+		setAuthBusy(true);
+		setAuthNotice(null);
+		try {
+			const info = await sdk.projectforge.getLocalAuth({ reveal: true });
+			setLocalAuth(info);
+			setRevealedToken(info.token ?? null);
+		} catch (error) {
+			setAuthNotice(
+				error instanceof Error ? error.message : "读取集群本机 Token 失败",
+			);
+		} finally {
+			setAuthBusy(false);
+		}
+	}, [revealedToken, sdk]);
+
+	const handleCopyToken = useCallback(async () => {
+		if (!sdk.projectforge.getLocalAuth) return;
+		setAuthBusy(true);
+		setAuthNotice(null);
+		try {
+			let token = revealedToken;
+			if (!token) {
+				const info = await sdk.projectforge.getLocalAuth({ reveal: true });
+				setLocalAuth(info);
+				token = info.token ?? null;
+				setRevealedToken(token);
+			}
+			if (token && navigator.clipboard?.writeText) {
+				await navigator.clipboard.writeText(token);
+				setAuthNotice("已复制集群统一 Token 到剪贴板");
+			}
+		} catch (error) {
+			setAuthNotice(error instanceof Error ? error.message : "复制 Token 失败");
+		} finally {
+			setAuthBusy(false);
+		}
+	}, [revealedToken, sdk]);
+
+	const handleSaveCustomToken = useCallback(async () => {
+		if (!sdk.projectforge.setLocalAuth || !customTokenInput.trim()) return;
+		setAuthBusy(true);
+		setAuthNotice(null);
+		try {
+			const updated = await sdk.projectforge.setLocalAuth(
+				customTokenInput.trim(),
+			);
+			setLocalAuth(updated);
+			setRevealedToken(updated.token ?? null);
+			setCustomTokenInput("");
+			setAuthNotice(
+				`已更新统一 Token（v${updated.version}），并同步至 ${updated.connectedSyncedClients ?? 0} 台在线机器`,
+			);
+		} catch (error) {
+			setAuthNotice(
+				error instanceof Error ? error.message : "设置自定义 Token 失败",
+			);
+		} finally {
+			setAuthBusy(false);
+		}
+	}, [customTokenInput, sdk]);
+
+	const handleRotateToken = useCallback(async () => {
+		if (!sdk.projectforge.rotateLocalAuth) return;
+		setAuthBusy(true);
+		setAuthNotice(null);
+		try {
+			const rotated = await sdk.projectforge.rotateLocalAuth();
+			setLocalAuth(rotated);
+			setRevealedToken(rotated.token ?? null);
+			setAuthNotice(
+				`已轮换统一 Token（v${rotated.version}），并同步至 ${rotated.connectedSyncedClients ?? 0} 台在线机器`,
+			);
+		} catch (error) {
+			setAuthNotice(error instanceof Error ? error.message : "轮换 Token 失败");
+		} finally {
+			setAuthBusy(false);
+		}
+	}, [sdk]);
 
 	const resource = useResource(loadBundle);
 
@@ -179,6 +287,97 @@ export function ProjectForgePage() {
 					</CardContent>
 				</Card>
 			</div>
+
+			{localAuth && (
+				<Card>
+					<CardHeader className="pb-3">
+						<CardTitle className="flex items-center gap-2 text-base">
+							<KeyRound className="size-4 text-primary" />
+							本机直连凭证（全集群统一）
+							<StatusChip
+								label={`v${localAuth.version}`}
+								tone="neutral"
+							/>
+						</CardTitle>
+					</CardHeader>
+					<CardContent className="space-y-3 text-sm">
+						<div className="flex flex-wrap items-center justify-between gap-2">
+							<div className="text-muted-foreground">
+								默认回环端点：
+								<code className="ml-1 rounded bg-secondary px-1.5 py-0.5 text-xs text-foreground">
+									http://127.0.0.1:{PROJECTFORGE_LOCAL_DEFAULT_PORT}
+								</code>
+								<span className="ml-3">
+									当前凭证：
+									<code className="ml-1 rounded bg-secondary px-1.5 py-0.5 text-xs text-foreground">
+										{revealedToken ?? localAuth.tokenPreview ?? "未生成"}
+									</code>
+								</span>
+							</div>
+							<div className="flex flex-wrap items-center gap-2">
+								<Button
+									type="button"
+									variant="outline"
+									size="sm"
+									disabled={authBusy}
+									onClick={() => void handleToggleReveal()}
+								>
+									{revealedToken ? (
+										<>
+											<EyeOff className="mr-1.5 size-3.5" />
+											隐藏
+										</>
+									) : (
+										<>
+											<Eye className="mr-1.5 size-3.5" />
+											显示 Token
+										</>
+									)}
+								</Button>
+								<Button
+									type="button"
+									variant="outline"
+									size="sm"
+									disabled={authBusy}
+									onClick={() => void handleCopyToken()}
+								>
+									<Copy className="mr-1.5 size-3.5" />
+									复制
+								</Button>
+								<Button
+									type="button"
+									variant="outline"
+									size="sm"
+									disabled={authBusy}
+									onClick={() => void handleRotateToken()}
+								>
+									<RotateCw className="mr-1.5 size-3.5" />
+									轮换 Token
+								</Button>
+							</div>
+						</div>
+						<div className="flex flex-wrap items-center gap-2">
+							<Input
+								value={customTokenInput}
+								onChange={(e) => setCustomTokenInput(e.target.value)}
+								placeholder="输入自定义集群 Token（至少 24 个字符，不含空白）"
+								className="h-8 max-w-md font-mono text-xs"
+							/>
+							<Button
+								type="button"
+								size="sm"
+								disabled={authBusy || customTokenInput.trim().length < 24}
+								onClick={() => void handleSaveCustomToken()}
+							>
+								应用自定义 Token
+							</Button>
+						</div>
+						{authNotice && (
+							<div className="text-xs text-muted-foreground">{authNotice}</div>
+						)}
+					</CardContent>
+				</Card>
+			)}
 
 			{clients.length > 0 && (
 				<Card>

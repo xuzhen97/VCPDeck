@@ -6,6 +6,10 @@ import { createAuthenticatedClient } from "./authenticated-client.js";
 import { resolveClientId } from "./client-resolver.js";
 import type { ConfigPaths } from "./config.js";
 import { resolveEnvironment } from "./environment.js";
+import {
+	invokeLocalProjectForge,
+	probeLocalProjectForge,
+} from "./projectforge-local-client.js";
 import { formatTable } from "./table.js";
 
 export interface ProjectForgeCommandContext {
@@ -27,7 +31,8 @@ function pfUsage(): string {
 		"  vcpdeck pf workspaces remove <client> <id-or-alias> [--env=<name>] [--json]",
 		"  vcpdeck pf projects [--client=<name|id>] [--status=<active|review|accepted>] [--q=<keyword>] [--include-deleted] [--online-only] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
 		"  vcpdeck pf audits [--client=<name|id>] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
-		"  vcpdeck pf invoke <client> <command> [--params=<json> | --params-file=<path>] [--timeout=<ms>] [--env=<name>] [--json]",
+		"  vcpdeck pf invoke <client|local> <command> [--params=<json> | --params-file=<path>] [--local] [--local-token=<tok>] [--timeout=<ms>] [--env=<name>] [--json]",
+		"  vcpdeck pf local-token [set <token> | rotate | health] [--reveal] [--local-token=<tok>] [--env=<name>] [--json]",
 	].join("\n");
 }
 
@@ -71,6 +76,10 @@ export async function runProjectForgeCommand(
 	}
 	if (subcommand === "invoke") {
 		await runInvoke(argv, context);
+		return;
+	}
+	if (subcommand === "local-token") {
+		await runLocalToken(argv, context);
 		return;
 	}
 	throw new Error(pfUsage());
@@ -298,12 +307,35 @@ async function runInvoke(
 ): Promise<void> {
 	const log = context.log ?? console.log;
 	const { positionals, options } = parseCommandArgs(argv, {
-		value: ["env", "environment", "params", "params-file", "timeout"],
-		boolean: ["json"],
+		value: [
+			"env",
+			"environment",
+			"params",
+			"params-file",
+			"timeout",
+			"local-token",
+		],
+		boolean: ["json", "local", "via-server"],
 	});
-	const [clientRef, command] = positionals;
+	const forceLocal = Boolean(options.local);
+	const forceServer = Boolean(options["via-server"]);
+	if (forceLocal && forceServer) {
+		throw new Error("--local 与 --via-server 不能同时使用");
+	}
+	const [firstArg, secondArg] = positionals;
+	let clientRef: string | undefined;
+	let command: string | undefined;
+	if (forceLocal && positionals.length === 1) {
+		clientRef = "local";
+		command = firstArg;
+	} else {
+		clientRef = firstArg;
+		command = secondArg;
+	}
 	if (!clientRef || !command) {
-		throw new Error("用法: vcpdeck pf invoke <client> <command> [--params=<json>]");
+		throw new Error(
+			"用法: vcpdeck pf invoke <client|local> <command> [--params=<json>] [--local]",
+		);
 	}
 	let params: Record<string, unknown> = {};
 	const rawParams = stringOption(options, "params");
@@ -318,14 +350,31 @@ async function runInvoke(
 	}
 	const timeoutRaw = stringOption(options, "timeout");
 	const timeoutMs = timeoutRaw ? Number.parseInt(timeoutRaw, 10) : undefined;
-	const client = await connectClient(options, context);
-	const clientId = await resolveClientId(clientRef, client);
-	const result = await client.projectforge.invoke(
-		clientId,
-		command as ProjectForgeCommand,
-		params,
-		{ ...(timeoutMs !== undefined ? { timeoutMs } : {}) },
-	);
+	const useLocal =
+		forceLocal ||
+		(!forceServer && (clientRef === "local" || clientRef === "self"));
+
+	let result: unknown;
+	if (useLocal) {
+		result = await invokeLocalProjectForge(
+			command as ProjectForgeCommand,
+			params,
+			{
+				token: stringOption(options, "local-token"),
+				timeoutMs,
+				processEnv: context.processEnv,
+			},
+		);
+	} else {
+		const client = await connectClient(options, context);
+		const clientId = await resolveClientId(clientRef, client);
+		result = await client.projectforge.invoke(
+			clientId,
+			command as ProjectForgeCommand,
+			params,
+			{ ...(timeoutMs !== undefined ? { timeoutMs } : {}) },
+		);
+	}
 	if (options.json) {
 		log(JSON.stringify(result, null, 2));
 		return;
@@ -342,4 +391,68 @@ async function runInvoke(
 		return;
 	}
 	log(JSON.stringify(result, null, 2));
+}
+
+async function runLocalToken(
+	argv: string[],
+	context: ProjectForgeCommandContext,
+): Promise<void> {
+	const log = context.log ?? console.log;
+	const [action, ...rest] = argv;
+	if (action === "health") {
+		const { options } = parseCommandArgs(rest, {
+			value: ["local-token"],
+			boolean: ["json"],
+		});
+		const health = await probeLocalProjectForge({
+			token: stringOption(options, "local-token"),
+			processEnv: context.processEnv,
+		});
+		log(JSON.stringify(health, null, 2));
+		return;
+	}
+
+	const { positionals, options } = parseCommandArgs(
+		action && action !== "set" && action !== "rotate" ? argv : rest,
+		{
+			value: ["env", "environment"],
+			boolean: ["json", "reveal"],
+		},
+	);
+	const client = await connectClient(options, context);
+	if (action === "set") {
+		const token = positionals[0];
+		if (!token) throw new Error("用法: vcpdeck pf local-token set <token>");
+		const res = await client.projectforge.setLocalAuth(token);
+		if (options.json) {
+			log(JSON.stringify(res, null, 2));
+			return;
+		}
+		log(
+			`已更新集群本机直连 Token（v${res.version}），已推送到 ${res.connectedSyncedClients ?? 0} 台在线机器`,
+		);
+		return;
+	}
+	if (action === "rotate") {
+		const res = await client.projectforge.rotateLocalAuth();
+		if (options.json) {
+			log(JSON.stringify(res, null, 2));
+			return;
+		}
+		log(
+			`已轮换集群本机直连 Token（v${res.version}）：${res.token ?? res.tokenPreview}（已推送 ${res.connectedSyncedClients ?? 0} 台在线机器）`,
+		);
+		return;
+	}
+
+	const info = await client.projectforge.getLocalAuth({
+		reveal: Boolean(options.reveal),
+	});
+	if (options.json) {
+		log(JSON.stringify(info, null, 2));
+		return;
+	}
+	log(`版本: v${info.version}`);
+	log(`凭证: ${info.token ?? info.tokenPreview ?? "(未配置)"}`);
+	log(`更新于: ${info.updatedAt ?? "-"} (${info.updatedBy ?? "-"})`);
 }

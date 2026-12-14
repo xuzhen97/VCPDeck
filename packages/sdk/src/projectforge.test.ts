@@ -57,5 +57,26 @@ describe("SDK projectforge domain", () => {
 			method: "POST",
 			url: "http://127.0.0.1:3001/api/clients/c1/projectforge/invoke",
 		});
+
+		await sdk.projectforge.getLocalAuth();
+		await sdk.projectforge.getLocalAuth({ reveal: true });
+		await sdk.projectforge.setLocalAuth("vcp_pf_custom_token_1234567890");
+		await sdk.projectforge.rotateLocalAuth();
+		expect(calls[4]).toMatchObject({
+			method: "GET",
+			url: "http://127.0.0.1:3001/api/projectforge/local-auth",
+		});
+		expect(calls[5]).toMatchObject({
+			method: "GET",
+			url: "http://127.0.0.1:3001/api/projectforge/local-auth?reveal=true",
+		});
+		expect(calls[6]).toMatchObject({
+			method: "PUT",
+			url: "http://127.0.0.1:3001/api/projectforge/local-auth",
+		});
+		expect(calls[7]).toMatchObject({
+			method: "POST",
+			url: "http://127.0.0.1:3001/api/projectforge/local-auth/rotate",
+		});
 	});
 });

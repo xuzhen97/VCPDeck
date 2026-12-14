@@ -997,6 +997,17 @@ model ProjectForgeAudit {
   @@index([projectId, createdAt])
 }
 
+/// 分布式 ProjectForge 本机直连全集群统一认证凭证（ADR-0085，单例）。
+model ProjectForgeLocalAuthConfig {
+  id              String   @id
+  tokenCiphertext String
+  tokenKeyVersion Int
+  tokenVersion    Int      @default(1)
+  updatedBy       String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
 /// VCPToolBox 记忆与 OneRing 控制面桥接连接配置（ADR-0077，单例）。
 model VcpBridgeConnection {
   id                       String    @id

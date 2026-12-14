@@ -113,6 +113,23 @@ describe("ProjectForge Frontend Pages", () => {
 					pageSize: 20,
 					totalPages: 1,
 				})),
+				getLocalAuth: vi.fn(async (opts?: { reveal?: boolean }) => ({
+					configured: true,
+					version: 1,
+					tokenPreview: "vcp_pf_abc...1234",
+					...(opts?.reveal ? { token: "vcp_pf_abcdef12345678901234" } : {}),
+					updatedAt: "2026-12-14T09:00:00.000Z",
+					updatedBy: "admin",
+				})),
+				rotateLocalAuth: vi.fn(async () => ({
+					configured: true,
+					version: 2,
+					tokenPreview: "vcp_pf_xyz...9999",
+					token: "vcp_pf_xyz98765432109879999",
+					updatedAt: "2026-12-14T09:05:00.000Z",
+					updatedBy: "admin",
+					connectedSyncedClients: 2,
+				})),
 			},
 		} as unknown as VcpDeckClient;
 
@@ -130,6 +147,18 @@ describe("ProjectForge Frontend Pages", () => {
 		expect(screen.getByText("offline-service")).toBeInTheDocument();
 		expect(screen.getByText("进入施工台")).toBeInTheDocument();
 		expect(screen.getByText("查看摘要")).toBeInTheDocument();
+		expect(screen.getByText("本机直连凭证（全集群统一）")).toBeInTheDocument();
+		expect(screen.getByText("vcp_pf_abc...1234")).toBeInTheDocument();
+
+		await userEvent.click(screen.getByRole("button", { name: "显示 Token" }));
+		expect(
+			await screen.findByText("vcp_pf_abcdef12345678901234"),
+		).toBeInTheDocument();
+
+		await userEvent.click(screen.getByRole("button", { name: "轮换 Token" }));
+		expect(
+			await screen.findByText(/已轮换统一 Token（v2），并同步至 2 台在线机器/),
+		).toBeInTheDocument();
 
 		await userEvent.click(screen.getByRole("button", { name: "控制面审计" }));
 		expect(await screen.findByText("EditCode")).toBeInTheDocument();

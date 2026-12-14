@@ -2,6 +2,16 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
+## [0.44.0] - 2026-12-14
+
+### Added
+
+- **本机直连 ProjectForge 通道与 Server 统一认证凭证（[ADR-0085](docs/adr/0085-local-projectforge-direct-bridge.md)）**：
+  - `@vcpdeck/shared`（[`index.ts`](packages/shared/src/index.ts)、[`projectforge.ts`](packages/shared/src/projectforge.ts)）新增 `PF_LOCAL_AUTH_SYNC` 事件、`PROJECTFORGE_LOCAL_DEFAULT_PORT`（`28765`）、`PF_UNAUTHORIZED`/`PF_LOCAL_AUTH_NOT_READY` 错误码及严格校验 parser；
+  - `@vcpdeck/server`（[`schema.prisma`](packages/server/prisma/schema.prisma)、[`projectforge-local-auth.service.ts`](packages/server/src/projectforge/projectforge-local-auth.service.ts)、[`projectforge.controller.ts`](packages/server/src/projectforge/projectforge.controller.ts)、[`client.gateway.ts`](packages/server/src/events/client.gateway.ts)）新增单例 `ProjectForgeLocalAuthConfig`（AES-256-GCM 加密托管全集群统一 Token），提供查看/自定义/轮换 REST 接口并在 Client 注册与更新时自动广播推送；
+  - `@vcpdeck/client`（[`projectforge-local-auth.ts`](packages/client/src/projectforge/projectforge-local-auth.ts)、[`projectforge-local-server.ts`](packages/client/src/projectforge/projectforge-local-server.ts)、[`projectforge-bridge.ts`](packages/client/src/projectforge/projectforge-bridge.ts)、[`index.ts`](packages/client/src/index.ts)）新增 `127.0.0.1:28765` 本机回环 HTTP 端点（拒绝 `Origin` 跨域、校验统一 Bearer Token、与远程通道共享单 `ProjectForgeHost`、本地写操作自动对账并支持 `VCPDECK_PF_LOCAL_KEEP_ALIVE=1` 离线驻留）；
+  - `@vcpdeck/sdk`（[`projectforge.ts`](packages/sdk/src/projectforge.ts)）、`@vcpdeck/cli`（[`projectforge-local-client.ts`](packages/cli/src/projectforge-local-client.ts)、[`projectforge-command.ts`](packages/cli/src/projectforge-command.ts)）与 `@vcpdeck/frontend`（[`projectforge-page.tsx`](packages/frontend/src/pages/projectforge-page.tsx)）新增 `vcpdeck pf invoke --local` / `local` 直连、`vcpdeck pf local-token` 及前端统一凭证管理卡片。
+
 ## [0.43.0] - 2026-12-13
 
 ### Added

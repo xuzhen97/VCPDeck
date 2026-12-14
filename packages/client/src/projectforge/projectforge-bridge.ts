@@ -4,8 +4,10 @@ import {
 	PROJECTFORGE_ERROR_CODES,
 	parseProjectForgeClientRequest,
 	type ProjectForgeClientResponse,
+	type ProjectForgeProjectsSyncPayload,
 } from "@vcpdeck/shared";
 import type { ProjectForgeHost } from "./projectforge-host.js";
+import type { ProjectForgeLocalAuthStore } from "./projectforge-local-auth.js";
 
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const INITIAL_SYNC_DELAY_MS = 1_500;
@@ -13,17 +15,20 @@ const INITIAL_SYNC_DELAY_MS = 1_500;
 export interface ProjectForgeSocketBridge {
 	markRegistered: () => void;
 	markDisconnected: () => void;
+	emitSync: (payload: ProjectForgeProjectsSyncPayload) => void;
 	dispose: () => void;
 }
 
 /**
- * 绑定 Client 侧 ProjectForge Socket.IO 通道（ADR-0076）：
+ * 绑定 Client 侧 ProjectForge Socket.IO 通道（ADR-0076 / ADR-0085）：
  * - 接收 Server `pf:request` → 调度本机 `ProjectForgeHost` → 回传 `pf:response`；
+ * - 接收 Server `pf:local-auth-sync` → 更新本机集群统一认证凭证；
  * - 注册确认后异步推一次全量工程摘要 `pf:projects-sync`，变更命令后自动增量同步。
  */
 export function attachProjectForgeBridge(
 	socket: Socket,
 	host: ProjectForgeHost,
+	localAuthStore?: ProjectForgeLocalAuthStore,
 ): ProjectForgeSocketBridge {
 	let registered = false;
 	let disposed = false;
@@ -122,6 +127,16 @@ export function attachProjectForgeBridge(
 	socket.on(Events.PF_REQUEST, (raw: unknown) => {
 		void onRequest(raw);
 	});
+	socket.on(Events.PF_LOCAL_AUTH_SYNC, (raw: unknown) => {
+		if (disposed || !localAuthStore) return;
+		try {
+			localAuthStore.applySyncedPayload(raw);
+		} catch (error) {
+			console.warn(
+				`[projectforge-local] 忽略无效 pf:local-auth-sync: ${(error as Error).message}`,
+			);
+		}
+	});
 
 	return {
 		markRegistered() {
@@ -142,11 +157,15 @@ export function attachProjectForgeBridge(
 			registered = false;
 			clearSyncTimer();
 		},
+		emitSync(payload: ProjectForgeProjectsSyncPayload) {
+			emitSync(payload);
+		},
 		dispose() {
 			disposed = true;
 			registered = false;
 			clearSyncTimer();
 			socket.off(Events.PF_REQUEST);
+			socket.off(Events.PF_LOCAL_AUTH_SYNC);
 		},
 	};
 }

@@ -1,11 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
+	PROJECTFORGE_LOCAL_DEFAULT_PORT,
+	PROJECTFORGE_LOCAL_ENDPOINT_VERSION,
 	PROJECTFORGE_PROTOCOL_VERSION,
 	ProjectForgeProtocolError,
 	parseProjectForgeCapabilityStatus,
 	parseProjectForgeClientRequest,
 	parseProjectForgeClientResponse,
 	parseProjectForgeInvokeInput,
+	parseProjectForgeLocalAuthSetInput,
+	parseProjectForgeLocalAuthSyncPayload,
+	parseProjectForgeLocalEndpointPointer,
+	parseProjectForgeLocalInvokeRequest,
 	parseProjectForgeProjectsSync,
 	parseWorkspaceUpsertInput,
 } from "./projectforge.js";
@@ -129,5 +135,88 @@ describe("shared projectforge protocol parsers", () => {
 		});
 		expect(sync.projects).toHaveLength(1);
 		expect(sync.projects[0]?.status).toBe("active");
+	});
+
+	it("parses and validates local auth sync and set inputs", () => {
+		const token = "vcp_pf_1234567890abcdef1234567890";
+		const sync = parseProjectForgeLocalAuthSyncPayload({
+			version: 2,
+			token,
+			updatedAt: "2026-12-14T09:00:00.000Z",
+		});
+		expect(sync).toEqual({
+			version: 2,
+			token,
+			updatedAt: "2026-12-14T09:00:00.000Z",
+		});
+
+		expect(parseProjectForgeLocalAuthSetInput({ token })).toEqual({ token });
+		expect(() =>
+			parseProjectForgeLocalAuthSetInput({ token: "too-short" }),
+		).toThrow(ProjectForgeProtocolError);
+		expect(() =>
+			parseProjectForgeLocalAuthSetInput({
+				token: "vcp_pf_has whitespace 1234567890",
+			}),
+		).toThrow(ProjectForgeProtocolError);
+		expect(() =>
+			parseProjectForgeLocalAuthSyncPayload({
+				version: 0,
+				token,
+				updatedAt: "2026-12-14T09:00:00.000Z",
+			}),
+		).toThrow(ProjectForgeProtocolError);
+	});
+
+	it("parses local endpoint pointer and rejects token leakage or bad host", () => {
+		const pointer = parseProjectForgeLocalEndpointPointer({
+			version: PROJECTFORGE_LOCAL_ENDPOINT_VERSION,
+			pid: 4321,
+			clientId: "win-box",
+			host: "127.0.0.1",
+			port: PROJECTFORGE_LOCAL_DEFAULT_PORT,
+			protocolVersion: PROJECTFORGE_PROTOCOL_VERSION,
+			updatedAt: "2026-12-14T09:00:00.000Z",
+		});
+		expect(pointer.port).toBe(28765);
+		expect(() =>
+			parseProjectForgeLocalEndpointPointer({
+				version: 1,
+				pid: 1,
+				clientId: "c1",
+				host: "0.0.0.0",
+				port: 28765,
+				protocolVersion: 1,
+				updatedAt: "2026-12-14T09:00:00.000Z",
+			}),
+		).toThrow(ProjectForgeProtocolError);
+		expect(() =>
+			parseProjectForgeLocalEndpointPointer({
+				version: 1,
+				pid: 1,
+				clientId: "c1",
+				host: "127.0.0.1",
+				port: 28765,
+				protocolVersion: 1,
+				updatedAt: "2026-12-14T09:00:00.000Z",
+				token: "should-not-exist",
+			}),
+		).toThrow(ProjectForgeProtocolError);
+	});
+
+	it("parses local invoke request", () => {
+		const req = parseProjectForgeLocalInvokeRequest({
+			command: "ListWorkspaces",
+		});
+		expect(req).toEqual({
+			command: "ListWorkspaces",
+			params: {},
+			actorName: "local-operator",
+		});
+		expect(() =>
+			parseProjectForgeLocalInvokeRequest({
+				command: "UnknownCmd",
+			}),
+		).toThrow(ProjectForgeProtocolError);
 	});
 });

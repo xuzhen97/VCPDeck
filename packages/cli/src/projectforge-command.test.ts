@@ -142,4 +142,71 @@ describe("vcpdeck pf CLI command", () => {
 		});
 		expect(invokeLogs[0]).toBe("Outline result ok");
 	});
+
+	it("invokes local ProjectForge endpoint directly without Server and manages local-token", async () => {
+		const localToken = "vcp_pf_cli_local_test_token_123456";
+		let localAuthHeader: string | undefined;
+		const localSrv = await listen(async (req, res) => {
+			localAuthHeader = req.headers.authorization;
+			if (req.url === "/pf/invoke") {
+				res.end(
+					JSON.stringify({
+						ok: true,
+						data: { content: [{ type: "text", text: "local direct ok" }] },
+						durationMs: 3,
+					}),
+				);
+				return;
+			}
+			res.statusCode = 404;
+			res.end();
+		});
+
+		const serverSrv = await listen(async (req, res) => {
+			if (req.url === "/api/projectforge/local-auth?reveal=true") {
+				res.end(
+					JSON.stringify({
+						configured: true,
+						version: 3,
+						tokenPreview: "vcp_pf_cli...3456",
+						token: localToken,
+						updatedAt: "2026-12-14T09:00:00.000Z",
+						updatedBy: "alice",
+					}),
+				);
+				return;
+			}
+			res.statusCode = 404;
+			res.end();
+		});
+
+		const { paths, processEnv } = await fixture(serverSrv.port);
+		const localEnv = {
+			...processEnv,
+			VCPDECK_PF_LOCAL_URL: `http://127.0.0.1:${localSrv.port}`,
+			VCPDECK_PF_LOCAL_TOKEN: localToken,
+		};
+
+		const localLogs: string[] = [];
+		await runProjectForgeCommand(
+			"invoke",
+			["--local", "ListWorkspaces"],
+			{
+				paths,
+				processEnv: localEnv,
+				log: (m) => localLogs.push(m),
+			},
+		);
+		expect(localAuthHeader).toBe(`Bearer ${localToken}`);
+		expect(localLogs[0]).toBe("local direct ok");
+
+		const tokenLogs: string[] = [];
+		await runProjectForgeCommand("local-token", ["--reveal"], {
+			paths,
+			processEnv: localEnv,
+			log: (m) => tokenLogs.push(m),
+		});
+		expect(tokenLogs[0]).toContain("v3");
+		expect(tokenLogs[1]).toContain(localToken);
+	});
 });

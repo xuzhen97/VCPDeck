@@ -7,6 +7,13 @@
 
 export const PROJECTFORGE_CAPABILITY = "projectforge" as const;
 export const PROJECTFORGE_PROTOCOL_VERSION = 1 as const;
+/** 本机直连 ProjectForge HTTP 端点默认回环端口（ADR-0085）。 */
+export const PROJECTFORGE_LOCAL_DEFAULT_PORT = 28765 as const;
+/** 本机发现文件 `local-endpoint.json` 结构版本。 */
+export const PROJECTFORGE_LOCAL_ENDPOINT_VERSION = 1 as const;
+/** 集群本机直连认证 Token 最小字符长度。 */
+export const PROJECTFORGE_LOCAL_TOKEN_MIN_LENGTH = 24 as const;
+export const PROJECTFORGE_LOCAL_TOKEN_MAX_LENGTH = 256 as const;
 
 export const PROJECTFORGE_DEFAULT_TIMEOUT_MS = 30_000;
 export const PROJECTFORGE_MIN_TIMEOUT_MS = 1_000;
@@ -24,6 +31,8 @@ export const PROJECTFORGE_ERROR_CODES = {
 	RESPONSE_TOO_LARGE: "PF_RESPONSE_TOO_LARGE",
 	WORKSPACE_NOT_FOUND: "PF_WORKSPACE_NOT_FOUND",
 	PROJECT_NOT_FOUND: "PF_PROJECT_NOT_FOUND",
+	UNAUTHORIZED: "PF_UNAUTHORIZED",
+	LOCAL_AUTH_NOT_READY: "PF_LOCAL_AUTH_NOT_READY",
 } as const;
 
 export type ProjectForgeErrorCode =
@@ -670,5 +679,209 @@ export function parseProjectForgeProjectsSync(
 		full: value.full,
 		projects,
 		...(purgedProjectIds !== undefined ? { purgedProjectIds } : {}),
+	};
+}
+
+/** Server → Client 推送的集群统一本机认证 Token 载荷（ADR-0085）。 */
+export interface ProjectForgeLocalAuthSyncPayload {
+	version: number;
+	token: string;
+	updatedAt: string;
+}
+
+/** Server 管理面返回的集群本机认证 Token 状态摘要。 */
+export interface ProjectForgeLocalAuthInfo {
+	configured: boolean;
+	version: number;
+	tokenPreview: string | null;
+	token?: string;
+	updatedAt: string | null;
+	updatedBy: string | null;
+	connectedSyncedClients?: number;
+}
+
+/** 管理员设置自定义集群本机认证 Token 请求体。 */
+export interface ProjectForgeLocalAuthSetInput {
+	token: string;
+}
+
+/** 本机 Client 写入的非敏感端点发现指针（绝对不含 Token）。 */
+export interface ProjectForgeLocalEndpointPointer {
+	version: number;
+	pid: number;
+	clientId: string;
+	host: "127.0.0.1";
+	port: number;
+	protocolVersion: number;
+	updatedAt: string;
+}
+
+/** 本机直连 `POST /pf/invoke` 请求体。 */
+export interface ProjectForgeLocalInvokeRequest {
+	command: ProjectForgeCommand;
+	params: Record<string, unknown>;
+	actorName: string;
+}
+
+/** 校验集群本机认证 Token 格式（长度 24–256 且不含空白或控制字符）。 */
+export function validateProjectForgeLocalToken(raw: unknown): string {
+	if (typeof raw !== "string") {
+		throw new ProjectForgeProtocolError("token 必须为字符串");
+	}
+	const trimmed = raw.trim();
+	if (
+		trimmed.length < PROJECTFORGE_LOCAL_TOKEN_MIN_LENGTH ||
+		trimmed.length > PROJECTFORGE_LOCAL_TOKEN_MAX_LENGTH
+	) {
+		throw new ProjectForgeProtocolError(
+			`token 长度必须在 ${PROJECTFORGE_LOCAL_TOKEN_MIN_LENGTH} 到 ${PROJECTFORGE_LOCAL_TOKEN_MAX_LENGTH} 个字符之间`,
+		);
+	}
+	if (/\s/.test(trimmed)) {
+		throw new ProjectForgeProtocolError("token 不得包含空白或控制字符");
+	}
+	for (let i = 0; i < trimmed.length; i += 1) {
+		const code = trimmed.charCodeAt(i);
+		if (code <= 0x1f || code === 0x7f) {
+			throw new ProjectForgeProtocolError("token 不得包含空白或控制字符");
+		}
+	}
+	return trimmed;
+}
+
+/** 校验 `pf:local-auth-sync` 同步载荷。 */
+export function parseProjectForgeLocalAuthSyncPayload(
+	value: unknown,
+): ProjectForgeLocalAuthSyncPayload {
+	if (!isRecord(value)) {
+		throw new ProjectForgeProtocolError("pf:local-auth-sync 必须为对象");
+	}
+	const allowed = new Set(["version", "token", "updatedAt"]);
+	for (const key of Object.keys(value)) {
+		if (!allowed.has(key)) {
+			throw new ProjectForgeProtocolError(`pf:local-auth-sync 含未知字段 ${key}`);
+		}
+	}
+	if (
+		typeof value.version !== "number" ||
+		!Number.isInteger(value.version) ||
+		value.version < 1
+	) {
+		throw new ProjectForgeProtocolError("pf:local-auth-sync.version 必须为正整数");
+	}
+	const token = validateProjectForgeLocalToken(value.token);
+	const updatedAt = requireNonEmptyString(value.updatedAt, "updatedAt", 64);
+	return { version: value.version, token, updatedAt };
+}
+
+/** 校验管理员设置自定义集群本机认证 Token 的请求体。 */
+export function parseProjectForgeLocalAuthSetInput(
+	value: unknown,
+): ProjectForgeLocalAuthSetInput {
+	if (!isRecord(value)) {
+		throw new ProjectForgeProtocolError("请求体必须为对象");
+	}
+	const allowed = new Set(["token"]);
+	for (const key of Object.keys(value)) {
+		if (!allowed.has(key)) {
+			throw new ProjectForgeProtocolError(`请求体含未知字段 ${key}`);
+		}
+	}
+	return { token: validateProjectForgeLocalToken(value.token) };
+}
+
+/** 校验本机非敏感端点发现指针 `local-endpoint.json`。 */
+export function parseProjectForgeLocalEndpointPointer(
+	value: unknown,
+): ProjectForgeLocalEndpointPointer {
+	if (!isRecord(value)) {
+		throw new ProjectForgeProtocolError("local-endpoint 必须为对象");
+	}
+	const allowed = new Set([
+		"version",
+		"pid",
+		"clientId",
+		"host",
+		"port",
+		"protocolVersion",
+		"updatedAt",
+	]);
+	for (const key of Object.keys(value)) {
+		if (!allowed.has(key)) {
+			throw new ProjectForgeProtocolError(`local-endpoint 含未知字段 ${key}`);
+		}
+	}
+	if (value.version !== PROJECTFORGE_LOCAL_ENDPOINT_VERSION) {
+		throw new ProjectForgeProtocolError(
+			`不支持的 local-endpoint 版本: ${String(value.version)}`,
+		);
+	}
+	if (
+		typeof value.pid !== "number" ||
+		!Number.isInteger(value.pid) ||
+		value.pid < 1
+	) {
+		throw new ProjectForgeProtocolError("local-endpoint.pid 必须为正整数");
+	}
+	const clientId = requireNonEmptyString(value.clientId, "clientId", 128);
+	if (value.host !== "127.0.0.1") {
+		throw new ProjectForgeProtocolError("local-endpoint.host 必须为 127.0.0.1");
+	}
+	if (
+		typeof value.port !== "number" ||
+		!Number.isInteger(value.port) ||
+		value.port < 1 ||
+		value.port > 65535
+	) {
+		throw new ProjectForgeProtocolError("local-endpoint.port 必须为 1–65535 的整数");
+	}
+	if (value.protocolVersion !== PROJECTFORGE_PROTOCOL_VERSION) {
+		throw new ProjectForgeProtocolError(
+			`不支持的协议版本: ${String(value.protocolVersion)}`,
+		);
+	}
+	const updatedAt = requireNonEmptyString(value.updatedAt, "updatedAt", 64);
+	return {
+		version: PROJECTFORGE_LOCAL_ENDPOINT_VERSION,
+		pid: value.pid,
+		clientId,
+		host: "127.0.0.1",
+		port: value.port,
+		protocolVersion: PROJECTFORGE_PROTOCOL_VERSION,
+		updatedAt,
+	};
+}
+
+/** 校验本机直连 `POST /pf/invoke` 请求体。 */
+export function parseProjectForgeLocalInvokeRequest(
+	value: unknown,
+): ProjectForgeLocalInvokeRequest {
+	if (!isRecord(value)) {
+		throw new ProjectForgeProtocolError("local invoke 请求体必须为对象");
+	}
+	const allowed = new Set(["command", "params", "actorName"]);
+	for (const key of Object.keys(value)) {
+		if (!allowed.has(key)) {
+			throw new ProjectForgeProtocolError(`local invoke 含未知字段 ${key}`);
+		}
+	}
+	if (!isProjectForgeCommand(value.command)) {
+		throw new ProjectForgeProtocolError(
+			`不支持的 ProjectForge 命令: ${String(value.command)}`,
+		);
+	}
+	let params: Record<string, unknown> = {};
+	if (value.params !== undefined) {
+		if (!isRecord(value.params)) {
+			throw new ProjectForgeProtocolError("params 必须为普通对象");
+		}
+		params = { ...value.params };
+	}
+	const actorName =
+		optionalString(value.actorName, "actorName", 128) ?? "local-operator";
+	return {
+		command: value.command,
+		params,
+		actorName,
 	};
 }

@@ -3,6 +3,7 @@ import type {
 	ProjectForgeAuditInfo,
 	ProjectForgeClientOverview,
 	ProjectForgeCommand,
+	ProjectForgeLocalAuthInfo,
 	ProjectForgeRemoteProjectItem,
 	ProjectForgeWorkspaceInfo,
 	ProjectForgeWorkspaceUpsertInput,
@@ -115,6 +116,31 @@ export function createProjectForgeApi(client: Pick<VcpDeckClient, "request">) {
 						: {}),
 				},
 				options.signal,
+			),
+		getLocalAuth: (
+			options: { reveal?: boolean; signal?: AbortSignal } = {},
+		) => {
+			const qs = options.reveal ? "?reveal=true" : "";
+			return client.request<ProjectForgeLocalAuthInfo>(
+				"GET",
+				`/api/projectforge/local-auth${qs}`,
+				undefined,
+				options.signal,
+			);
+		},
+		setLocalAuth: (token: string, signal?: AbortSignal) =>
+			client.request<ProjectForgeLocalAuthInfo>(
+				"PUT",
+				"/api/projectforge/local-auth",
+				{ token },
+				signal,
+			),
+		rotateLocalAuth: (signal?: AbortSignal) =>
+			client.request<ProjectForgeLocalAuthInfo>(
+				"POST",
+				"/api/projectforge/local-auth/rotate",
+				{},
+				signal,
 			),
 	};
 }

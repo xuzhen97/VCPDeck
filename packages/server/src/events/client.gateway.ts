@@ -58,6 +58,7 @@ import { JobLogService } from "../job/job-log.service.js";
 import { TaskDispatchService } from "../task/task-dispatch.service.js";
 import { TailnetService } from "../tailnet/tailnet.service.js";
 import { ProjectForgeBroker } from "../projectforge/projectforge-broker.js";
+import { ProjectForgeLocalAuthService } from "../projectforge/projectforge-local-auth.service.js";
 import { ProjectForgeService } from "../projectforge/projectforge.service.js";
 import { EventProbesService } from "../event-bus/event-probes.service.js";
 
@@ -132,6 +133,10 @@ export class ClientGateway implements OnModuleInit, OnModuleDestroy {
     @Optional()
     @Inject(EventProbesService)
     private readonly eventProbes?: EventProbesService,
+    // 分布式 ProjectForge 本机直连全集群统一凭证（ADR-0085）；旧测试构造可省略
+    @Optional()
+    @Inject(ProjectForgeLocalAuthService)
+    private readonly pfLocalAuth?: ProjectForgeLocalAuthService,
   ) {}
 
   onModuleInit() {
@@ -157,6 +162,16 @@ export class ClientGateway implements OnModuleInit, OnModuleDestroy {
     });
     this.terminalBroker.bindEmitter((socketId, request) => {
       this.server.to(socketId).emit(Events.TERMINAL_REQUEST, request);
+    });
+    this.pfLocalAuth?.bindBroadcaster((payload) => {
+      let sent = 0;
+      for (const sockets of this.trackedSockets.values()) {
+        for (const socketId of sockets) {
+          this.server.to(socketId).emit(Events.PF_LOCAL_AUTH_SYNC, payload);
+          sent += 1;
+        }
+      }
+      return sent;
     });
     this.taskDispatch?.bindEmitter((socketId, command) => {
       this.server.to(socketId).emit(Events.TASK_COMMAND, command);
@@ -328,6 +343,19 @@ export class ClientGateway implements OnModuleInit, OnModuleDestroy {
       client.id,
       register.capabilityDetails?.gitSsh,
     );
+    // 下发全集群 ProjectForge 本机直连认证 Token（ADR-0085）；失败不阻断注册。
+    if (this.pfLocalAuth) {
+      void this.pfLocalAuth
+        .buildSyncPayload()
+        .then((payload) => {
+          if (client.connected) {
+            client.emit(Events.PF_LOCAL_AUTH_SYNC, payload);
+          }
+        })
+        .catch(() => {
+          // 根密钥不可用时不阻断 Client 注册
+        });
+    }
     console.log(`[ws] registered: ${register.clientId} (${register.hostname})`);
     void this.eventProbes?.onClientOnline({
       clientId: register.clientId,

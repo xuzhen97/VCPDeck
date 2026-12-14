@@ -281,6 +281,8 @@ export const Events = {
 	PF_REQUEST: "pf:request",
 	PF_RESPONSE: "pf:response",
 	PF_PROJECTS_SYNC: "pf:projects-sync",
+	/** Server → Client：全集群本机 ProjectForge 认证 Token 同步（ADR-0085） */
+	PF_LOCAL_AUTH_SYNC: "pf:local-auth-sync",
 	/** Server → /app 浏览器：领域事件总线实时推送（ADR-0080） */
 	EVENTBUS_EVENT: "eventbus:event",
 } as const;

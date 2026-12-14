@@ -63,6 +63,8 @@ import { createAcpHost } from "./acp/acp-host.js";
 import { attachAcpTaskBridge } from "./acp/acp-bridge.js";
 import { ProjectForgeHost } from "./projectforge/projectforge-host.js";
 import { attachProjectForgeBridge } from "./projectforge/projectforge-bridge.js";
+import { ProjectForgeLocalAuthStore } from "./projectforge/projectforge-local-auth.js";
+import { ProjectForgeLocalServer } from "./projectforge/projectforge-local-server.js";
 import { ClientLauncher } from "./launcher-control.js";
 import { randomUUID } from "node:crypto";
 import { homedir, hostname } from "node:os";
@@ -306,8 +308,10 @@ export function attachConnectionRecovery(
 		}
 	};
 	// 只要一直未能完成注册（含从未连上、或连上后 45s 心跳超时断开循环）就走同一条退出路径。
+	// 若显式启用 VCPDECK_PF_LOCAL_KEEP_ALIVE=1，则允许断连后继续驻留提供本机 ProjectForge 服务。
+	const keepAliveOnDisconnect = process.env.VCPDECK_PF_LOCAL_KEEP_ALIVE === "1";
 	const armWatchdog = (): void => {
-		if (watchdog) return;
+		if (keepAliveOnDisconnect || watchdog) return;
 		watchdog = setTimeout(() => {
 			watchdog = null;
 			console.error(
@@ -361,6 +365,10 @@ export function connect(): Socket {
 	// 迁移验证模式：仍注册/心跳，但不挂载任何 operational 处理器。
 	const verifyOnly = isMigrationVerifyOnly();
 	const projectForgeHost = verifyOnly ? null : new ProjectForgeHost();
+	const projectForgeLocalAuth = verifyOnly
+		? null
+		: new ProjectForgeLocalAuthStore();
+	let projectForgeLocalServer: ProjectForgeLocalServer | null = null;
 
 	// 连接自愈必须先挂：服务端主动断开不会自动重连。
 	attachConnectionRecovery(socket);
@@ -413,6 +421,7 @@ export function connect(): Socket {
 			for (const jobId of getActiveTailnetJobIds()) {
 				cancelTailnetJob(jobId);
 			}
+			await projectForgeLocalServer?.stop();
 			await projectForgeHost?.dispose();
 			await shutdownFsHelper();
 			return shutdownFrpRuntime();
@@ -448,13 +457,41 @@ export function connect(): Socket {
 		});
 	}
 	const projectForgeBridge = projectForgeHost
-		? attachProjectForgeBridge(socket, projectForgeHost)
+		? attachProjectForgeBridge(
+				socket,
+				projectForgeHost,
+				projectForgeLocalAuth ?? undefined,
+			)
 		: null;
 	if (projectForgeBridge) {
 		socket.on("ack", (payload: { event?: string }) => {
 			if (payload?.event === Events.REGISTER) projectForgeBridge.markRegistered();
 		});
 		socket.on("disconnect", () => projectForgeBridge.markDisconnected());
+	}
+	if (
+		projectForgeHost &&
+		projectForgeLocalAuth &&
+		process.env.VCPDECK_PF_LOCAL_ENABLED !== "0"
+	) {
+		projectForgeLocalServer = new ProjectForgeLocalServer({
+			clientId: CLIENT_ID,
+			host: projectForgeHost,
+			authStore: projectForgeLocalAuth,
+			onSyncPayload: (payload) => projectForgeBridge?.emitSync(payload),
+		});
+		void projectForgeLocalServer.start().then(
+			(port) => {
+				console.log(
+					`[projectforge-local] 已监听本机回环端点 http://127.0.0.1:${port}`,
+				);
+			},
+			(err: unknown) => {
+				console.warn(
+					`[projectforge-local] 本机回环端点启动失败: ${(err as Error).message}`,
+				);
+			},
+		);
 	}
 
 	// 进程级停机：Terminal 与 FRP 都已建立后才注册，重复信号只释放一次。
@@ -464,6 +501,7 @@ export function connect(): Socket {
 		() => shutdownFrpRuntime(),
 		() => terminalManager.shutdown(),
 		() => shutdownFsHelper(),
+		() => projectForgeLocalServer?.stop() ?? Promise.resolve(),
 		() => projectForgeHost?.dispose() ?? Promise.resolve(),
 	]);
 	for (const signal of ["SIGTERM", "SIGINT"] as const) {
