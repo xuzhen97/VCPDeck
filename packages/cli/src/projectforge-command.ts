@@ -10,6 +10,7 @@ import {
 	invokeLocalProjectForge,
 	probeLocalProjectForge,
 } from "./projectforge-local-client.js";
+import { runLocalProjectForgeMcpServer } from "./projectforge-local-mcp.js";
 import { formatTable } from "./table.js";
 
 export interface ProjectForgeCommandContext {
@@ -33,6 +34,7 @@ function pfUsage(): string {
 		"  vcpdeck pf audits [--client=<name|id>] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
 		"  vcpdeck pf invoke <client|local> <command> [--params=<json> | --params-file=<path>] [--local] [--local-token=<tok>] [--timeout=<ms>] [--env=<name>] [--json]",
 		"  vcpdeck pf local-token [set <token> | rotate | health] [--reveal] [--local-token=<tok>] [--env=<name>] [--json]",
+		"  vcpdeck pf mcp [--local-token=<tok>] [--local-url=<url>]",
 	].join("\n");
 }
 
@@ -80,6 +82,17 @@ export async function runProjectForgeCommand(
 	}
 	if (subcommand === "local-token") {
 		await runLocalToken(argv, context);
+		return;
+	}
+	if (subcommand === "mcp") {
+		const { options } = parseCommandArgs(argv, {
+			value: ["local-token", "local-url"],
+		});
+		await runLocalProjectForgeMcpServer({
+			token: stringOption(options, "local-token"),
+			baseUrl: stringOption(options, "local-url"),
+			processEnv: context.processEnv,
+		});
 		return;
 	}
 	throw new Error(pfUsage());

@@ -23186,6 +23186,384 @@ var init_projectforge_local_client = __esm({
   }
 });
 
+// dist/projectforge-local-mcp.js
+function asObject(value2, field = "arguments") {
+  if (value2 === void 0)
+    return {};
+  if (typeof value2 !== "object" || value2 === null || Array.isArray(value2)) {
+    throw new Error(`${field} \u5FC5\u987B\u4E3A\u666E\u901A\u5BF9\u8C61`);
+  }
+  return value2;
+}
+function asRequiredString(value2, field) {
+  if (typeof value2 !== "string" || value2.trim().length === 0) {
+    throw new Error(`${field} \u5FC5\u987B\u4E3A\u975E\u7A7A\u5B57\u7B26\u4E32`);
+  }
+  return value2.trim();
+}
+function assertAllowedCommand(command, allowed, toolName) {
+  if (!allowed.includes(command)) {
+    throw new Error(`${toolName} \u4E0D\u652F\u6301 command="${command}"\uFF0C\u5141\u8BB8\u503C\uFF1A${allowed.join(", ")}`);
+  }
+  return command;
+}
+function normalizeTimeout(value2, fallback) {
+  if (value2 === void 0)
+    return fallback;
+  if (typeof value2 !== "number" || !Number.isInteger(value2)) {
+    throw new Error("timeoutMs \u5FC5\u987B\u4E3A\u6574\u6570");
+  }
+  return Math.min(18e4, Math.max(1e3, value2));
+}
+function formatToolResult(result) {
+  const maybeContent = result?.content;
+  if (Array.isArray(maybeContent)) {
+    const texts = maybeContent.filter((item) => item?.type === "text" && typeof item.text === "string").map((item) => ({ type: "text", text: item.text }));
+    if (texts.length > 0)
+      return { content: texts };
+  }
+  return {
+    content: [{ type: "text", text: JSON.stringify(result, null, 2) }]
+  };
+}
+async function callLocalProjectForgeMcpTool(name, rawArgs, clientOptions = {}) {
+  try {
+    const args = asObject(rawArgs);
+    if (name === "pf_local_health") {
+      const res = await probeLocalProjectForge(clientOptions);
+      return formatToolResult(res);
+    }
+    if (name === "pf_local_workspaces") {
+      const action = typeof args.action === "string" ? args.action.trim() : "list";
+      if (action === "list") {
+        return formatToolResult(await invokeLocalProjectForge("ListWorkspaces", {}, clientOptions));
+      }
+      if (action === "upsert") {
+        return formatToolResult(await invokeLocalProjectForge("UpsertWorkspace", {
+          ...args.id !== void 0 ? { id: args.id } : {},
+          alias: asRequiredString(args.alias, "alias"),
+          path: asRequiredString(args.path, "path"),
+          ...args.enabled !== void 0 ? { enabled: args.enabled } : {},
+          ...args.setActive !== void 0 ? { setActive: args.setActive } : {}
+        }, clientOptions));
+      }
+      if (action === "remove") {
+        const ref = typeof args.id === "string" && args.id.trim() ? args.id.trim() : asRequiredString(args.alias, "id/alias");
+        return formatToolResult(await invokeLocalProjectForge("RemoveWorkspace", { id: ref }, clientOptions));
+      }
+      if (action === "set_active") {
+        const ref = typeof args.id === "string" && args.id.trim() ? args.id.trim() : asRequiredString(args.alias, "id/alias");
+        return formatToolResult(await invokeLocalProjectForge("SetActiveWorkspace", { id: ref }, clientOptions));
+      }
+      throw new Error(`pf_local_workspaces \u4E0D\u652F\u6301 action="${action}"`);
+    }
+    if (name === "pf_local_projects") {
+      const command = assertAllowedCommand(typeof args.command === "string" ? args.command.trim() : "ListProjects", [
+        "CreateProject",
+        "ListProjects",
+        "SearchProjects",
+        "GetProject",
+        "UpdateTodos",
+        "SubmitReport",
+        "DeleteProjects",
+        "RestoreProjects",
+        "PurgeProjects"
+      ], "pf_local_projects");
+      const timeoutMs = normalizeTimeout(args.timeoutMs);
+      return formatToolResult(await invokeLocalProjectForge(command, asObject(args.params, "params"), {
+        ...clientOptions,
+        ...timeoutMs !== void 0 ? { timeoutMs } : {}
+      }));
+    }
+    if (name === "pf_local_inspect") {
+      const command = assertAllowedCommand(asRequiredString(args.command, "command"), ["ReadCode", "Outline", "FindSymbol", "References", "Trace", "Query"], "pf_local_inspect");
+      const timeoutMs = normalizeTimeout(args.timeoutMs);
+      return formatToolResult(await invokeLocalProjectForge(command, asObject(args.params, "params"), {
+        ...clientOptions,
+        ...timeoutMs !== void 0 ? { timeoutMs } : {}
+      }));
+    }
+    if (name === "pf_local_edit") {
+      const command = assertAllowedCommand(asRequiredString(args.command, "command"), [
+        "EditCode",
+        "ResolveEdit",
+        "CreateFile",
+        "RemoveFile",
+        "MoveFile",
+        "MoveCode",
+        "CopyCode"
+      ], "pf_local_edit");
+      const timeoutMs = normalizeTimeout(args.timeoutMs);
+      return formatToolResult(await invokeLocalProjectForge(command, asObject(args.params, "params"), {
+        ...clientOptions,
+        ...timeoutMs !== void 0 ? { timeoutMs } : {}
+      }));
+    }
+    if (name === "pf_local_history") {
+      const command = assertAllowedCommand(asRequiredString(args.command, "command"), ["SearchHistory", "GetNodeDiff", "Rollback"], "pf_local_history");
+      const timeoutMs = normalizeTimeout(args.timeoutMs);
+      return formatToolResult(await invokeLocalProjectForge(command, asObject(args.params, "params"), {
+        ...clientOptions,
+        ...timeoutMs !== void 0 ? { timeoutMs } : {}
+      }));
+    }
+    if (name === "pf_local_run") {
+      const command = assertAllowedCommand(asRequiredString(args.command, "command"), ["EvalSymbol", "Bash"], "pf_local_run");
+      const timeoutMs = normalizeTimeout(args.timeoutMs, 6e4);
+      return formatToolResult(await invokeLocalProjectForge(command, asObject(args.params, "params"), {
+        ...clientOptions,
+        timeoutMs
+      }));
+    }
+    throw new Error(`\u672A\u77E5\u5DE5\u5177: ${name}`);
+  } catch (error) {
+    return {
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: error instanceof Error ? error.message : String(error)
+        }
+      ]
+    };
+  }
+}
+async function handleLocalProjectForgeMcpRequest(req, clientOptions = {}) {
+  const id = req.id;
+  if (req.method === "notifications/initialized" || id === void 0) {
+    return null;
+  }
+  if (req.method === "initialize") {
+    return {
+      jsonrpc: "2.0",
+      id,
+      result: {
+        protocolVersion: PROTOCOL_VERSION,
+        capabilities: { tools: {} },
+        serverInfo: SERVER_INFO
+      }
+    };
+  }
+  if (req.method === "ping") {
+    return { jsonrpc: "2.0", id, result: {} };
+  }
+  if (req.method === "tools/list") {
+    return {
+      jsonrpc: "2.0",
+      id,
+      result: { tools: LOCAL_TOOLS }
+    };
+  }
+  if (req.method === "tools/call") {
+    const params = asObject(req.params, "params");
+    const toolName = asRequiredString(params.name, "params.name");
+    const result = await callLocalProjectForgeMcpTool(toolName, params.arguments, clientOptions);
+    return { jsonrpc: "2.0", id, result };
+  }
+  return {
+    jsonrpc: "2.0",
+    id,
+    error: {
+      code: -32601,
+      message: `Method not found: ${req.method}`
+    }
+  };
+}
+async function runLocalProjectForgeMcpServer(clientOptions = {}) {
+  const rl = readline.createInterface({
+    input: process.stdin,
+    crlfDelay: Number.POSITIVE_INFINITY
+  });
+  for await (const line of rl) {
+    const trimmed = line.trim();
+    if (!trimmed)
+      continue;
+    let req;
+    try {
+      req = JSON.parse(trimmed);
+    } catch {
+      process.stdout.write(`${JSON.stringify({
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32700, message: "Parse error" }
+      })}
+`);
+      continue;
+    }
+    const resp = await handleLocalProjectForgeMcpRequest(req, clientOptions);
+    if (resp) {
+      process.stdout.write(`${JSON.stringify(resp)}
+`);
+    }
+  }
+}
+var readline, SERVER_INFO, PROTOCOL_VERSION, LOCAL_TOOLS;
+var init_projectforge_local_mcp = __esm({
+  "dist/projectforge-local-mcp.js"() {
+    "use strict";
+    readline = __toESM(require("node:readline"), 1);
+    init_projectforge_local_client();
+    SERVER_INFO = { name: "vcpdeck-projectforge-local", version: "0.44.0" };
+    PROTOCOL_VERSION = "2024-11-05";
+    LOCAL_TOOLS = [
+      {
+        name: "pf_local_health",
+        description: "\u76F4\u8FDE\u672C\u673A Client \u56DE\u73AF\u7AEF\u70B9\uFF08\u65E0\u9700 Server\uFF09\uFF0C\u63A2\u6D4B\u672C\u673A ProjectForge \u53EF\u7528\u72B6\u6001\u3001\u4E8C\u8FDB\u5236\u4E0E\u5DE5\u4F5C\u533A\u6570\u91CF\u3002",
+        inputSchema: {
+          type: "object",
+          properties: {},
+          additionalProperties: false
+        }
+      },
+      {
+        name: "pf_local_workspaces",
+        description: "\u76F4\u8FDE\u672C\u673A Client\uFF0C\u67E5\u770B\u6216\u7BA1\u7406\u672C\u673A ProjectForge \u5DE5\u4F5C\u533A\u767D\u540D\u5355\uFF08list / upsert / remove / set_active\uFF09\u3002",
+        inputSchema: {
+          type: "object",
+          properties: {
+            action: {
+              type: "string",
+              enum: ["list", "upsert", "remove", "set_active"],
+              description: "\u64CD\u4F5C\u7C7B\u578B\uFF0C\u9ED8\u8BA4 list"
+            },
+            id: { type: "string", description: "\u53EF\u9009\uFF1A\u5DE5\u4F5C\u533A ID" },
+            alias: { type: "string", description: "\u5DE5\u4F5C\u533A\u522B\u540D\uFF08upsert \u65F6\u5FC5\u586B\uFF09" },
+            path: { type: "string", description: "\u5DE5\u4F5C\u533A\u7EDD\u5BF9\u8DEF\u5F84\uFF08upsert \u65F6\u5FC5\u586B\uFF09" },
+            enabled: { type: "boolean", description: "\u662F\u5426\u542F\u7528\uFF08\u9ED8\u8BA4 true\uFF09" },
+            setActive: { type: "boolean", description: "\u662F\u5426\u8BBE\u4E3A\u5F53\u524D\u9ED8\u8BA4\u5DE5\u4F5C\u533A" }
+          },
+          additionalProperties: false
+        }
+      },
+      {
+        name: "pf_local_projects",
+        description: "\u76F4\u8FDE\u672C\u673A Client \u7BA1\u7406\u672C\u673A ProjectForge \u5DE5\u7A0B\uFF08\u9ED8\u8BA4 ListProjects\uFF0C\u652F\u6301 CreateProject / SearchProjects / GetProject / UpdateTodos / SubmitReport / DeleteProjects / RestoreProjects / PurgeProjects\uFF09\u3002",
+        inputSchema: {
+          type: "object",
+          properties: {
+            command: {
+              type: "string",
+              enum: [
+                "CreateProject",
+                "ListProjects",
+                "SearchProjects",
+                "GetProject",
+                "UpdateTodos",
+                "SubmitReport",
+                "DeleteProjects",
+                "RestoreProjects",
+                "PurgeProjects"
+              ],
+              description: "\u547D\u4EE4\u540D\uFF1B\u9ED8\u8BA4 ListProjects"
+            },
+            params: {
+              type: "object",
+              description: "\u900F\u4F20\u7ED9 ProjectForge \u547D\u4EE4\u7684\u53C2\u6570\u5BF9\u8C61"
+            },
+            timeoutMs: { type: "integer", description: "\u53EF\u9009\u8D85\u65F6\uFF08\u6BEB\u79D2\uFF09" }
+          },
+          additionalProperties: false
+        }
+      },
+      {
+        name: "pf_local_inspect",
+        description: "\u76F4\u8FDE\u672C\u673A Client \u6267\u884C ProjectForge \u53EA\u8BFB\u4EE3\u7801\u5B9A\u4F4D\u4E0E\u94FE\u8DEF\u5206\u6790\uFF08ReadCode / Outline / FindSymbol / References / Trace / Query\uFF09\u3002",
+        inputSchema: {
+          type: "object",
+          required: ["command", "params"],
+          properties: {
+            command: {
+              type: "string",
+              enum: [
+                "ReadCode",
+                "Outline",
+                "FindSymbol",
+                "References",
+                "Trace",
+                "Query"
+              ]
+            },
+            params: {
+              type: "object",
+              description: "\u547D\u4EE4\u53C2\u6570\u5BF9\u8C61\uFF08\u542B projectId \u7B49\uFF09"
+            },
+            timeoutMs: { type: "integer", description: "\u53EF\u9009\u8D85\u65F6\uFF08\u6BEB\u79D2\uFF09" }
+          },
+          additionalProperties: false
+        }
+      },
+      {
+        name: "pf_local_edit",
+        description: "\u76F4\u8FDE\u672C\u673A Client \u6267\u884C ProjectForge \u539F\u5B50\u4EE3\u7801\u7F16\u8F91\u4E0E\u6587\u4EF6\u64CD\u4F5C\uFF08EditCode / ResolveEdit / CreateFile / RemoveFile / MoveFile / MoveCode / CopyCode\uFF09\uFF0C\u81EA\u52A8\u7559\u5B58\u5FEB\u7167\u3002",
+        inputSchema: {
+          type: "object",
+          required: ["command", "params"],
+          properties: {
+            command: {
+              type: "string",
+              enum: [
+                "EditCode",
+                "ResolveEdit",
+                "CreateFile",
+                "RemoveFile",
+                "MoveFile",
+                "MoveCode",
+                "CopyCode"
+              ]
+            },
+            params: {
+              type: "object",
+              description: "\u547D\u4EE4\u53C2\u6570\u5BF9\u8C61\uFF08\u542B projectId\u3001reason \u7B49\uFF09"
+            },
+            timeoutMs: { type: "integer", description: "\u53EF\u9009\u8D85\u65F6\uFF08\u6BEB\u79D2\uFF09" }
+          },
+          additionalProperties: false
+        }
+      },
+      {
+        name: "pf_local_history",
+        description: "\u76F4\u8FDE\u672C\u673A Client \u67E5\u8BE2\u5DE5\u7A0B\u65BD\u5DE5\u5386\u53F2\u3001\u67E5\u770B\u8282\u70B9/\u6279\u6B21 Diff \u6216\u6267\u884C\u56DE\u9000\uFF08SearchHistory / GetNodeDiff / Rollback\uFF09\u3002",
+        inputSchema: {
+          type: "object",
+          required: ["command", "params"],
+          properties: {
+            command: {
+              type: "string",
+              enum: ["SearchHistory", "GetNodeDiff", "Rollback"]
+            },
+            params: { type: "object", description: "\u547D\u4EE4\u53C2\u6570\u5BF9\u8C61" },
+            timeoutMs: { type: "integer", description: "\u53EF\u9009\u8D85\u65F6\uFF08\u6BEB\u79D2\uFF09" }
+          },
+          additionalProperties: false
+        }
+      },
+      {
+        name: "pf_local_run",
+        description: "\u76F4\u8FDE\u672C\u673A Client \u5728\u5DE5\u7A0B\u6839\u4E0B\u8BD5\u8DD1\u5BFC\u51FA\u51FD\u6570/\u6D4B\u8BD5\uFF08EvalSymbol\uFF09\u6216\u6267\u884C\u975E\u4EA4\u4E92\u811A\u672C\uFF08Bash\uFF09\u3002",
+        inputSchema: {
+          type: "object",
+          required: ["command", "params"],
+          properties: {
+            command: {
+              type: "string",
+              enum: ["EvalSymbol", "Bash"]
+            },
+            params: {
+              type: "object",
+              description: "\u547D\u4EE4\u53C2\u6570\u5BF9\u8C61\uFF08\u542B projectId \u7B49\uFF09"
+            },
+            timeoutMs: {
+              type: "integer",
+              description: "\u53EF\u9009\u8D85\u65F6\uFF08\u6BEB\u79D2\uFF0C\u9ED8\u8BA4 60000\uFF0C\u6700\u9AD8 180000\uFF09"
+            }
+          },
+          additionalProperties: false
+        }
+      }
+    ];
+  }
+});
+
 // dist/projectforge-command.js
 var projectforge_command_exports = {};
 __export(projectforge_command_exports, {
@@ -23204,7 +23582,8 @@ function pfUsage() {
     "  vcpdeck pf projects [--client=<name|id>] [--status=<active|review|accepted>] [--q=<keyword>] [--include-deleted] [--online-only] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
     "  vcpdeck pf audits [--client=<name|id>] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
     "  vcpdeck pf invoke <client|local> <command> [--params=<json> | --params-file=<path>] [--local] [--local-token=<tok>] [--timeout=<ms>] [--env=<name>] [--json]",
-    "  vcpdeck pf local-token [set <token> | rotate | health] [--reveal] [--local-token=<tok>] [--env=<name>] [--json]"
+    "  vcpdeck pf local-token [set <token> | rotate | health] [--reveal] [--local-token=<tok>] [--env=<name>] [--json]",
+    "  vcpdeck pf mcp [--local-token=<tok>] [--local-url=<url>]"
   ].join("\n");
 }
 async function connectClient(options, context) {
@@ -23243,6 +23622,17 @@ async function runProjectForgeCommand(subcommand, argv, context = {}) {
   }
   if (subcommand === "local-token") {
     await runLocalToken(argv, context);
+    return;
+  }
+  if (subcommand === "mcp") {
+    const { options } = parseCommandArgs(argv, {
+      value: ["local-token", "local-url"]
+    });
+    await runLocalProjectForgeMcpServer({
+      token: stringOption(options, "local-token"),
+      baseUrl: stringOption(options, "local-url"),
+      processEnv: context.processEnv
+    });
     return;
   }
   throw new Error(pfUsage());
@@ -23547,6 +23937,7 @@ var init_projectforge_command = __esm({
     init_client_resolver();
     init_environment();
     init_projectforge_local_client();
+    init_projectforge_local_mcp();
     init_table();
   }
 });
