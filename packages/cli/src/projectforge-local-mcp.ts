@@ -1,3 +1,4 @@
+import * as path from "node:path";
 import * as readline from "node:readline";
 import type { ProjectForgeCommand } from "@vcpdeck/shared";
 import {
@@ -9,6 +10,16 @@ import {
 const SERVER_INFO = { name: "vcpdeck-projectforge-local", version: "0.44.0" };
 const PROTOCOL_VERSION = "2024-11-05";
 
+const LOCAL_MCP_INSTRUCTIONS = [
+	"本机 ProjectForge（V 工程）直连服务，无需 VCPDeck Server 中转。",
+	"标准施工流程：",
+	"1. 对齐工作区：先调用 pf_local_ensure_workspace（IDE/agy 传入当前 Active Workspace 路径；CLI/dsh 可省略 path 默认取 cwd），获取 workspaceId 与 projects。",
+	"2. 立项：若无对应工程，调用 pf_local_projects(CreateProject, { name, workspaceId }) 创建并取得 projectId。",
+	"3. 先骨架后切片：用 pf_local_inspect(Outline / FindSymbol / References / Trace) 锁定符号与行号，再用 ReadCode 按行/符号切片读取，禁止无差别整文件全量读取。",
+	"4. 原子编辑：用 pf_local_edit(EditCode)（支持 symbol、expect+drift 防漂移）；多候选歧义时用 ResolveEdit；回退用 pf_local_history(GetNodeDiff / Rollback)。",
+	"5. 试跑与验收：单函数/单测用 pf_local_run(EvalSymbol)，构建测试用 Bash；进度与验收用 pf_local_projects(UpdateTodos / SubmitReport)。",
+].join("\n");
+
 interface McpToolDef {
 	name: string;
 	description: string;
@@ -16,6 +27,29 @@ interface McpToolDef {
 }
 
 const LOCAL_TOOLS: McpToolDef[] = [
+	{
+		name: "pf_local_ensure_workspace",
+		description:
+			"一步对齐宿主（agy / dsh 等）当前工作目录与本机 ProjectForge 工作区：自动匹配或挂载白名单并设为激活，同时返回该工作区下的工程列表（供后续获取 projectId）。",
+		inputSchema: {
+			type: "object",
+			properties: {
+				path: {
+					type: "string",
+					description: "宿主当前工作区绝对路径；省略时默认取当前进程 cwd",
+				},
+				alias: {
+					type: "string",
+					description: "首次挂载时的工作区别名，默认取目录名",
+				},
+				projectName: {
+					type: "string",
+					description: "可选：若该工作区下尚无工程且传了 projectName，自动创建一个工程",
+				},
+			},
+			additionalProperties: false,
+		},
+	},
 	{
 		name: "pf_local_health",
 		description:
@@ -235,6 +269,145 @@ function formatToolResult(result: unknown): {
 	};
 }
 
+function normalizePathForCompare(rawPath: string): string {
+	const resolved = path.resolve(rawPath).replace(/[\\/]+$/, "");
+	return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function sanitizeWorkspaceAlias(raw: string): string {
+	const cleaned = raw.trim().replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "");
+	return (cleaned || "workspace").slice(0, 64);
+}
+
+interface WorkspaceRecord {
+	id: string;
+	alias: string;
+	path: string;
+	enabled?: boolean;
+	active?: boolean;
+}
+
+function extractWorkspaces(raw: unknown): WorkspaceRecord[] {
+	const obj = raw as { workspaces?: unknown } | null;
+	if (!obj || !Array.isArray(obj.workspaces)) return [];
+	return obj.workspaces.filter(
+		(w): w is WorkspaceRecord =>
+			typeof w === "object" &&
+			w !== null &&
+			typeof (w as { id?: unknown }).id === "string" &&
+			typeof (w as { path?: unknown }).path === "string",
+	);
+}
+
+function extractProjects(raw: unknown): Array<Record<string, unknown>> {
+	const obj = raw as { projects?: unknown; data?: unknown } | null;
+	const list = Array.isArray(obj?.projects)
+		? obj.projects
+		: Array.isArray(obj?.data)
+			? obj.data
+			: [];
+	return list.filter(
+		(p): p is Record<string, unknown> => typeof p === "object" && p !== null,
+	);
+}
+
+async function ensureLocalWorkspace(
+	args: Record<string, unknown>,
+	clientOptions: LocalProjectForgeClientOptions,
+): Promise<Record<string, unknown>> {
+	const rawPath =
+		typeof args.path === "string" && args.path.trim()
+			? args.path.trim()
+			: process.cwd();
+	const resolvedPath = path.resolve(rawPath);
+	const targetNorm = normalizePathForCompare(resolvedPath);
+
+	const wsListRes = await invokeLocalProjectForge(
+		"ListWorkspaces",
+		{},
+		clientOptions,
+	);
+	const existingList = extractWorkspaces(wsListRes);
+	let matched = existingList.find(
+		(w) => normalizePathForCompare(w.path) === targetNorm,
+	);
+	let createdWorkspace = false;
+
+	if (!matched) {
+		const alias =
+			typeof args.alias === "string" && args.alias.trim()
+				? sanitizeWorkspaceAlias(args.alias)
+				: sanitizeWorkspaceAlias(path.basename(resolvedPath));
+		const upsertRes = (await invokeLocalProjectForge(
+			"UpsertWorkspace",
+			{
+				alias,
+				path: resolvedPath,
+				enabled: true,
+				setActive: true,
+			},
+			clientOptions,
+		)) as { workspace?: WorkspaceRecord };
+		matched = upsertRes.workspace ?? {
+			id: "",
+			alias,
+			path: resolvedPath,
+			enabled: true,
+			active: true,
+		};
+		createdWorkspace = true;
+	} else if (!matched.active) {
+		await invokeLocalProjectForge(
+			"SetActiveWorkspace",
+			{ id: matched.id },
+			clientOptions,
+		);
+		matched = { ...matched, active: true };
+	}
+
+	const projRes = await invokeLocalProjectForge(
+		"ListProjects",
+		{},
+		clientOptions,
+	);
+	let projects = extractProjects(projRes).filter((p) => {
+		const wsId = p.workspace_id ?? p.workspaceId;
+		const deleted = p.deleted_at ?? p.deletedAt;
+		return wsId === matched.id && !deleted;
+	});
+
+	let createdProject: Record<string, unknown> | null = null;
+	const projectName =
+		typeof args.projectName === "string" ? args.projectName.trim() : "";
+	if (projectName && projects.length === 0 && matched.id) {
+		const createRes = (await invokeLocalProjectForge(
+			"CreateProject",
+			{ name: projectName, workspaceId: matched.id },
+			clientOptions,
+		)) as { project?: Record<string, unknown> };
+		if (createRes?.project) {
+			createdProject = createRes.project;
+			projects = [createRes.project];
+		}
+	}
+
+	const firstProject = projects[0];
+	const activeProjectId =
+		typeof firstProject?.id === "string"
+			? firstProject.id
+			: typeof firstProject?.projectId === "string"
+				? firstProject.projectId
+				: null;
+
+	return {
+		workspace: matched,
+		createdWorkspace,
+		projects,
+		activeProjectId,
+		...(createdProject ? { createdProject } : {}),
+	};
+}
+
 /** 分发单个本机 ProjectForge MCP 工具调用。 */
 export async function callLocalProjectForgeMcpTool(
 	name: string,
@@ -246,6 +419,10 @@ export async function callLocalProjectForgeMcpTool(
 }> {
 	try {
 		const args = asObject(rawArgs);
+		if (name === "pf_local_ensure_workspace") {
+			const res = await ensureLocalWorkspace(args, clientOptions);
+			return formatToolResult(res);
+		}
 		if (name === "pf_local_health") {
 			const res = await probeLocalProjectForge(clientOptions);
 			return formatToolResult(res);
@@ -431,6 +608,7 @@ export async function handleLocalProjectForgeMcpRequest(
 				protocolVersion: PROTOCOL_VERSION,
 				capabilities: { tools: {} },
 				serverInfo: SERVER_INFO,
+				instructions: LOCAL_MCP_INSTRUCTIONS,
 			},
 		};
 	}

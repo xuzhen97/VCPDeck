@@ -787,14 +787,14 @@ var require_update = __commonJS({
       "artifacts",
       "layout"
     ];
-    function isSafeReleaseFilePath(path) {
-      if (typeof path !== "string" || path.length === 0)
+    function isSafeReleaseFilePath(path2) {
+      if (typeof path2 !== "string" || path2.length === 0)
         return false;
-      if (path.includes("\0") || path.includes("\\"))
+      if (path2.includes("\0") || path2.includes("\\"))
         return false;
-      if (path.startsWith("/") || /^[A-Za-z]:/.test(path))
+      if (path2.startsWith("/") || /^[A-Za-z]:/.test(path2))
         return false;
-      return path.split("/").every((segment) => segment.length > 0 && segment !== "." && segment !== "..");
+      return path2.split("/").every((segment) => segment.length > 0 && segment !== "." && segment !== "..");
     }
     function canonicalReleaseManifestJson(manifest) {
       const ordered = {};
@@ -9276,12 +9276,12 @@ function createFilesApi(client, jobs) {
     roots: async (clientId, signal) => (await run2({ clientId, type: "file.roots", payload: {} }, signal)).roots,
     /** 获取根目录列表、常用快捷入口与 Client 真实执行身份摘要。 */
     rootsInfo: (clientId, signal) => run2({ clientId, type: "file.roots", payload: {} }, signal),
-    list: (clientId, rootDir, path, signal) => run2({ clientId, type: "file.list", payload: { rootDir, path } }, signal),
-    stat: (clientId, rootDir, path, signal) => run2({ clientId, type: "file.stat", payload: { rootDir, path } }, signal),
-    readText: (clientId, rootDir, path, maxBytes = import_shared.FILE_TEXT_MAX_BYTES, signal) => run2({
+    list: (clientId, rootDir, path2, signal) => run2({ clientId, type: "file.list", payload: { rootDir, path: path2 } }, signal),
+    stat: (clientId, rootDir, path2, signal) => run2({ clientId, type: "file.stat", payload: { rootDir, path: path2 } }, signal),
+    readText: (clientId, rootDir, path2, maxBytes = import_shared.FILE_TEXT_MAX_BYTES, signal) => run2({
       clientId,
       type: "file.readText",
-      payload: { rootDir, path, maxBytes }
+      payload: { rootDir, path: path2, maxBytes }
     }, signal),
     /** 分段/尾查只读接口，用于大日志文件秒开与翻页。 */
     readRange: (clientId, payload, signal) => run2({
@@ -9457,7 +9457,7 @@ function createJobsApi(client) {
   };
 }
 function sleep(ms, signal) {
-  return new Promise((resolve2, reject) => {
+  return new Promise((resolve3, reject) => {
     if (signal?.aborted) {
       reject(new DOMException("Aborted", "AbortError"));
       return;
@@ -9468,7 +9468,7 @@ function sleep(ms, signal) {
     };
     const timer = setTimeout(() => {
       signal?.removeEventListener("abort", onAbort);
-      resolve2();
+      resolve3();
     }, ms);
     signal?.addEventListener("abort", onAbort, { once: true });
   });
@@ -10322,8 +10322,8 @@ var init_client = __esm({
         return this.baseUrl;
       }
       /** 发起 JSON REST 请求并归一化失败响应。 */
-      async request(method, path, body, signal) {
-        const result = await this.requestRaw(method, path, {
+      async request(method, path2, body, signal) {
+        const result = await this.requestRaw(method, path2, {
           body: body === void 0 ? void 0 : JSON.stringify(body),
           headers: body === void 0 ? void 0 : { "Content-Type": "application/json" },
           signal
@@ -10331,8 +10331,8 @@ var init_client = __esm({
         return result.data;
       }
       /** 发起原始 body 请求，同时返回响应头供 Node.js 会话等协议使用。 */
-      async requestRaw(method, path, options = {}) {
-        const response = await this.performFetch(method, path, options);
+      async requestRaw(method, path2, options = {}) {
+        const response = await this.performFetch(method, path2, options);
         const text = await response.text();
         const parsed = text ? parseJson(text) : void 0;
         if (!response.ok) {
@@ -10341,8 +10341,8 @@ var init_client = __esm({
         return { data: parsed, response };
       }
       /** 发起二进制下载请求；失败时仍按 VCPDeck JSON 错误体归一化抛出。 */
-      async requestBinary(method, path, options = {}) {
-        const response = await this.performFetch(method, path, options);
+      async requestBinary(method, path2, options = {}) {
+        const response = await this.performFetch(method, path2, options);
         if (!response.ok) {
           const text = await response.text().catch(() => "");
           const parsed = text ? parseJson(text) : void 0;
@@ -10351,7 +10351,7 @@ var init_client = __esm({
         const buffer = await response.arrayBuffer();
         return { data: new Uint8Array(buffer), response };
       }
-      async performFetch(method, path, options) {
+      async performFetch(method, path2, options) {
         const headers = { ...options.headers };
         if (this.options.auth.type === "bearer") {
           headers.Authorization = `Bearer ${this.options.auth.token}`;
@@ -10359,7 +10359,7 @@ var init_client = __esm({
           headers.Cookie = this.options.auth.cookie;
         }
         try {
-          return await this.fetcher(`${this.baseUrl}${path}`, {
+          return await this.fetcher(`${this.baseUrl}${path2}`, {
             method,
             signal: options.signal,
             credentials: this.options.auth.type === "cookie" ? "include" : void 0,
@@ -10523,12 +10523,12 @@ function parseProjectConfig(value2) {
   assertEnvironmentName(root.environment);
   return { version: 1, environment: root.environment };
 }
-async function loadCliConfig(path, options = {}) {
-  const value2 = await readJson(path, options.required ?? false);
+async function loadCliConfig(path2, options = {}) {
+  const value2 = await readJson(path2, options.required ?? false);
   return value2 === void 0 ? { version: CLI_CONFIG_VERSION, environments: {} } : parseCliConfig(value2);
 }
-async function loadProjectConfig(path) {
-  const value2 = await readJson(path, true);
+async function loadProjectConfig(path2) {
+  const value2 = await readJson(path2, true);
   return parseProjectConfig(value2);
 }
 async function localProjectConfigTarget(cwd) {
@@ -10547,13 +10547,13 @@ async function localProjectConfigTarget(cwd) {
     directory = parent;
   }
 }
-async function saveCliConfig(path, config) {
+async function saveCliConfig(path2, config) {
   const validated = parseCliConfig(config);
-  await writeJsonAtomic(path, validated, true);
+  await writeJsonAtomic(path2, validated, true);
 }
-async function saveProjectConfig(path, config) {
+async function saveProjectConfig(path2, config) {
   const validated = parseProjectConfig(config);
-  await writeJsonAtomic(path, validated, false);
+  await writeJsonAtomic(path2, validated, false);
 }
 async function findProjectConfig(cwd) {
   let directory = (0, import_node_path.resolve)(cwd);
@@ -10627,25 +10627,25 @@ function assertOnlyKeys(record, allowed, label) {
   if (unknown.length)
     throw new Error(`${label} \u542B\u672A\u77E5\u5B57\u6BB5: ${unknown.join(", ")}`);
 }
-async function readJson(path, required) {
+async function readJson(path2, required) {
   let text;
   try {
-    text = await (0, import_promises.readFile)(path, "utf8");
+    text = await (0, import_promises.readFile)(path2, "utf8");
   } catch (error) {
     if (isErrno(error, "ENOENT") && !required)
       return void 0;
     if (isErrno(error, "ENOENT"))
-      throw new Error(`\u914D\u7F6E\u6587\u4EF6\u4E0D\u5B58\u5728: ${path}`);
+      throw new Error(`\u914D\u7F6E\u6587\u4EF6\u4E0D\u5B58\u5728: ${path2}`);
     throw error;
   }
   try {
     return JSON.parse(text);
   } catch {
-    throw new Error(`\u914D\u7F6E\u6587\u4EF6\u4E0D\u662F\u6709\u6548 JSON: ${path}`);
+    throw new Error(`\u914D\u7F6E\u6587\u4EF6\u4E0D\u662F\u6709\u6548 JSON: ${path2}`);
   }
 }
-async function writeJsonAtomic(path, value2, privateFile) {
-  const directory = (0, import_node_path.dirname)(path);
+async function writeJsonAtomic(path2, value2, privateFile) {
+  const directory = (0, import_node_path.dirname)(path2);
   await (0, import_promises.mkdir)(directory, { recursive: true, mode: privateFile ? 448 : 493 });
   if (privateFile && process.platform !== "win32")
     await (0, import_promises.chmod)(directory, 448);
@@ -10658,9 +10658,9 @@ async function writeJsonAtomic(path, value2, privateFile) {
     });
     if (privateFile && process.platform !== "win32")
       await (0, import_promises.chmod)(tempPath, 384);
-    await (0, import_promises.rename)(tempPath, path);
+    await (0, import_promises.rename)(tempPath, path2);
     if (privateFile && process.platform !== "win32")
-      await (0, import_promises.chmod)(path, 384);
+      await (0, import_promises.chmod)(path2, 384);
   } finally {
     try {
       await (0, import_promises.rm)(tempPath, { force: true });
@@ -10668,9 +10668,9 @@ async function writeJsonAtomic(path, value2, privateFile) {
     }
   }
 }
-async function exists(path) {
+async function exists(path2) {
   try {
-    await (0, import_promises.access)(path, import_node_fs.constants.F_OK);
+    await (0, import_promises.access)(path2, import_node_fs.constants.F_OK);
     return true;
   } catch {
     return false;
@@ -11531,7 +11531,7 @@ function isTransientReadError(error) {
   return error instanceof Error && error.name === "AbortError";
 }
 function sleep2(ms) {
-  return new Promise((resolve2) => setTimeout(resolve2, ms));
+  return new Promise((resolve3) => setTimeout(resolve3, ms));
 }
 function formatTable(rows, columns) {
   const widths = columns.map((column) => Math.max(column.length, ...rows.map((row) => row[column].length)));
@@ -17825,12 +17825,12 @@ function parse3(str) {
   uri.queryKey = queryKey(uri, uri["query"]);
   return uri;
 }
-function pathNames(obj, path) {
-  const regx = /\/{2,9}/g, names = path.replace(regx, "/").split("/");
-  if (path.slice(0, 1) == "/" || path.length === 0) {
+function pathNames(obj, path2) {
+  const regx = /\/{2,9}/g, names = path2.replace(regx, "/").split("/");
+  if (path2.slice(0, 1) == "/" || path2.length === 0) {
     names.splice(0, 1);
   }
-  if (path.slice(-1) == "/") {
+  if (path2.slice(-1) == "/") {
     names.splice(names.length - 1, 1);
   }
   return names;
@@ -18505,7 +18505,7 @@ var init_esm_debug = __esm({
 });
 
 // ../../node_modules/.pnpm/socket.io-client@4.8.3/node_modules/socket.io-client/build/esm-debug/url.js
-function url(uri, path = "", loc) {
+function url(uri, path2 = "", loc) {
   let obj = uri;
   loc = loc || typeof location !== "undefined" && location;
   if (null == uri)
@@ -18539,7 +18539,7 @@ function url(uri, path = "", loc) {
   obj.path = obj.path || "/";
   const ipv6 = obj.host.indexOf(":") !== -1;
   const host = ipv6 ? "[" + obj.host + "]" : obj.host;
-  obj.id = obj.protocol + "://" + host + ":" + obj.port + path;
+  obj.id = obj.protocol + "://" + host + ":" + obj.port + path2;
   obj.href = obj.protocol + "://" + host + (loc && loc.port === obj.port ? "" : ":" + obj.port);
   return obj;
 }
@@ -19229,9 +19229,9 @@ var init_socket2 = __esm({
        * @return a Promise that will be fulfilled when the server acknowledges the event
        */
       emitWithAck(ev, ...args) {
-        return new Promise((resolve2, reject) => {
+        return new Promise((resolve3, reject) => {
           const fn = (arg1, arg2) => {
-            return arg1 ? reject(arg1) : resolve2(arg2);
+            return arg1 ? reject(arg1) : resolve3(arg2);
           };
           fn.withError = true;
           args.push(fn);
@@ -20217,8 +20217,8 @@ function lookup(uri, opts) {
   const parsed = url(uri, opts.path || "/socket.io");
   const source = parsed.source;
   const id = parsed.id;
-  const path = parsed.path;
-  const sameNamespace = cache[id] && path in cache[id]["nsps"];
+  const path2 = parsed.path;
+  const sameNamespace = cache[id] && path2 in cache[id]["nsps"];
   const newConnection = opts.forceNew || opts["force new connection"] || false === opts.multiplex || sameNamespace;
   let io;
   if (newConnection) {
@@ -21986,7 +21986,7 @@ async function resolveStdioTarget(options, context) {
                 paths: context.paths,
                 processEnv
               }),
-              new Promise((resolve2) => setTimeout(() => resolve2(null), 1500))
+              new Promise((resolve3) => setTimeout(() => resolve3(null), 1500))
             ]);
             return result && result.status === "resolved" && result.client ? result.client.clientId : void 0;
           } catch {
@@ -22154,7 +22154,7 @@ async function runMcpStdioBridge(argv, context = {}) {
   };
   const rl = (0, import_node_readline.createInterface)({ input: stdin, crlfDelay: Infinity });
   let chain = Promise.resolve();
-  await new Promise((resolve2) => {
+  await new Promise((resolve3) => {
     rl.on("line", (line) => {
       chain = chain.then(() => forwardLine(line));
     });
@@ -22167,7 +22167,7 @@ async function runMcpStdioBridge(argv, context = {}) {
           }).catch(() => {
           });
         }
-        resolve2();
+        resolve3();
       });
     });
   });
@@ -23129,7 +23129,7 @@ function resolveLocalAuthToken(explicitToken, env = process.env, home = (0, impo
     return null;
   }
 }
-async function callLocalEndpoint(path, init, options) {
+async function callLocalEndpoint(path2, init, options) {
   const env = options.processEnv ?? process.env;
   const home = options.homeDir ?? (0, import_node_os6.homedir)();
   const baseUrl = options.baseUrl?.replace(/\/+$/, "") ?? resolveLocalEndpointUrl(env, home).baseUrl;
@@ -23142,7 +23142,7 @@ async function callLocalEndpoint(path, init, options) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetchImpl(`${baseUrl}${path}`, {
+    const res = await fetchImpl(`${baseUrl}${path2}`, {
       ...init,
       signal: controller.signal,
       headers: {
@@ -23226,9 +23226,85 @@ function formatToolResult(result) {
     content: [{ type: "text", text: JSON.stringify(result, null, 2) }]
   };
 }
+function normalizePathForCompare(rawPath) {
+  const resolved = path.resolve(rawPath).replace(/[\\/]+$/, "");
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+function sanitizeWorkspaceAlias(raw) {
+  const cleaned = raw.trim().replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "");
+  return (cleaned || "workspace").slice(0, 64);
+}
+function extractWorkspaces(raw) {
+  const obj = raw;
+  if (!obj || !Array.isArray(obj.workspaces))
+    return [];
+  return obj.workspaces.filter((w) => typeof w === "object" && w !== null && typeof w.id === "string" && typeof w.path === "string");
+}
+function extractProjects(raw) {
+  const obj = raw;
+  const list = Array.isArray(obj?.projects) ? obj.projects : Array.isArray(obj?.data) ? obj.data : [];
+  return list.filter((p) => typeof p === "object" && p !== null);
+}
+async function ensureLocalWorkspace(args, clientOptions) {
+  const rawPath = typeof args.path === "string" && args.path.trim() ? args.path.trim() : process.cwd();
+  const resolvedPath = path.resolve(rawPath);
+  const targetNorm = normalizePathForCompare(resolvedPath);
+  const wsListRes = await invokeLocalProjectForge("ListWorkspaces", {}, clientOptions);
+  const existingList = extractWorkspaces(wsListRes);
+  let matched = existingList.find((w) => normalizePathForCompare(w.path) === targetNorm);
+  let createdWorkspace = false;
+  if (!matched) {
+    const alias = typeof args.alias === "string" && args.alias.trim() ? sanitizeWorkspaceAlias(args.alias) : sanitizeWorkspaceAlias(path.basename(resolvedPath));
+    const upsertRes = await invokeLocalProjectForge("UpsertWorkspace", {
+      alias,
+      path: resolvedPath,
+      enabled: true,
+      setActive: true
+    }, clientOptions);
+    matched = upsertRes.workspace ?? {
+      id: "",
+      alias,
+      path: resolvedPath,
+      enabled: true,
+      active: true
+    };
+    createdWorkspace = true;
+  } else if (!matched.active) {
+    await invokeLocalProjectForge("SetActiveWorkspace", { id: matched.id }, clientOptions);
+    matched = { ...matched, active: true };
+  }
+  const projRes = await invokeLocalProjectForge("ListProjects", {}, clientOptions);
+  let projects = extractProjects(projRes).filter((p) => {
+    const wsId = p.workspace_id ?? p.workspaceId;
+    const deleted = p.deleted_at ?? p.deletedAt;
+    return wsId === matched.id && !deleted;
+  });
+  let createdProject = null;
+  const projectName = typeof args.projectName === "string" ? args.projectName.trim() : "";
+  if (projectName && projects.length === 0 && matched.id) {
+    const createRes = await invokeLocalProjectForge("CreateProject", { name: projectName, workspaceId: matched.id }, clientOptions);
+    if (createRes?.project) {
+      createdProject = createRes.project;
+      projects = [createRes.project];
+    }
+  }
+  const firstProject = projects[0];
+  const activeProjectId = typeof firstProject?.id === "string" ? firstProject.id : typeof firstProject?.projectId === "string" ? firstProject.projectId : null;
+  return {
+    workspace: matched,
+    createdWorkspace,
+    projects,
+    activeProjectId,
+    ...createdProject ? { createdProject } : {}
+  };
+}
 async function callLocalProjectForgeMcpTool(name, rawArgs, clientOptions = {}) {
   try {
     const args = asObject(rawArgs);
+    if (name === "pf_local_ensure_workspace") {
+      const res = await ensureLocalWorkspace(args, clientOptions);
+      return formatToolResult(res);
+    }
     if (name === "pf_local_health") {
       const res = await probeLocalProjectForge(clientOptions);
       return formatToolResult(res);
@@ -23340,7 +23416,8 @@ async function handleLocalProjectForgeMcpRequest(req, clientOptions = {}) {
       result: {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: SERVER_INFO
+        serverInfo: SERVER_INFO,
+        instructions: LOCAL_MCP_INSTRUCTIONS
       }
     };
   }
@@ -23397,15 +23474,47 @@ async function runLocalProjectForgeMcpServer(clientOptions = {}) {
     }
   }
 }
-var readline, SERVER_INFO, PROTOCOL_VERSION, LOCAL_TOOLS;
+var path, readline, SERVER_INFO, PROTOCOL_VERSION, LOCAL_MCP_INSTRUCTIONS, LOCAL_TOOLS;
 var init_projectforge_local_mcp = __esm({
   "dist/projectforge-local-mcp.js"() {
     "use strict";
+    path = __toESM(require("node:path"), 1);
     readline = __toESM(require("node:readline"), 1);
     init_projectforge_local_client();
     SERVER_INFO = { name: "vcpdeck-projectforge-local", version: "0.44.0" };
     PROTOCOL_VERSION = "2024-11-05";
+    LOCAL_MCP_INSTRUCTIONS = [
+      "\u672C\u673A ProjectForge\uFF08V \u5DE5\u7A0B\uFF09\u76F4\u8FDE\u670D\u52A1\uFF0C\u65E0\u9700 VCPDeck Server \u4E2D\u8F6C\u3002",
+      "\u6807\u51C6\u65BD\u5DE5\u6D41\u7A0B\uFF1A",
+      "1. \u5BF9\u9F50\u5DE5\u4F5C\u533A\uFF1A\u5148\u8C03\u7528 pf_local_ensure_workspace\uFF08IDE/agy \u4F20\u5165\u5F53\u524D Active Workspace \u8DEF\u5F84\uFF1BCLI/dsh \u53EF\u7701\u7565 path \u9ED8\u8BA4\u53D6 cwd\uFF09\uFF0C\u83B7\u53D6 workspaceId \u4E0E projects\u3002",
+      "2. \u7ACB\u9879\uFF1A\u82E5\u65E0\u5BF9\u5E94\u5DE5\u7A0B\uFF0C\u8C03\u7528 pf_local_projects(CreateProject, { name, workspaceId }) \u521B\u5EFA\u5E76\u53D6\u5F97 projectId\u3002",
+      "3. \u5148\u9AA8\u67B6\u540E\u5207\u7247\uFF1A\u7528 pf_local_inspect(Outline / FindSymbol / References / Trace) \u9501\u5B9A\u7B26\u53F7\u4E0E\u884C\u53F7\uFF0C\u518D\u7528 ReadCode \u6309\u884C/\u7B26\u53F7\u5207\u7247\u8BFB\u53D6\uFF0C\u7981\u6B62\u65E0\u5DEE\u522B\u6574\u6587\u4EF6\u5168\u91CF\u8BFB\u53D6\u3002",
+      "4. \u539F\u5B50\u7F16\u8F91\uFF1A\u7528 pf_local_edit(EditCode)\uFF08\u652F\u6301 symbol\u3001expect+drift \u9632\u6F02\u79FB\uFF09\uFF1B\u591A\u5019\u9009\u6B67\u4E49\u65F6\u7528 ResolveEdit\uFF1B\u56DE\u9000\u7528 pf_local_history(GetNodeDiff / Rollback)\u3002",
+      "5. \u8BD5\u8DD1\u4E0E\u9A8C\u6536\uFF1A\u5355\u51FD\u6570/\u5355\u6D4B\u7528 pf_local_run(EvalSymbol)\uFF0C\u6784\u5EFA\u6D4B\u8BD5\u7528 Bash\uFF1B\u8FDB\u5EA6\u4E0E\u9A8C\u6536\u7528 pf_local_projects(UpdateTodos / SubmitReport)\u3002"
+    ].join("\n");
     LOCAL_TOOLS = [
+      {
+        name: "pf_local_ensure_workspace",
+        description: "\u4E00\u6B65\u5BF9\u9F50\u5BBF\u4E3B\uFF08agy / dsh \u7B49\uFF09\u5F53\u524D\u5DE5\u4F5C\u76EE\u5F55\u4E0E\u672C\u673A ProjectForge \u5DE5\u4F5C\u533A\uFF1A\u81EA\u52A8\u5339\u914D\u6216\u6302\u8F7D\u767D\u540D\u5355\u5E76\u8BBE\u4E3A\u6FC0\u6D3B\uFF0C\u540C\u65F6\u8FD4\u56DE\u8BE5\u5DE5\u4F5C\u533A\u4E0B\u7684\u5DE5\u7A0B\u5217\u8868\uFF08\u4F9B\u540E\u7EED\u83B7\u53D6 projectId\uFF09\u3002",
+        inputSchema: {
+          type: "object",
+          properties: {
+            path: {
+              type: "string",
+              description: "\u5BBF\u4E3B\u5F53\u524D\u5DE5\u4F5C\u533A\u7EDD\u5BF9\u8DEF\u5F84\uFF1B\u7701\u7565\u65F6\u9ED8\u8BA4\u53D6\u5F53\u524D\u8FDB\u7A0B cwd"
+            },
+            alias: {
+              type: "string",
+              description: "\u9996\u6B21\u6302\u8F7D\u65F6\u7684\u5DE5\u4F5C\u533A\u522B\u540D\uFF0C\u9ED8\u8BA4\u53D6\u76EE\u5F55\u540D"
+            },
+            projectName: {
+              type: "string",
+              description: "\u53EF\u9009\uFF1A\u82E5\u8BE5\u5DE5\u4F5C\u533A\u4E0B\u5C1A\u65E0\u5DE5\u7A0B\u4E14\u4F20\u4E86 projectName\uFF0C\u81EA\u52A8\u521B\u5EFA\u4E00\u4E2A\u5DE5\u7A0B"
+            }
+          },
+          additionalProperties: false
+        }
+      },
       {
         name: "pf_local_health",
         description: "\u76F4\u8FDE\u672C\u673A Client \u56DE\u73AF\u7AEF\u70B9\uFF08\u65E0\u9700 Server\uFF09\uFF0C\u63A2\u6D4B\u672C\u673A ProjectForge \u53EF\u7528\u72B6\u6001\u3001\u4E8C\u8FDB\u5236\u4E0E\u5DE5\u4F5C\u533A\u6570\u91CF\u3002",
@@ -26232,10 +26341,10 @@ function parseFileArgs(argv, extraValueOptions = [], booleanOptions = [], requir
     value: ["env", "environment", "root", ...extraValueOptions],
     boolean: ["json", ...booleanOptions]
   });
-  const [clientFilter, path] = positionals;
-  if (!clientFilter || requirePath && !path)
+  const [clientFilter, path2] = positionals;
+  if (!clientFilter || requirePath && !path2)
     throw new Error(filesUsage());
-  return { clientFilter, path, options };
+  return { clientFilter, path: path2, options };
 }
 async function openContext(context, options) {
   const environment = await resolveEnvironment({
@@ -26262,22 +26371,22 @@ async function runRoots(argv, context) {
     log(`  ${root}`);
 }
 async function runList(argv, context) {
-  const { clientFilter, path, options } = parseFileArgs(argv, [], [], true);
+  const { clientFilter, path: path2, options } = parseFileArgs(argv, [], [], true);
   const { environment, client } = await openContext(context, options);
   const clientId = await resolveClientId(clientFilter, client);
   const rootDir = await resolveRootDir(client, clientId, stringOption(options, "root"), context);
-  const entries = await runFileJob(client, clientId, "file.list", { rootDir, path }, context);
+  const entries = await runFileJob(client, clientId, "file.list", { rootDir, path: path2 }, context);
   if (options.json === true) {
     (context.log ?? console.log)(JSON.stringify(entries, null, 2));
     return;
   }
   const log = context.log ?? console.log;
   log(formatEnvironmentSummary(environment));
-  log(formatListing(rootDir, path, entries.entries));
+  log(formatListing(rootDir, path2, entries.entries));
 }
-function formatListing(rootDir, path, entries) {
+function formatListing(rootDir, path2, entries) {
   if (entries.length === 0)
-    return `${joinDisplayPath(rootDir, path)}\uFF1A\u7A7A\u76EE\u5F55`;
+    return `${joinDisplayPath(rootDir, path2)}\uFF1A\u7A7A\u76EE\u5F55`;
   const sorted = [...entries].sort((a, b) => {
     if (a.kind !== b.kind)
       return a.kind === "dir" ? -1 : 1;
@@ -26291,19 +26400,19 @@ function formatListing(rootDir, path, entries) {
     mtime: entry.mtime
   }));
   return [
-    `${joinDisplayPath(rootDir, path)}\uFF1A\u5171 ${sorted.length} \u9879 \xB7 \u76EE\u5F55 ${dirCount} \xB7 \u6587\u4EF6 ${sorted.length - dirCount}`,
+    `${joinDisplayPath(rootDir, path2)}\uFF1A\u5171 ${sorted.length} \u9879 \xB7 \u76EE\u5F55 ${dirCount} \xB7 \u6587\u4EF6 ${sorted.length - dirCount}`,
     formatTable2(lines, ["name", "kind", "size", "mtime"])
   ].join("\n");
 }
-function joinDisplayPath(rootDir, path) {
-  return `${rootDir.replace(/[\\/]+$/, "")}/${path.replace(/^[\\/]+/, "")}`;
+function joinDisplayPath(rootDir, path2) {
+  return `${rootDir.replace(/[\\/]+$/, "")}/${path2.replace(/^[\\/]+/, "")}`;
 }
 async function runStat(argv, context) {
-  const { clientFilter, path, options } = parseFileArgs(argv, [], [], true);
+  const { clientFilter, path: path2, options } = parseFileArgs(argv, [], [], true);
   const { environment, client } = await openContext(context, options);
   const clientId = await resolveClientId(clientFilter, client);
   const rootDir = await resolveRootDir(client, clientId, stringOption(options, "root"), context);
-  const stat3 = await runFileJob(client, clientId, "file.stat", { rootDir, path }, context);
+  const stat3 = await runFileJob(client, clientId, "file.stat", { rootDir, path: path2 }, context);
   if (options.json === true) {
     (context.log ?? console.log)(JSON.stringify(stat3, null, 2));
     return;
@@ -26311,30 +26420,30 @@ async function runStat(argv, context) {
   const log = context.log ?? console.log;
   log(formatEnvironmentSummary(environment));
   log([
-    `Path: ${joinDisplayPath(rootDir, path)}`,
+    `Path: ${joinDisplayPath(rootDir, path2)}`,
     `Kind: ${stat3.kind}`,
     `Size: ${stat3.size}`,
     `Mtime: ${stat3.mtime}`
   ].join("\n"));
 }
 async function runRead(argv, context) {
-  const { clientFilter, path, options } = parseFileArgs(argv, ["max-bytes"], [], true);
+  const { clientFilter, path: path2, options } = parseFileArgs(argv, ["max-bytes"], [], true);
   const { environment, client } = await openContext(context, options);
   const clientId = await resolveClientId(clientFilter, client);
   const rootDir = await resolveRootDir(client, clientId, stringOption(options, "root"), context);
   const maxBytes = parseMaxBytes(stringOption(options, "max-bytes"));
-  const result = await runFileJob(client, clientId, "file.readText", { rootDir, path, ...maxBytes === void 0 ? {} : { maxBytes } }, context);
+  const result = await runFileJob(client, clientId, "file.readText", { rootDir, path: path2, ...maxBytes === void 0 ? {} : { maxBytes } }, context);
   if (options.json === true) {
     (context.log ?? console.log)(JSON.stringify(result, null, 2));
     return;
   }
   const log = context.log ?? console.log;
   log(formatEnvironmentSummary(environment));
-  log(`\u2500\u2500 ${joinDisplayPath(rootDir, path)}\uFF08${result.size} bytes\uFF09\u2500\u2500`);
+  log(`\u2500\u2500 ${joinDisplayPath(rootDir, path2)}\uFF08${result.size} bytes\uFF09\u2500\u2500`);
   log(result.content.trimEnd());
 }
 async function runReadRange(argv, context) {
-  const { clientFilter, path, options } = parseFileArgs(argv, ["offset", "length"], ["from-end"], true);
+  const { clientFilter, path: path2, options } = parseFileArgs(argv, ["offset", "length"], ["from-end"], true);
   const offset = parseRangeOffset(stringOption(options, "offset"));
   const length = parseRangeLength(stringOption(options, "length"));
   const fromEnd = options["from-end"] === true;
@@ -26346,7 +26455,7 @@ async function runReadRange(argv, context) {
   const rootDir = await resolveRootDir(client, clientId, stringOption(options, "root"), context);
   const result = await runFileJob(client, clientId, "file.readRange", {
     rootDir,
-    path,
+    path: path2,
     ...offset === void 0 ? {} : { offset },
     ...length === void 0 ? {} : { length },
     ...fromEnd ? { fromEnd: true } : {}
@@ -26360,7 +26469,7 @@ async function runReadRange(argv, context) {
   const endOffset = result.offset + result.length;
   const beforeHint = result.hasMoreBefore ? "\u524D\u5411\u8FD8\u6709" : "\u5DF2\u5230\u6587\u4EF6\u5934";
   const afterHint = result.hasMoreAfter ? "\u540E\u5411\u8FD8\u6709" : "\u5DF2\u5230\u6587\u4EF6\u5C3E";
-  log(`\u2500\u2500 ${joinDisplayPath(rootDir, path)}\uFF08${result.offset}..${endOffset} / ${result.totalSize} bytes \xB7 ${beforeHint} \xB7 ${afterHint}\uFF09\u2500\u2500`);
+  log(`\u2500\u2500 ${joinDisplayPath(rootDir, path2)}\uFF08${result.offset}..${endOffset} / ${result.totalSize} bytes \xB7 ${beforeHint} \xB7 ${afterHint}\uFF09\u2500\u2500`);
   if (result.isBinary) {
     log("[\u4E8C\u8FDB\u5236\u6587\u4EF6\uFF0C\u5DF2\u8DF3\u8FC7\u6B63\u6587\u5C55\u793A]");
     return;
@@ -26380,7 +26489,7 @@ async function readWriteContent(options) {
   return Buffer.concat(chunks).toString("utf8");
 }
 async function runWrite(argv, context) {
-  const { clientFilter, path, options } = parseFileArgs(argv, ["input"], [], true);
+  const { clientFilter, path: path2, options } = parseFileArgs(argv, ["input"], [], true);
   const { environment, client } = await openContext(context, options);
   const clientId = await resolveClientId(clientFilter, client);
   const rootDir = await resolveRootDir(client, clientId, stringOption(options, "root"), context);
@@ -26389,50 +26498,50 @@ async function runWrite(argv, context) {
   const log = context.log ?? console.log;
   if (options.json !== true) {
     log(formatEnvironmentSummary(environment));
-    log(`[vcpdeck] \u5199\u5165 ${clientFilter}:${joinDisplayPath(rootDir, path)}\uFF08${bytes} bytes\uFF0C\u8986\u76D6\u5DF2\u6709\u6587\u4EF6\uFF09`);
+    log(`[vcpdeck] \u5199\u5165 ${clientFilter}:${joinDisplayPath(rootDir, path2)}\uFF08${bytes} bytes\uFF0C\u8986\u76D6\u5DF2\u6709\u6587\u4EF6\uFF09`);
   }
-  const result = await runFileJob(client, clientId, "file.writeText", { rootDir, path, content }, context);
+  const result = await runFileJob(client, clientId, "file.writeText", { rootDir, path: path2, content }, context);
   if (options.json === true) {
     log(JSON.stringify({ ...result, bytes }, null, 2));
     return;
   }
-  logChangeResult(log, "\u5199\u5165", joinDisplayPath(rootDir, path), result, `${bytes} bytes`);
+  logChangeResult(log, "\u5199\u5165", joinDisplayPath(rootDir, path2), result, `${bytes} bytes`);
 }
 async function runMkdir(argv, context) {
-  const { clientFilter, path, options } = parseFileArgs(argv, [], [], true);
+  const { clientFilter, path: path2, options } = parseFileArgs(argv, [], [], true);
   const { environment, client } = await openContext(context, options);
   const clientId = await resolveClientId(clientFilter, client);
   const rootDir = await resolveRootDir(client, clientId, stringOption(options, "root"), context);
   const log = context.log ?? console.log;
   if (options.json !== true)
     log(formatEnvironmentSummary(environment));
-  log(`[vcpdeck] \u521B\u5EFA\u76EE\u5F55 ${clientFilter}:${joinDisplayPath(rootDir, path)}\uFF08\u9012\u5F52\uFF09`);
-  const result = await runFileJob(client, clientId, "file.mkdir", { rootDir, path }, context);
+  log(`[vcpdeck] \u521B\u5EFA\u76EE\u5F55 ${clientFilter}:${joinDisplayPath(rootDir, path2)}\uFF08\u9012\u5F52\uFF09`);
+  const result = await runFileJob(client, clientId, "file.mkdir", { rootDir, path: path2 }, context);
   if (options.json === true) {
     log(JSON.stringify(result, null, 2));
     return;
   }
-  logChangeResult(log, "\u521B\u5EFA\u76EE\u5F55", joinDisplayPath(rootDir, path), result);
+  logChangeResult(log, "\u521B\u5EFA\u76EE\u5F55", joinDisplayPath(rootDir, path2), result);
 }
 async function runDelete(argv, context) {
-  const { clientFilter, path, options } = parseFileArgs(argv, [], ["recursive"], true);
+  const { clientFilter, path: path2, options } = parseFileArgs(argv, [], ["recursive"], true);
   const { environment, client } = await openContext(context, options);
   const clientId = await resolveClientId(clientFilter, client);
   const rootDir = await resolveRootDir(client, clientId, stringOption(options, "root"), context);
   const recursive = options.recursive === true;
-  const payload = { rootDir, path };
+  const payload = { rootDir, path: path2 };
   if (recursive)
     payload.recursive = true;
   const log = context.log ?? console.log;
   if (options.json !== true)
     log(formatEnvironmentSummary(environment));
-  log(`[vcpdeck] \u5220\u9664 ${clientFilter}:${joinDisplayPath(rootDir, path)}${recursive ? "\uFF08\u9012\u5F52\u5220\u9664\u6574\u4E2A\u76EE\u5F55\u6811\uFF0C\u4E0D\u53EF\u6062\u590D\uFF09" : "\uFF08\u4E0D\u53EF\u6062\u590D\uFF09"}`);
+  log(`[vcpdeck] \u5220\u9664 ${clientFilter}:${joinDisplayPath(rootDir, path2)}${recursive ? "\uFF08\u9012\u5F52\u5220\u9664\u6574\u4E2A\u76EE\u5F55\u6811\uFF0C\u4E0D\u53EF\u6062\u590D\uFF09" : "\uFF08\u4E0D\u53EF\u6062\u590D\uFF09"}`);
   const result = await runFileJob(client, clientId, "file.delete", payload, context);
   if (options.json === true) {
     log(JSON.stringify(result, null, 2));
     return;
   }
-  logChangeResult(log, "\u5220\u9664", joinDisplayPath(rootDir, path), result);
+  logChangeResult(log, "\u5220\u9664", joinDisplayPath(rootDir, path2), result);
 }
 async function runMove(argv, context) {
   const { positionals, options } = parseCommandArgs(argv, {
@@ -26722,7 +26831,7 @@ function resolveServerUrl(baseUrl, url2) {
   }
 }
 function sleep3(ms) {
-  return new Promise((resolve2) => setTimeout(resolve2, ms));
+  return new Promise((resolve3) => setTimeout(resolve3, ms));
 }
 async function putFilePart(client, jobId, partNumber, initialUrl, bytes, context) {
   const fetcher = context.directFetch ?? globalThis.fetch;
@@ -28015,7 +28124,7 @@ function parseTimeoutSeconds(options) {
   return seconds;
 }
 function sleep4(ms) {
-  return new Promise((resolve2) => setTimeout(resolve2, ms));
+  return new Promise((resolve3) => setTimeout(resolve3, ms));
 }
 function validateArchives(zipPaths) {
   const archives = zipPaths.map(platformOfFile);
@@ -28069,8 +28178,8 @@ function uploadOrderRank(archive) {
     return 0;
   return archive.artifactKind === "delta" ? 1 : 2;
 }
-function platformOfFile(path) {
-  const name = path.split(/[\\/]/).pop() ?? "";
+function platformOfFile(path2) {
+  const name = path2.split(/[\\/]/).pop() ?? "";
   const match = VERSION_RE.exec(name);
   if (!match) {
     throw new Error(`\u6587\u4EF6\u540D\u5E94\u5F62\u5982 vcpdeck-<x.y.z>-universal.zip / vcpdeck-<x.y.z>-win-x64.zip / vcpdeck-<x.y.z>-linux-x64.zip\uFF08\u53EF\u9644 -delta-<fromVersion>\uFF09: ${name}`);
@@ -28083,10 +28192,10 @@ function platformOfFile(path) {
     fromVersion: match[3] ?? ""
   };
 }
-function sha256File(path) {
-  return new Promise((resolve2, reject) => {
+function sha256File(path2) {
+  return new Promise((resolve3, reject) => {
     const hash = (0, import_node_crypto3.createHash)("sha256");
-    (0, import_node_fs4.createReadStream)(path).on("error", reject).on("data", (chunk) => hash.update(chunk)).on("end", () => resolve2(hash.digest("hex")));
+    (0, import_node_fs4.createReadStream)(path2).on("error", reject).on("data", (chunk) => hash.update(chunk)).on("end", () => resolve3(hash.digest("hex")));
   });
 }
 async function uploadOne(client, zipPath, log, context, archive) {
