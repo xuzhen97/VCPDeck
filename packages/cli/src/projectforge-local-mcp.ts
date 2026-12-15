@@ -1105,10 +1105,27 @@ interface WorkspaceRecord {
 	active?: boolean;
 }
 
+function unwrapDetails(raw: unknown): Record<string, unknown> | null {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+	const obj = raw as Record<string, unknown>;
+	if (
+		obj.details &&
+		typeof obj.details === "object" &&
+		!Array.isArray(obj.details)
+	) {
+		return obj.details as Record<string, unknown>;
+	}
+	return obj;
+}
+
 function extractWorkspaces(raw: unknown): WorkspaceRecord[] {
-	const obj = raw as { workspaces?: unknown } | null;
-	if (!obj || !Array.isArray(obj.workspaces)) return [];
-	return obj.workspaces.filter(
+	const obj = raw as { workspaces?: unknown; details?: { workspaces?: unknown } } | null;
+	const list = Array.isArray(obj?.workspaces)
+		? obj.workspaces
+		: Array.isArray(obj?.details?.workspaces)
+			? obj.details.workspaces
+			: [];
+	return list.filter(
 		(w): w is WorkspaceRecord =>
 			typeof w === "object" &&
 			w !== null &&
@@ -1118,15 +1135,40 @@ function extractWorkspaces(raw: unknown): WorkspaceRecord[] {
 }
 
 function extractProjects(raw: unknown): Array<Record<string, unknown>> {
-	const obj = raw as { projects?: unknown; data?: unknown } | null;
+	const obj = raw as {
+		projects?: unknown;
+		data?: unknown;
+		details?: { projects?: unknown; data?: unknown };
+	} | null;
 	const list = Array.isArray(obj?.projects)
 		? obj.projects
-		: Array.isArray(obj?.data)
-			? obj.data
-			: [];
+		: Array.isArray(obj?.details?.projects)
+			? obj.details.projects
+			: Array.isArray(obj?.data)
+				? obj.data
+				: Array.isArray(obj?.details?.data)
+					? obj.details.data
+					: [];
 	return list.filter(
 		(p): p is Record<string, unknown> => typeof p === "object" && p !== null,
 	);
+}
+
+function extractCreatedProject(raw: unknown): Record<string, unknown> | null {
+	const obj = raw as {
+		project?: unknown;
+		details?: { project?: unknown };
+	} | null;
+	const candidate = obj?.project ?? obj?.details?.project ?? unwrapDetails(raw);
+	if (
+		candidate &&
+		typeof candidate === "object" &&
+		!Array.isArray(candidate) &&
+		extractProjectId(candidate as Record<string, unknown>)
+	) {
+		return candidate as Record<string, unknown>;
+	}
+	return null;
 }
 
 async function ensureLocalWorkspace(
@@ -1195,14 +1237,15 @@ async function ensureLocalWorkspace(
 	const projectName =
 		typeof args.projectName === "string" ? args.projectName.trim() : "";
 	if (projectName && projects.length === 0 && matched.id) {
-		const createRes = (await invokeLocalProjectForge(
+		const createRes = await invokeLocalProjectForge(
 			"CreateProject",
-			{ name: projectName, workspaceId: matched.id },
+			{ name: projectName, workspace: matched.id },
 			clientOptions,
-		)) as { project?: Record<string, unknown> };
-		if (createRes?.project) {
-			createdProject = createRes.project;
-			projects = [createRes.project];
+		);
+		const created = extractCreatedProject(createRes);
+		if (created) {
+			createdProject = created;
+			projects = [created];
 		}
 	}
 
@@ -1270,12 +1313,12 @@ async function resolveReadOnlyProjectArgs(
 		if (ws?.id) {
 			const defaultName =
 				ws.alias || sanitizeWorkspaceAlias(path.basename(ws.path));
-			const created = (await invokeLocalProjectForge(
+			const createdRes = await invokeLocalProjectForge(
 				"CreateProject",
 				{ name: defaultName, workspace: ws.id },
 				clientOptions,
-			)) as { project?: Record<string, unknown> };
-			const createdId = extractProjectId(created?.project);
+			);
+			const createdId = extractProjectId(extractCreatedProject(createdRes) ?? undefined);
 			if (createdId) {
 				return { ...rest, projectId: createdId };
 			}
@@ -1316,12 +1359,12 @@ async function resolveReadOnlyProjectArgs(
 
 	const defaultName =
 		activeWs.alias || sanitizeWorkspaceAlias(path.basename(activeWs.path));
-	const created = (await invokeLocalProjectForge(
+	const createdRes = await invokeLocalProjectForge(
 		"CreateProject",
 		{ name: defaultName, workspace: activeWs.id },
 		clientOptions,
-	)) as { project?: Record<string, unknown> };
-	const createdId = extractProjectId(created?.project);
+	);
+	const createdId = extractProjectId(extractCreatedProject(createdRes) ?? undefined);
 	if (!createdId) {
 		throw new Error(`无法为工作区 ${activeWs.alias || activeWs.id} 创建默认工程`);
 	}

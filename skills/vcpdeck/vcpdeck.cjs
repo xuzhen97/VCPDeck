@@ -23445,16 +23445,32 @@ function sanitizeWorkspaceAlias(raw) {
   const cleaned = raw.trim().replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "");
   return (cleaned || "workspace").slice(0, 64);
 }
+function unwrapDetails(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw))
+    return null;
+  const obj = raw;
+  if (obj.details && typeof obj.details === "object" && !Array.isArray(obj.details)) {
+    return obj.details;
+  }
+  return obj;
+}
 function extractWorkspaces(raw) {
   const obj = raw;
-  if (!obj || !Array.isArray(obj.workspaces))
-    return [];
-  return obj.workspaces.filter((w) => typeof w === "object" && w !== null && typeof w.id === "string" && typeof w.path === "string");
+  const list = Array.isArray(obj?.workspaces) ? obj.workspaces : Array.isArray(obj?.details?.workspaces) ? obj.details.workspaces : [];
+  return list.filter((w) => typeof w === "object" && w !== null && typeof w.id === "string" && typeof w.path === "string");
 }
 function extractProjects(raw) {
   const obj = raw;
-  const list = Array.isArray(obj?.projects) ? obj.projects : Array.isArray(obj?.data) ? obj.data : [];
+  const list = Array.isArray(obj?.projects) ? obj.projects : Array.isArray(obj?.details?.projects) ? obj.details.projects : Array.isArray(obj?.data) ? obj.data : Array.isArray(obj?.details?.data) ? obj.details.data : [];
   return list.filter((p) => typeof p === "object" && p !== null);
+}
+function extractCreatedProject(raw) {
+  const obj = raw;
+  const candidate = obj?.project ?? obj?.details?.project ?? unwrapDetails(raw);
+  if (candidate && typeof candidate === "object" && !Array.isArray(candidate) && extractProjectId(candidate)) {
+    return candidate;
+  }
+  return null;
 }
 async function ensureLocalWorkspace(args, clientOptions) {
   const rawPath = asRequiredString(args.path, "path");
@@ -23493,10 +23509,11 @@ async function ensureLocalWorkspace(args, clientOptions) {
   let createdProject = null;
   const projectName = typeof args.projectName === "string" ? args.projectName.trim() : "";
   if (projectName && projects.length === 0 && matched.id) {
-    const createRes = await invokeLocalProjectForge("CreateProject", { name: projectName, workspaceId: matched.id }, clientOptions);
-    if (createRes?.project) {
-      createdProject = createRes.project;
-      projects = [createRes.project];
+    const createRes = await invokeLocalProjectForge("CreateProject", { name: projectName, workspace: matched.id }, clientOptions);
+    const created = extractCreatedProject(createRes);
+    if (created) {
+      createdProject = created;
+      projects = [created];
     }
   }
   const firstProject = projects[0];
@@ -23533,8 +23550,8 @@ async function resolveReadOnlyProjectArgs(args, clientOptions) {
     const ws = ensured.workspace;
     if (ws?.id) {
       const defaultName2 = ws.alias || sanitizeWorkspaceAlias(path.basename(ws.path));
-      const created2 = await invokeLocalProjectForge("CreateProject", { name: defaultName2, workspace: ws.id }, clientOptions);
-      const createdId2 = extractProjectId(created2?.project);
+      const createdRes2 = await invokeLocalProjectForge("CreateProject", { name: defaultName2, workspace: ws.id }, clientOptions);
+      const createdId2 = extractProjectId(extractCreatedProject(createdRes2) ?? void 0);
       if (createdId2) {
         return { ...rest, projectId: createdId2 };
       }
@@ -23559,8 +23576,8 @@ async function resolveReadOnlyProjectArgs(args, clientOptions) {
     return { ...rest, projectId: existingId };
   }
   const defaultName = activeWs.alias || sanitizeWorkspaceAlias(path.basename(activeWs.path));
-  const created = await invokeLocalProjectForge("CreateProject", { name: defaultName, workspace: activeWs.id }, clientOptions);
-  const createdId = extractProjectId(created?.project);
+  const createdRes = await invokeLocalProjectForge("CreateProject", { name: defaultName, workspace: activeWs.id }, clientOptions);
+  const createdId = extractProjectId(extractCreatedProject(createdRes) ?? void 0);
   if (!createdId) {
     throw new Error(`\u65E0\u6CD5\u4E3A\u5DE5\u4F5C\u533A ${activeWs.alias || activeWs.id} \u521B\u5EFA\u9ED8\u8BA4\u5DE5\u7A0B`);
   }
