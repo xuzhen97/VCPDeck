@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, posix, resolve, win32 } from "node:path";
+import { dirname, join, posix, win32 } from "node:path";
 import type { VcpDeckClient } from "@vcpdeck/sdk";
 import { validateProjectForgeLocalToken } from "@vcpdeck/shared";
 import {
@@ -12,57 +12,87 @@ import {
 
 export const PROJECTFORGE_LOCAL_SKILL_MD = `---
 name: projectforge-local
-description: 本机直连 ProjectForge（V 工程）施工指南（适用于 agy、dsh 等任意本地宿主）。当使用 pf_local_* MCP 工具或 vcpdeck pf invoke --local 进行代码定位（Outline/FindSymbol/References/Trace）、切片读取（ReadCode）、原子编辑（EditCode/ResolveEdit）、节点回退（GetNodeDiff/Rollback）、原位试跑（EvalSymbol）及工程 Todo/验收报告管理时阅读。
+description: 本机直连 ProjectForge（V 工程）施工指南（适用于 agy、dsh 等任意本地宿主，与上游 VCPChat ProjectForge MCP 契约对齐）。当使用 pf_* MCP 工具或 vcpdeck pf invoke --local 进行代码定位（pf_outline/pf_find_symbol/pf_references/pf_query/pf_trace）、切片读取（pf_read_code）、原子编辑（pf_edit_code/pf_resolve_edit）、节点回退（pf_get_node_diff/pf_rollback）、原位试跑（pf_eval_symbol）及工程 Todo/验收报告管理时阅读。
 ---
 
 # 本机 ProjectForge（V 工程）施工规范
 
-本机已通过 \`vcpdeck-client\` 在 \`127.0.0.1:28765\` 提供直连 ProjectForge 服务，经 \`vcpdeck pf mcp\`（\`pf_local_*\` 工具）调用，**不经 Server 中转、断网可用**。
+本机已通过 \`vcpdeck-client\` 在 \`127.0.0.1:28765\` 提供直连 ProjectForge 服务，经 \`vcpdeck pf mcp\`（独立强类型 \`pf_*\` 工具，与上游 VCPChat \`mcpbridge\` 契约一致）调用，**不经 Server 中转、断网可用**。
 
-## 1. 对齐宿主工作目录（开局第一步）
+直接调用 \`pf_*\` 工具并传入顶层 JSON 参数，无需 \`command\`/\`params\` 包装。
 
-不同宿主获取工作目录的方式不同：
-- **IDE 宿主（如 \`agy\`）**：显式把当前 Active Workspace 绝对路径传给 \`pf_local_ensure_workspace\`；
-- **终端/CLI 宿主（如 \`dsh\`）**：若启动目录就是仓库根，可直接无参调用 \`pf_local_ensure_workspace({})\`（默认取 \`process.cwd()\`）。
+## 1. 对齐工作区与工程（开局第一步）
+
+**必须显式传入目标仓库绝对路径 \`path\`** 调用 \`pf_ensure_workspace\`（MCP 子进程 \`cwd\` 通常是宿主状态目录而非项目根，切勿省略 \`path\`）：
+
+\`\`\`json
+{ "path": "D:\\\\VCPHub\\\\VCPDeck" }
+\`\`\`
 
 返回 \`{ workspace, createdWorkspace, projects, activeProjectId }\`：
-- 若 \`activeProjectId\` 为 \`null\`（首次在该目录建工程），调用 \`pf_local_projects(CreateProject, { name, workspaceId, todos })\` 创建。
+- 若 \`activeProjectId\` 为 \`null\`（首次在该目录建工程），调用 \`pf_create_project\`：
+  \`\`\`json
+  { "name": "需求简述", "workspace": "<workspace.alias>", "todos": ["步骤1", "步骤2"] }
+  \`\`\`
 
 ## 2. 先骨架后切片（省 Token）
 
-定位代码优先使用 \`pf_local_inspect\`：
-1. \`Outline\`：查看单文件符号大纲与行号区间（\`{ projectId, path }\`）；
-2. \`FindSymbol\`：跨仓按名称搜符号（\`{ projectId, query }\`）；
-3. \`References\` / \`Trace\`：查跨文件引用或入口链路；
-4. \`ReadCode\`：按行号或符号精确切片读取，**禁止无差别全文件读取**。
+- \`pf_outline({ projectId, path, depth?, kind? })\`：查看单文件符号大纲与行号；大文件请传 \`depth: 1\` 或 \`kind: ["class", "method"]\` 控制输出体积；
+- \`pf_find_symbol({ projectId, name, kind?, glob?, exact?, limit?, scope? })\`：跨仓按 AST 定义名搜符号；
+- \`pf_references({ projectId, name, path?, glob?, includeTests?, limit?, maxPerFile?, scope? })\`：查跨文件声明与引用分层；排噪请传 \`includeTests: false\` 或用 \`path\`/\`glob\` 缩小范围；
+- \`pf_read_code({ projectId, path, lines?, symbol?, find?, range?, context? })\`：按 \`path:M-N\` 或 \`path#symbol\` 精确切片读取，**禁止无差别全文件读取**；
+- \`pf_trace({ projectId, target, scope?, glob? })\`：**仅面向 JS 前端 / Electron 工程**（\`ipc:\` / \`api:\` / \`global:\` / \`page:\` / \`file:\`），不做 Java 等其他语言的方法级调用链。
 
-## 3. 原子编辑与消歧
+## 3. 组合只读查询与架构视图（\`pf_query\`）
 
-- \`EditCode\`：支持 \`symbol\` 定位、\`expect\` + \`drift\` 防漂移、\`...\` 省略号块，每次尽量附带简洁 \`reason\`；
-- 多候选歧义时核对 \`scope\` 与行号后调用 \`ResolveEdit\`；
-- 需要撤回修改时，用 \`pf_local_history(GetNodeDiff / Rollback)\` 按节点回退。
+\`pf_query({ projectId, code, timeoutMs?, scope? })\` 的 \`code\` 是**可 \`await\` 的多行 JS 函数体**（不是自然语言搜索），显式 \`return\` 可 JSON 序列化的值。内置 9 原语：\`q.files\` / \`q.search\` / \`q.read\` / \`q.outline\` / \`q.symbols\` / \`q.refs\` / \`q.graph\` / \`q.history\` / \`q.diff\`。
 
-## 4. 试跑、Todo 与验收
+计算包/目录级依赖矩阵示例：
+\`\`\`js
+const g = await q.graph();
+const matrix = {};
+const pkgOf = (p) => p.split('/').slice(0, 3).join('/');
+for (const [from, edges] of Object.entries(g.deps)) {
+  const src = pkgOf(from);
+  for (const e of edges) {
+    const dst = pkgOf(e.path);
+    if (src !== dst) {
+      matrix[src] ??= {};
+      matrix[src][dst] = (matrix[src][dst] || 0) + 1;
+    }
+  }
+}
+return { totalFiles: g.files.length, matrix };
+\`\`\`
 
-- 单函数/单测试跑优先 \`pf_local_run(EvalSymbol)\`；完整构建/单测用 \`pf_local_run(Bash)\`；
-- 每完成一步调用 \`pf_local_projects(UpdateTodos)\`；全部验证通过后调用 \`SubmitReport\` 提交验收报告。
+## 4. 原子编辑、消歧与回退
+
+- \`pf_edit_code({ projectId, path?, reason, edits?, files?, symbol?, target?, replace?, content?, expect?, drift?, revertOnSyntaxError? })\`：支持单文件 \`edits\` 数组、跨文件 \`files\` 原子事务、符号窗口局部替换、首尾 \`...\` 锚定与 \`expect\`+\`drift\` 防漂移；
+- 多候选歧义时核对候选行号后调用 \`pf_resolve_edit({ ticketId, pick })\`；
+- 回退与审计用 \`pf_search_history\`、\`pf_get_node_diff({ projectId, node?|batch? })\`、\`pf_rollback({ projectId, batch?|toNode?, dryRun?, force? })\`。
+
+## 5. 试跑、Todo 与验收
+
+- 单函数/单测试跑优先 \`pf_eval_symbol({ projectId, path: "file#symbol", args?, kwargs?, setup? })\`；完整构建/单测用 \`pf_bash({ projectId, script, workdir?, timeoutMs? })\`；
+- 更新待办调用 \`pf_update_todos({ projectId, add?, done?, doing?, pending?, blocked?, remove?, seq?, title?, note? })\`（如 \`{ projectId, done: [1, 2] }\`）；
+- 全部验证通过后调用 \`pf_submit_report({ projectId, conclusion, issues?, status? })\` 提交验收报告。
 `;
 
 export const PROJECTFORGE_LOCAL_RULE_MD = `# 本机 ProjectForge（V 工程）主动使用准则
 
-当环境里挂载了 \`vcpdeck-pf-local\` MCP（\`pf_local_*\` 工具）时，遇到以下场景**主动优先使用 V 工程**，而不是退回整文件读取与手工盲改：
-- 多文件重构、跨文件符号引用/调用链追踪（\`References\` / \`Trace\` / \`FindSymbol\`）；
-- 需要按 AST 符号边界精确读写、保留每步快照账本与节点级 \`Diff\` / \`Rollback\`；
+当环境里挂载了 \`vcpdeck-pf-local\` MCP（独立强类型 \`pf_*\` 工具，与上游 VCPChat 契约对齐）时，遇到以下场景**主动优先使用 V 工程**，而不是退回整文件读取与手工盲改：
+- 多文件重构、跨文件符号引用/架构依赖调查（\`pf_find_symbol\` / \`pf_references\` / \`pf_query\` / \`pf_trace\`）；
+- 需要按 AST 符号边界精确读写、保留每步快照账本与节点级 \`pf_get_node_diff\` / \`pf_rollback\`；
 - 用户明确要求使用「V 工程」或 \`ProjectForge\`。
 
 ## 施工流程
-1. **对齐工作区**：先调用 \`pf_local_ensure_workspace\`（\`agy\` 等 IDE 传入当前工作区绝对路径；\`dsh\` 等终端宿主可省略 \`path\` 默认取 \`cwd\`），获取 \`workspace.id\` 与 \`activeProjectId\`。
-2. **立项**：若 \`activeProjectId\` 为空，用 \`pf_local_projects(CreateProject)\` 创建工程并拆解 \`todos\`。
-3. **先骨架后切片**：先用 \`pf_local_inspect(Outline / FindSymbol / References / Trace)\` 定位符号与行号，再用 \`ReadCode\` 按行/符号切片读取。
-4. **原子编辑与回退**：用 \`pf_local_edit(EditCode)\`（\`symbol\` + \`expect\`/\`drift\`）修改，歧义时用 \`ResolveEdit\`；改偏时用 \`pf_local_history(GetNodeDiff / Rollback)\` 回退。
-5. **试跑与验收**：单函数/单测优先 \`pf_local_run(EvalSymbol)\`，全量构建测试用 \`Bash\`；完成后 \`UpdateTodos\` 并 \`SubmitReport\`。
+1. **对齐工作区**：先调用 \`pf_ensure_workspace({ path: "<目标仓库绝对路径>" })\`（必须显式传 \`path\`，不要依赖 MCP 进程 \`cwd\`），获取 \`workspace\` 与 \`activeProjectId\`。
+2. **立项**：若 \`activeProjectId\` 为空，用 \`pf_create_project({ name, workspace, todos })\` 创建工程。
+3. **先骨架后切片**：用 \`pf_outline\`（大文件加 \`depth\`/\`kind\`）、\`pf_find_symbol\`、\`pf_references\`（可加 \`includeTests: false\`）或 \`pf_query\`（JS 脚本 9 原语，含 \`q.graph()\`）定位，再用 \`pf_read_code\` 按行/符号切片读取。\`pf_trace\` 仅用于 JS/Electron 链路地图。
+4. **原子编辑与回退**：用 \`pf_edit_code\`（\`edits\` / \`files\` / \`symbol\` + \`expect\`/\`drift\`）修改，歧义用 \`pf_resolve_edit\`；改偏用 \`pf_get_node_diff\` / \`pf_rollback\` 回退。
+5. **试跑与验收**：单函数/单测优先 \`pf_eval_symbol\`，全量构建测试用 \`pf_bash\`；完成后 \`pf_update_todos\` 并 \`pf_submit_report\`。
 
-详细参数规范见技能 \`projectforge-local\`（\`~/.agents/skills/projectforge-local/SKILL.md\`）。
+详细参数规范见技能 \`projectforge-local\`（\`~/.agents/skills/projectforge-local/SKILL.md\`）或 MCP prompt \`projectforge_development\`。
 `;
 
 export interface ProjectForgeSetupOptions {

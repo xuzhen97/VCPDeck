@@ -1,8 +1,13 @@
 import { createServer } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
-import { handleLocalProjectForgeMcpRequest } from "./projectforge-local-mcp.js";
+import {
+	handleLocalProjectForgeMcpRequest,
+	LOCAL_TOOLS,
+	PROJECTFORGE_PROMPT_NAME,
+	PROJECTFORGE_PROMPT_URI,
+} from "./projectforge-local-mcp.js";
 
-describe("projectforge local stdio MCP", () => {
+describe("projectforge local stdio MCP (aligned with upstream VCPChat mcpbridge)", () => {
 	const closers: Array<() => Promise<void>> = [];
 
 	afterEach(async () => {
@@ -12,7 +17,7 @@ describe("projectforge local stdio MCP", () => {
 		}
 	});
 
-	it("handles initialize, tools/list, and tools/call against local HTTP endpoint", async () => {
+	it("handles initialize, tools/list, prompts, resources, and direct typed tools/call", async () => {
 		const received: Array<{ path: string; body?: unknown; auth?: string }> = [];
 		const server = createServer(async (req, res) => {
 			const chunks: Buffer[] = [];
@@ -65,38 +70,102 @@ describe("projectforge local stdio MCP", () => {
 			{ jsonrpc: "2.0", id: 1, method: "initialize" },
 			opts,
 		);
-		expect(
-			(initResp?.result as { serverInfo?: { name?: string }; instructions?: string } | undefined)
-				?.serverInfo?.name,
-		).toBe("vcpdeck-projectforge-local");
-		expect(
-			(initResp?.result as { instructions?: string } | undefined)?.instructions,
-		).toContain("pf_local_ensure_workspace");
+		const initResult = initResp?.result as
+			| {
+					serverInfo?: { name?: string };
+					capabilities?: Record<string, unknown>;
+					instructions?: string;
+			  }
+			| undefined;
+		expect(initResult?.serverInfo?.name).toBe("vcpdeck-projectforge-local");
+		expect(initResult?.capabilities).toEqual({
+			tools: {},
+			prompts: {},
+			resources: {},
+		});
+		expect(initResult?.instructions).toContain("pf_ensure_workspace");
+		expect(initResult?.instructions).toContain("pf_query");
 
 		const listResp = await handleLocalProjectForgeMcpRequest(
 			{ jsonrpc: "2.0", id: 2, method: "tools/list" },
 			opts,
 		);
 		const tools =
-			(listResp?.result as { tools?: Array<{ name: string }> } | undefined)
-				?.tools ?? [];
-		expect(tools.map((t) => t.name)).toEqual([
-			"pf_local_ensure_workspace",
-			"pf_local_health",
-			"pf_local_workspaces",
-			"pf_local_projects",
-			"pf_local_inspect",
-			"pf_local_edit",
-			"pf_local_history",
-			"pf_local_run",
-		]);
+			(
+				listResp?.result as
+					| {
+							tools?: Array<{
+								name: string;
+								inputSchema: { required?: string[]; properties?: Record<string, unknown> };
+							}>;
+					  }
+					| undefined
+			)?.tools ?? [];
+		expect(tools.length).toBe(LOCAL_TOOLS.length);
+		const names = tools.map((t) => t.name);
+		expect(names).toContain("pf_ensure_workspace");
+		expect(names).toContain("pf_health");
+		expect(names).toContain("pf_manage_workspaces");
+		expect(names).toContain("pf_outline");
+		expect(names).toContain("pf_read_code");
+		expect(names).toContain("pf_references");
+		expect(names).toContain("pf_query");
+		expect(names).toContain("pf_trace");
+		expect(names).toContain("pf_update_todos");
+		expect(names).toContain("pf_edit_code");
 
+		// 关键工具强类型 Schema 校验
+		const queryTool = tools.find((t) => t.name === "pf_query");
+		expect(queryTool?.inputSchema.required).toEqual(["projectId", "code"]);
+		const ensureTool = tools.find((t) => t.name === "pf_ensure_workspace");
+		expect(ensureTool?.inputSchema.required).toEqual(["path"]);
+		const todosTool = tools.find((t) => t.name === "pf_update_todos");
+		expect(Object.keys(todosTool?.inputSchema.properties ?? {})).toEqual(
+			expect.arrayContaining(["projectId", "add", "done", "doing", "pending", "blocked", "remove", "seq", "title", "note"]),
+		);
+
+		// Prompts & Resources 与上游 server.cjs 对齐
+		const promptResp = await handleLocalProjectForgeMcpRequest(
+			{
+				jsonrpc: "2.0",
+				id: 20,
+				method: "prompts/get",
+				params: { name: PROJECTFORGE_PROMPT_NAME },
+			},
+			opts,
+		);
+		expect(
+			(
+				promptResp?.result as
+					| { messages?: Array<{ content?: { text?: string } }> }
+					| undefined
+			)?.messages?.[0]?.content?.text,
+		).toContain("q.graph()");
+
+		const resResp = await handleLocalProjectForgeMcpRequest(
+			{
+				jsonrpc: "2.0",
+				id: 21,
+				method: "resources/read",
+				params: { uri: PROJECTFORGE_PROMPT_URI },
+			},
+			opts,
+		);
+		expect(
+			(
+				resResp?.result as
+					| { contents?: Array<{ uri?: string; text?: string }> }
+					| undefined
+			)?.contents?.[0]?.uri,
+		).toBe(PROJECTFORGE_PROMPT_URI);
+
+		// 直接调用 pf_health 与 pf_outline（顶层强类型参数）
 		const healthResp = await handleLocalProjectForgeMcpRequest(
 			{
 				jsonrpc: "2.0",
 				id: 3,
 				method: "tools/call",
-				params: { name: "pf_local_health", arguments: {} },
+				params: { name: "pf_health", arguments: {} },
 			},
 			opts,
 		);
@@ -105,23 +174,20 @@ describe("projectforge local stdio MCP", () => {
 				?.content?.[0]?.text,
 		).toContain("28765");
 
-		const inspectResp = await handleLocalProjectForgeMcpRequest(
+		const outlineResp = await handleLocalProjectForgeMcpRequest(
 			{
 				jsonrpc: "2.0",
 				id: 4,
 				method: "tools/call",
 				params: {
-					name: "pf_local_inspect",
-					arguments: {
-						command: "Outline",
-						params: { projectId: "p1", path: "src/index.ts" },
-					},
+					name: "pf_outline",
+					arguments: { projectId: "p1", path: "src/index.ts", depth: 2 },
 				},
 			},
 			opts,
 		);
 		expect(
-			(inspectResp?.result as { content?: Array<{ text: string }> } | undefined)
+			(outlineResp?.result as { content?: Array<{ text: string }> } | undefined)
 				?.content?.[0]?.text,
 		).toBe("Outline ok");
 		expect(received[1]?.auth).toBe(
@@ -129,11 +195,82 @@ describe("projectforge local stdio MCP", () => {
 		);
 		expect(received[1]?.body).toEqual({
 			command: "Outline",
-			params: { projectId: "p1", path: "src/index.ts" },
+			params: { projectId: "p1", path: "src/index.ts", depth: 2 },
 		});
 	});
 
-	it("auto-mounts and activates workspace in pf_local_ensure_workspace", async () => {
+	it("validates required args, upstream semantic rules, and legacy tool migration hints", async () => {
+		const opts = {
+			baseUrl: "http://127.0.0.1:1",
+			token: "vcp_pf_mcp_test_token_1234567890",
+		};
+
+		// pf_ensure_workspace 必须显式传 path，防止回退到宿主进程 cwd
+		const missingPath = await handleLocalProjectForgeMcpRequest(
+			{
+				jsonrpc: "2.0",
+				id: 10,
+				method: "tools/call",
+				params: { name: "pf_ensure_workspace", arguments: {} },
+			},
+			opts,
+		);
+		expect((missingPath?.result as { isError?: boolean })?.isError).toBe(true);
+		expect(
+			(missingPath?.result as { content?: Array<{ text: string }> })?.content?.[0]
+				?.text,
+		).toContain('"path"');
+
+		// pf_update_todos 无任何操作时在客户端直接拦截提示
+		const emptyTodos = await handleLocalProjectForgeMcpRequest(
+			{
+				jsonrpc: "2.0",
+				id: 11,
+				method: "tools/call",
+				params: { name: "pf_update_todos", arguments: { projectId: "p1" } },
+			},
+			opts,
+		);
+		expect((emptyTodos?.result as { isError?: boolean })?.isError).toBe(true);
+		expect(
+			(emptyTodos?.result as { content?: Array<{ text: string }> })?.content?.[0]
+				?.text,
+		).toContain("add/done/doing/pending/blocked/remove");
+
+		// pf_query 缺 code 时直接提示必填 code
+		const badQuery = await handleLocalProjectForgeMcpRequest(
+			{
+				jsonrpc: "2.0",
+				id: 12,
+				method: "tools/call",
+				params: { name: "pf_query", arguments: { projectId: "p1" } },
+			},
+			opts,
+		);
+		expect((badQuery?.result as { isError?: boolean })?.isError).toBe(true);
+		expect(
+			(badQuery?.result as { content?: Array<{ text: string }> })?.content?.[0]
+				?.text,
+		).toContain('"code"');
+
+		// 调用旧聚合工具名给出明确迁移提示
+		const legacyCall = await handleLocalProjectForgeMcpRequest(
+			{
+				jsonrpc: "2.0",
+				id: 13,
+				method: "tools/call",
+				params: { name: "pf_local_inspect", arguments: {} },
+			},
+			opts,
+		);
+		expect((legacyCall?.result as { isError?: boolean })?.isError).toBe(true);
+		expect(
+			(legacyCall?.result as { content?: Array<{ text: string }> })?.content?.[0]
+				?.text,
+		).toContain("pf_outline");
+	});
+
+	it("auto-mounts and activates workspace in pf_ensure_workspace", async () => {
 		const commands: Array<{ command: string; params: Record<string, unknown> }> =
 			[];
 		const server = createServer(async (req, res) => {
@@ -202,7 +339,7 @@ describe("projectforge local stdio MCP", () => {
 				id: 1,
 				method: "tools/call",
 				params: {
-					name: "pf_local_ensure_workspace",
+					name: "pf_ensure_workspace",
 					arguments: { path: process.cwd() },
 				},
 			},

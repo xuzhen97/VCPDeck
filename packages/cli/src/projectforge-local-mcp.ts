@@ -3,215 +3,745 @@ import * as readline from "node:readline";
 import type { ProjectForgeCommand } from "@vcpdeck/shared";
 import {
 	invokeLocalProjectForge,
-	probeLocalProjectForge,
 	type LocalProjectForgeClientOptions,
+	probeLocalProjectForge,
 } from "./projectforge-local-client.js";
 
-const SERVER_INFO = { name: "vcpdeck-projectforge-local", version: "0.44.0" };
+const SERVER_INFO = { name: "vcpdeck-projectforge-local", version: "0.45.0" };
 const PROTOCOL_VERSION = "2024-11-05";
 
+/** 与上游 `VCPChat/mcpbridge/bridge.cjs` 对齐的指令资源 URI。 */
+export const PROJECTFORGE_PROMPT_NAME = "projectforge_development";
+export const PROJECTFORGE_PROMPT_URI = "projectforge://instructions/development";
+
 const LOCAL_MCP_INSTRUCTIONS = [
-	"本机 ProjectForge（V 工程）直连服务，无需 VCPDeck Server 中转。",
-	"标准施工流程：",
-	"1. 对齐工作区：先调用 pf_local_ensure_workspace（IDE/agy 传入当前 Active Workspace 路径；CLI/dsh 可省略 path 默认取 cwd），获取 workspaceId 与 projects。",
-	"2. 立项：若无对应工程，调用 pf_local_projects(CreateProject, { name, workspaceId }) 创建并取得 projectId。",
-	"3. 先骨架后切片：用 pf_local_inspect(Outline / FindSymbol / References / Trace) 锁定符号与行号，再用 ReadCode 按行/符号切片读取，禁止无差别整文件全量读取。",
-	"4. 原子编辑：用 pf_local_edit(EditCode)（支持 symbol、expect+drift 防漂移）；多候选歧义时用 ResolveEdit；回退用 pf_local_history(GetNodeDiff / Rollback)。",
-	"5. 试跑与验收：单函数/单测用 pf_local_run(EvalSymbol)，构建测试用 Bash；进度与验收用 pf_local_projects(UpdateTodos / SubmitReport)。",
+	"本机 ProjectForge（V 工程）直连服务，与上游 VCPChat ProjectForge MCP 契约对齐，无需 VCPDeck Server 中转。",
+	"调用规则：",
+	"1. 直接调用独立的 `pf_*` 强类型工具并传入顶层 JSON 参数（不再使用 `command`/`params` 二次包装）。",
+	"2. 对齐工作区：先调用 `pf_ensure_workspace({ path: '<仓库绝对路径>' })`（必须显式传项目绝对路径，避免落到宿主进程 cwd），获取 `workspace.id` 与 `activeProjectId`。",
+	"3. 立项：若无对应工程，调用 `pf_create_project({ name, workspace, todos })` 取得 `projectId`。",
+	"4. 先骨架后切片：用 `pf_outline` / `pf_find_symbol` / `pf_references` / `pf_query` 定位，再用 `pf_read_code` 按行或 `path#symbol` 精确切片读取。",
+	"5. 组合只读调查与架构依赖矩阵：用 `pf_query({ projectId, code })`（`code` 为可 `await` 的 JS 函数体，支持 `q.files/search/read/outline/symbols/refs/graph/history/diff` 九原语，`q.graph()` 可直接算模块/包依赖矩阵）。",
+	"6. `pf_trace` 仅用于 JS 前端 / Electron 工程的 `ipc:/api:/global:/page:/file:` 链路地图，不做 Java 等其他语言的方法级调用链。",
+	"7. 原子编辑与回退：用 `pf_edit_code`（支持 `edits` 数组、`files` 跨文件事务、`symbol` 窗口、`expect`+`drift`），歧义用 `pf_resolve_edit`，回退用 `pf_get_node_diff` / `pf_rollback`。",
+	"8. 试跑与验收：用 `pf_eval_symbol` / `pf_bash` 验证，用 `pf_update_todos` 更新待办，用 `pf_submit_report` 提交验收报告。",
+	`完整开发指南可通过 MCP prompt \`${PROJECTFORGE_PROMPT_NAME}\` 或 resource \`${PROJECTFORGE_PROMPT_URI}\` 读取。`,
 ].join("\n");
+
+/** 与上游 `VCPChat/mcpbridge/MCPPrompt.md` 对齐的开发指南正文。 */
+export const PROJECTFORGE_DEVELOPMENT_PROMPT = `# ProjectForge 本机直连开发指令
+
+## 调用与工程边界
+
+- ProjectForge 是本机直连 MCP 工具集（与上游 VCPChat \`mcpbridge\` 契约一致）。直接调用 \`pf_*\` 工具并传入 JSON 参数，不需要外层 \`command\` / \`params\` 封装。工具名是原命令的 snake_case 加 \`pf_\` 前缀；参数保留原 camelCase 字段名。
+- 开局第一步必须显式传入目标仓库绝对路径调用 \`pf_ensure_workspace({ path })\`（MCP 子进程 \`cwd\` 通常是宿主状态目录而非项目根，切勿省略 \`path\`），获取 \`workspace\` 与 \`activeProjectId\`。
+- 文件路径以工程根为基准；\`workspace\` 是登记的别名或 ID，\`dir\` 是工作区内的工程子目录。不得绕过工程和工作区写入边界；\`scope=workspace\` 找到的工程外结果只读。
+- 工程源码的定位、读取、创建、编辑、移动、删除及回退主用 \`pf_*\`，以保留快照、原因和施工历史。
+- 同一文件的多处修改优先放入一次 \`pf_edit_code\` 的 \`edits\` 数组；跨文件联动修改可用 \`files\` 原子事务；不要并发独立写入同一文件。
+- 以下签名仅为速查：\`?\` 表示可选，\`|\` 表示择一；以 \`tools/list\` 的实际 \`inputSchema\` 为准。
+
+## 工作区与工程进度
+
+\`\`\`text
+pf_ensure_workspace(path, alias?, projectName?)
+pf_health()
+pf_manage_workspaces(action, id?, alias?, path?, enabled?, setActive?)
+pf_list_workspaces()
+pf_create_project(name, workspace?, dir?, todos?)
+pf_list_projects(workspace?, query?, includeDeleted?, limit?)
+pf_search_projects(workspace, query, includeDeleted?, limit?)
+pf_get_project(projectId, timeline?)
+pf_update_todos(projectId, add?, done?, doing?, pending?, blocked?, remove?, seq?, title?, note?)
+pf_submit_report(projectId, conclusion, issues?, status?)
+\`\`\`
+
+- \`pf_list_projects\` 默认返回最新 10 项；\`workspace=all\` 可跨工作区列出。\`pf_search_projects\` 搜索已登记工程，不扫描磁盘；必须指定工作区，不能使用 \`all\`。
+- \`todos\` / \`add\` 使用换行、逗号分隔字符串或字符串数组；\`done\` / \`doing\` / \`pending\` / \`blocked\` / \`remove\` 使用序号列表（如 \`[1, 2]\` 或 \`"1,2"\`）；\`seq\` 配合 \`title\` / \`note\` 修改单项。
+- \`pf_get_project\` 查看待办、最近批次及报告，续接工程时优先读取。
+
+## 定位、读取与链路
+
+\`\`\`text
+pf_read_code(projectId, path?|paths?|glob?, lines?, showLine?, find?, symbol?, range?, context?, pick?, line?)
+pf_outline(projectId, path?|paths?, depth?, kind?)
+pf_find_symbol(projectId, name, kind?, glob?, exact?, limit?, scope?)
+pf_references(projectId, name, path?, glob?, includeTests?, limit?, budgetMs?, maxPerFile?, scope?)
+pf_trace(projectId, target, scope?, glob?)
+pf_query(projectId, code, timeoutMs?, scope?)
+\`\`\`
+
+- \`path=src/file.js:40-80\` 按行读取；\`path=src/file.js#Store.put\` 或 \`path\` 配合 \`symbol\` 按符号读取。\`lines=head:N|tail:N|M-N|N\`；默认带行号，\`showLine=false\` 关闭。
+- \`pf_outline\` 面对大文件时请配合 \`depth\`（如 \`depth=1\`）或 \`kind\`（如 \`["class","method"]\`）缩小输出。
+- \`pf_references\` 可传 \`includeTests=false\`、\`path\`、\`glob\` 过滤测试类与无关目录，按 \`import-bound / code-lexical / dispatch-key\` 置信度分层。
+- \`pf_trace\` 面向 JS 前端 / Electron 工程的链路地图，\`target\` 支持 \`ipc:通道\`、\`api:preloadAPI\`、\`global:名称\`、\`page:页面.html\`、\`file:相对路径\`；不做 Java/Python/Rust 等语言的方法级调用链。
+
+## 组合只读查询（\`pf_query\`）
+
+\`\`\`text
+pf_query(projectId, code, timeoutMs?, scope?)
+\`\`\`
+
+- \`code\` 是**可 \`await\` 的多行 JS 函数体**（不是自然语言或关键字搜索），显式 \`return\` 可 JSON 序列化的值。
+- 内置 9 大只读原语：\`q.files\`、\`q.search\`、\`q.read\`、\`q.outline\`、\`q.symbols\`、\`q.refs\`、\`q.graph\`、\`q.history\`、\`q.diff\`。
+- 超时默认 10 秒，上限 30 秒；默认输出上限 16 KiB（超限时注水法软截断），请在脚本内先聚合再返回。
+- 包/目录级依赖矩阵示例：
+  \`\`\`js
+  const g = await q.graph();
+  const matrix = {};
+  const pkgOf = (p) => p.split('/').slice(0, 3).join('/');
+  for (const [from, edges] of Object.entries(g.deps)) {
+    const src = pkgOf(from);
+    for (const e of edges) {
+      const dst = pkgOf(e.path);
+      if (src !== dst) {
+        matrix[src] ??= {};
+        matrix[src][dst] = (matrix[src][dst] || 0) + 1;
+      }
+    }
+  }
+  return { totalFiles: g.files.length, matrix };
+  \`\`\`
+
+## 编辑、文件与历史
+
+\`\`\`text
+pf_edit_code(projectId, path?, reason, 编辑字段 | edits?, files?, todo?, mode?, drift?, revertOnSyntaxError?)
+pf_resolve_edit(ticketId, pick)
+pf_create_file(projectId, path, content, reason, overwrite?, todo?, revertOnSyntaxError?)
+pf_remove_file(projectId, path?|paths?, reason)
+pf_move_file(projectId, from, to, reason)
+pf_move_code(projectId, from, reason, to?, lines?|start/end?|target?|symbol?, expect?, range?, pick?, line?, after?|before?, indent?, todo?, revertOnSyntaxError?)
+pf_copy_code(projectId, from, reason, to?, lines?|start/end?|target?|symbol?, expect?, range?, pick?, line?, after?|before?, indent?, todo?, revertOnSyntaxError?)
+pf_search_history(projectId?, file?, keyword?, content?, byMaid?, todo?, op?, batch?, since?, until?, limit?)
+pf_get_node_diff(projectId, node?|batch?, maxLines?)
+pf_rollback(projectId, batch?|toNode?, path?, dryRun?, force?, reason?)
+pf_delete_projects(projectIds)
+pf_restore_projects(projectIds)
+pf_purge_projects(projectIds, confirm)
+\`\`\`
+
+## 试跑与终端
+
+\`\`\`text
+pf_eval_symbol(projectId, path, args?, kwargs?, setup?, timeoutMs?, symbol?, pick?, line?, package?, features?, target?, testPick?)
+pf_bash(projectId, script, workdir?, timeoutMs?, maxBytes?)
+\`\`\`
+`;
+
+interface McpToolAnnotations {
+	readOnlyHint: boolean;
+	destructiveHint: boolean;
+	idempotentHint: boolean;
+	openWorldHint: boolean;
+}
 
 interface McpToolDef {
 	name: string;
+	command?: ProjectForgeCommand;
 	description: string;
 	inputSchema: Record<string, unknown>;
+	annotations: McpToolAnnotations;
 }
 
-const LOCAL_TOOLS: McpToolDef[] = [
+// 与上游 `VCPChat/mcpbridge/tools.cjs` 对齐的 JSON Schema 复用构件
+const textSchema = { type: "string" };
+const nonemptySchema = { type: "string", minLength: 1, pattern: "\\S" };
+const booleanSchema = { type: "boolean" };
+const positiveSchema = { type: "integer", minimum: 1 };
+const naturalSchema = { type: "integer", minimum: 0 };
+const enumSchema = (...values: string[]) => ({ type: "string", enum: values });
+const listSchema = {
+	anyOf: [nonemptySchema, { type: "array", minItems: 1, items: nonemptySchema }],
+};
+const referenceSchema = { anyOf: [positiveSchema, nonemptySchema] };
+const edgeSchema = { anyOf: [naturalSchema, nonemptySchema] };
+const evalScalarSchema = {
+	anyOf: [
+		{ type: "string" },
+		{ type: "number" },
+		{ type: "boolean" },
+		{ type: "null" },
+	],
+};
+const rangeSchema = enumSchema("full", "body");
+const scopeSchema = enumSchema("project", "workspace");
+const projectProp = { projectId: nonemptySchema };
+const signatureProp = {
+	maid: { type: "string", description: "可选：操作者署名，默认由本机环境注入。" },
+};
+const operationProp = {
+	operationId: { ...nonemptySchema, maxLength: 128 },
+};
+const sequenceSchema = {
+	type: "string",
+	pattern: "^\\s*#?[1-9][0-9]*(?:\\s*[,\\n]\\s*#?[1-9][0-9]*)*\\s*$",
+};
+const sequencesSchema = {
+	anyOf: [
+		sequenceSchema,
+		{
+			type: "array",
+			minItems: 1,
+			items: {
+				anyOf: [positiveSchema, { type: "string", pattern: "^#?[1-9][0-9]*$" }],
+			},
+		},
+	],
+};
+const todoSchema = { anyOf: [positiveSchema, ...sequencesSchema.anyOf] };
+const writeProps = { ...projectProp, reason: nonemptySchema, todo: todoSchema };
+const syntaxProps = { revertOnSyntaxError: booleanSchema };
+
+function objectSchema(
+	properties: Record<string, unknown>,
+	required: string[] = [],
+): Record<string, unknown> {
+	return {
+		type: "object",
+		properties,
+		required,
+		additionalProperties: false,
+	};
+}
+
+const blockProps = {
+	target: nonemptySchema,
+	start: positiveSchema,
+	end: positiveSchema,
+	lines: nonemptySchema,
+	symbol: nonemptySchema,
+	range: rangeSchema,
+	line: positiveSchema,
+	pick: positiveSchema,
+	expect: textSchema,
+};
+
+const stepFields = {
+	op: enumSchema("replace", "delete", "symbol", "insert", "target"),
+	start: positiveSchema,
+	end: positiveSchema,
+	lines: nonemptySchema,
+	after: edgeSchema,
+	before: edgeSchema,
+	content: textSchema,
+	target: nonemptySchema,
+	replace: textSchema,
+	expect: textSchema,
+	line: positiveSchema,
+	pick: {
+		anyOf: [
+			positiveSchema,
+			nonemptySchema,
+			{ type: "array", minItems: 1, items: positiveSchema },
+		],
+	},
+	symbol: nonemptySchema,
+	range: rangeSchema,
+	drift: naturalSchema,
+};
+
+const stepSchema = objectSchema({
+	...stepFields,
+	reason: nonemptySchema,
+	todo: todoSchema,
+});
+
+const fileEditEntrySchema = objectSchema(
 	{
-		name: "pf_local_ensure_workspace",
+		path: nonemptySchema,
+		edits: { type: "array", minItems: 1, items: stepSchema },
+		...stepFields,
+		...syntaxProps,
+		expectedHash: { type: "string", pattern: "^[a-fA-F0-9]{64}$" },
+	},
+	["path"],
+);
+
+const relocationProps = {
+	...writeProps,
+	...syntaxProps,
+	from: nonemptySchema,
+	to: nonemptySchema,
+	...blockProps,
+	block: objectSchema(blockProps),
+	after: edgeSchema,
+	before: edgeSchema,
+	indent: { anyOf: [naturalSchema, nonemptySchema] },
+	create: booleanSchema,
+};
+
+const projectFilterProps = {
+	workspace: nonemptySchema,
+	query: nonemptySchema,
+	limit: positiveSchema,
+	includeDeleted: booleanSchema,
+};
+
+function commandTool(
+	command: ProjectForgeCommand,
+	description: string,
+	properties: Record<string, unknown> = {},
+	required: string[] = [],
+	readOnly = false,
+): McpToolDef {
+	const name = `pf_${command.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()}`;
+	return {
+		name,
+		command,
+		description,
+		inputSchema: objectSchema(
+			{
+				...properties,
+				...signatureProp,
+				...(!readOnly && command !== "Bash" ? operationProp : {}),
+			},
+			required,
+		),
+		annotations: {
+			readOnlyHint: readOnly,
+			destructiveHint: !readOnly,
+			idempotentHint: false,
+			openWorldHint: command === "EvalSymbol" || command === "Bash",
+		},
+	};
+}
+
+/** 导出供测试与宿主自检的完整工具表（与上游 `VCPChat/mcpbridge/tools.cjs` 契约对齐）。 */
+export const LOCAL_TOOLS: McpToolDef[] = [
+	// 本机直连增强工具
+	{
+		name: "pf_ensure_workspace",
 		description:
-			"一步对齐宿主（agy / dsh 等）当前工作目录与本机 ProjectForge 工作区：自动匹配或挂载白名单并设为激活，同时返回该工作区下的工程列表（供后续获取 projectId）。",
-		inputSchema: {
-			type: "object",
-			properties: {
+			"一步对齐目标仓库目录与本机 ProjectForge 工作区：自动匹配或挂载白名单并设为激活，同时返回该工作区下的工程列表（含 activeProjectId）。必须显式传入目标仓库绝对路径 path，切勿依赖 MCP 子进程默认 cwd。",
+		inputSchema: objectSchema(
+			{
 				path: {
-					type: "string",
-					description: "宿主当前工作区绝对路径；省略时默认取当前进程 cwd",
+					...nonemptySchema,
+					description: "目标仓库的绝对路径（必填，如 D:\\VCPHub\\VCPDeck）",
 				},
 				alias: {
-					type: "string",
+					...nonemptySchema,
 					description: "首次挂载时的工作区别名，默认取目录名",
 				},
 				projectName: {
-					type: "string",
+					...nonemptySchema,
 					description: "可选：若该工作区下尚无工程且传了 projectName，自动创建一个工程",
 				},
 			},
-			additionalProperties: false,
+			["path"],
+		),
+		annotations: {
+			readOnlyHint: false,
+			destructiveHint: false,
+			idempotentHint: true,
+			openWorldHint: false,
 		},
 	},
 	{
-		name: "pf_local_health",
+		name: "pf_health",
 		description:
 			"直连本机 Client 回环端点（无需 Server），探测本机 ProjectForge 可用状态、二进制与工作区数量。",
-		inputSchema: {
-			type: "object",
-			properties: {},
-			additionalProperties: false,
+		inputSchema: objectSchema({}),
+		annotations: {
+			readOnlyHint: true,
+			destructiveHint: false,
+			idempotentHint: true,
+			openWorldHint: false,
 		},
 	},
 	{
-		name: "pf_local_workspaces",
+		name: "pf_manage_workspaces",
 		description:
-			"直连本机 Client，查看或管理本机 ProjectForge 工作区白名单（list / upsert / remove / set_active）。",
-		inputSchema: {
-			type: "object",
-			properties: {
+			"管理本机 ProjectForge 工作区白名单（list / upsert / remove / set_active）。",
+		inputSchema: objectSchema(
+			{
 				action: {
-					type: "string",
-					enum: ["list", "upsert", "remove", "set_active"],
+					...enumSchema("list", "upsert", "remove", "set_active"),
 					description: "操作类型，默认 list",
 				},
-				id: { type: "string", description: "可选：工作区 ID" },
-				alias: { type: "string", description: "工作区别名（upsert 时必填）" },
-				path: { type: "string", description: "工作区绝对路径（upsert 时必填）" },
-				enabled: { type: "boolean", description: "是否启用（默认 true）" },
-				setActive: { type: "boolean", description: "是否设为当前默认工作区" },
+				id: { ...nonemptySchema, description: "可选：工作区 ID" },
+				alias: { ...nonemptySchema, description: "工作区别名（upsert 时必填）" },
+				path: { ...nonemptySchema, description: "工作区绝对路径（upsert 时必填）" },
+				enabled: { ...booleanSchema, description: "是否启用（默认 true）" },
+				setActive: { ...booleanSchema, description: "是否设为当前默认工作区" },
 			},
-			additionalProperties: false,
+			["action"],
+		),
+		annotations: {
+			readOnlyHint: false,
+			destructiveHint: true,
+			idempotentHint: false,
+			openWorldHint: false,
 		},
 	},
-	{
-		name: "pf_local_projects",
-		description:
-			"直连本机 Client 管理本机 ProjectForge 工程（默认 ListProjects，支持 CreateProject / SearchProjects / GetProject / UpdateTodos / SubmitReport / DeleteProjects / RestoreProjects / PurgeProjects）。",
-		inputSchema: {
-			type: "object",
-			properties: {
-				command: {
-					type: "string",
-					enum: [
-						"CreateProject",
-						"ListProjects",
-						"SearchProjects",
-						"GetProject",
-						"UpdateTodos",
-						"SubmitReport",
-						"DeleteProjects",
-						"RestoreProjects",
-						"PurgeProjects",
-					],
-					description: "命令名；默认 ListProjects",
-				},
-				params: {
-					type: "object",
-					description: "透传给 ProjectForge 命令的参数对象",
-				},
-				timeoutMs: { type: "integer", description: "可选超时（毫秒）" },
-			},
-			additionalProperties: false,
+	// 与上游 `VCPChat/mcpbridge/tools.cjs` 1:1 对齐的 28 个命令工具
+	commandTool("ListWorkspaces", "列出工作区。", {}, [], true),
+	commandTool(
+		"CreateProject",
+		"创建工程；路径相对工程根。",
+		{
+			name: nonemptySchema,
+			workspace: nonemptySchema,
+			dir: textSchema,
+			todos: listSchema,
 		},
-	},
-	{
-		name: "pf_local_inspect",
-		description:
-			"直连本机 Client 执行 ProjectForge 只读代码定位与链路分析（ReadCode / Outline / FindSymbol / References / Trace / Query）。",
-		inputSchema: {
-			type: "object",
-			required: ["command", "params"],
-			properties: {
-				command: {
-					type: "string",
-					enum: [
-						"ReadCode",
-						"Outline",
-						"FindSymbol",
-						"References",
-						"Trace",
-						"Query",
-					],
-				},
-				params: {
-					type: "object",
-					description: "命令参数对象（含 projectId 等）",
-				},
-				timeoutMs: { type: "integer", description: "可选超时（毫秒）" },
-			},
-			additionalProperties: false,
+		["name"],
+	),
+	commandTool(
+		"ListProjects",
+		"列出工程，默认最新10个；workspace可为all。",
+		projectFilterProps,
+		[],
+		true,
+	),
+	commandTool(
+		"SearchProjects",
+		"搜索指定工作区工程；workspace不能为all。",
+		projectFilterProps,
+		["workspace", "query"],
+		true,
+	),
+	commandTool(
+		"GetProject",
+		"读取工程、待办与最近脉络。",
+		{
+			...projectProp,
+			timeline: positiveSchema,
 		},
-	},
-	{
-		name: "pf_local_edit",
-		description:
-			"直连本机 Client 执行 ProjectForge 原子代码编辑与文件操作（EditCode / ResolveEdit / CreateFile / RemoveFile / MoveFile / MoveCode / CopyCode），自动留存快照。",
-		inputSchema: {
-			type: "object",
-			required: ["command", "params"],
-			properties: {
-				command: {
-					type: "string",
-					enum: [
-						"EditCode",
-						"ResolveEdit",
-						"CreateFile",
-						"RemoveFile",
-						"MoveFile",
-						"MoveCode",
-						"CopyCode",
-					],
-				},
-				params: {
-					type: "object",
-					description: "命令参数对象（含 projectId、reason 等）",
-				},
-				timeoutMs: { type: "integer", description: "可选超时（毫秒）" },
-			},
-			additionalProperties: false,
+		["projectId"],
+		true,
+	),
+	commandTool(
+		"UpdateTodos",
+		"更新待办；done/doing/pending/blocked/remove 为序号列表；add 为待办列表；seq 配 title/note 修改单项。",
+		{
+			...projectProp,
+			add: listSchema,
+			done: sequencesSchema,
+			doing: sequencesSchema,
+			pending: sequencesSchema,
+			blocked: sequencesSchema,
+			remove: sequencesSchema,
+			seq: positiveSchema,
+			title: nonemptySchema,
+			note: textSchema,
 		},
-	},
-	{
-		name: "pf_local_history",
-		description:
-			"直连本机 Client 查询工程施工历史、查看节点/批次 Diff 或执行回退（SearchHistory / GetNodeDiff / Rollback）。",
-		inputSchema: {
-			type: "object",
-			required: ["command", "params"],
-			properties: {
-				command: {
-					type: "string",
-					enum: ["SearchHistory", "GetNodeDiff", "Rollback"],
-				},
-				params: { type: "object", description: "命令参数对象" },
-				timeoutMs: { type: "integer", description: "可选超时（毫秒）" },
-			},
-			additionalProperties: false,
+		["projectId"],
+	),
+	commandTool(
+		"SubmitReport",
+		"提交验收结论及遗留问题。",
+		{
+			...projectProp,
+			conclusion: nonemptySchema,
+			issues: textSchema,
+			status: enumSchema("review", "accepted", "active"),
 		},
-	},
-	{
-		name: "pf_local_run",
-		description:
-			"直连本机 Client 在工程根下试跑导出函数/测试（EvalSymbol）或执行非交互脚本（Bash）。",
-		inputSchema: {
-			type: "object",
-			required: ["command", "params"],
-			properties: {
-				command: {
-					type: "string",
-					enum: ["EvalSymbol", "Bash"],
-				},
-				params: {
-					type: "object",
-					description: "命令参数对象（含 projectId 等）",
-				},
-				timeoutMs: {
-					type: "integer",
-					description: "可选超时（毫秒，默认 60000，最高 180000）",
-				},
-			},
-			additionalProperties: false,
+		["projectId", "conclusion"],
+	),
+	commandTool(
+		"DeleteProjects",
+		"软删工程记录，不改磁盘。",
+		{ projectIds: listSchema },
+		["projectIds"],
+	),
+	commandTool(
+		"RestoreProjects",
+		"恢复软删工程。",
+		{ projectIds: listSchema },
+		["projectIds"],
+	),
+	commandTool(
+		"PurgeProjects",
+		"永久清除已软删工程及快照，不改磁盘。",
+		{
+			projectIds: listSchema,
+			confirm: { type: "boolean", enum: [true] },
 		},
-	},
+		["projectIds", "confirm"],
+	),
+	commandTool(
+		"ReadCode",
+		"读文件/多模态；path支持:M-N或#符号；find搜索；lines支持head:N/tail:N/M-N；至少传 path/paths/glob 其一。",
+		{
+			...projectProp,
+			path: nonemptySchema,
+			paths: listSchema,
+			glob: nonemptySchema,
+			lines: nonemptySchema,
+			find: nonemptySchema,
+			showLine: booleanSchema,
+			symbol: nonemptySchema,
+			range: rangeSchema,
+			context: naturalSchema,
+			pick: positiveSchema,
+			line: positiveSchema,
+		},
+		["projectId"],
+		true,
+	),
+	commandTool(
+		"Outline",
+		"列文件符号大纲；至少传 path/paths 其一。大文件请用 depth（层级）或 kind（类别过滤）控制输出。",
+		{
+			...projectProp,
+			path: nonemptySchema,
+			paths: listSchema,
+			depth: positiveSchema,
+			kind: listSchema,
+		},
+		["projectId"],
+		true,
+	),
+	commandTool(
+		"FindSymbol",
+		"按名称定位符号；工作区外结果只读。",
+		{
+			...projectProp,
+			name: nonemptySchema,
+			kind: textSchema,
+			glob: nonemptySchema,
+			exact: booleanSchema,
+			limit: positiveSchema,
+			scope: scopeSchema,
+		},
+		["projectId", "name"],
+		true,
+	),
+	commandTool(
+		"References",
+		"查找符号声明与跨文件引用（按 import-bound / code-lexical / dispatch-key 置信度分层）；可用 includeTests=false、path、glob 过滤测试与无关目录。",
+		{
+			...projectProp,
+			name: nonemptySchema,
+			path: nonemptySchema,
+			glob: nonemptySchema,
+			includeTests: booleanSchema,
+			limit: { ...positiveSchema, maximum: 500 },
+			budgetMs: { ...positiveSchema, maximum: 30000 },
+			maxPerFile: { ...positiveSchema, maximum: 50 },
+			scope: scopeSchema,
+		},
+		["projectId", "name"],
+		true,
+	),
+	commandTool(
+		"Query",
+		"在可信工程内组合只读查询（9原语：q.files/search/read/outline/symbols/refs/graph/history/diff）。code 必填且为可 await 的多行 JS 函数体，return JSON 值（不是自然语言搜索）。q.read支持:M-N、:head:N、:tail:N、#symbol；q.refs查跨文件引用分层；q.history与q.diff查账本历史/补丁或工作区git diff；q.graph复用增量缓存接受\"glob\"或{glob}，可直接计算包/目录依赖矩阵。scope=workspace在工作区根求值。",
+		{
+			...projectProp,
+			code: nonemptySchema,
+			timeoutMs: { ...positiveSchema, maximum: 30000 },
+			scope: scopeSchema,
+		},
+		["projectId", "code"],
+		true,
+	),
+	commandTool(
+		"Bash",
+		"在可信可写工程中运行非交互 Bash，用于构建、测试和诊断。workdir 是起点，不是沙箱；脚本可写盘或联网，不生成 Forge 回滚快照。",
+		{
+			...projectProp,
+			script: nonemptySchema,
+			workdir: nonemptySchema,
+			timeoutMs: { ...positiveSchema, maximum: 110000 },
+			maxBytes: { ...positiveSchema, maximum: 1024 * 1024 },
+		},
+		["projectId", "script"],
+	),
+	commandTool(
+		"Trace",
+		"JS 前端 / Electron 工程链路地图（不做 Java 等其他语言方法级调用链）；target为ipc:/api:/global:/page:/file:。",
+		{
+			...projectProp,
+			target: nonemptySchema,
+			scope: scopeSchema,
+			glob: nonemptySchema,
+			traceMode: enumSchema("registry-assisted", "static"),
+		},
+		["projectId", "target"],
+		true,
+	),
+	commandTool(
+		"EditCode",
+		"支持单文件edits数组、单步平铺与跨文件files原子事务（全文件预检与语法校验通过才同批次落盘，任一失败零写入）；支持path=file#symbol+target（或edits项内{symbol,target,content}）符号窗口局部替换；range=body保留前注释；歧义用ResolveEdit。",
+		{
+			...writeProps,
+			...syntaxProps,
+			path: nonemptySchema,
+			edits: { type: "array", minItems: 1, items: stepSchema },
+			files: { type: "array", minItems: 1, maxItems: 200, items: fileEditEntrySchema },
+			...stepFields,
+			mode: enumSchema("atomic", "bestEffort"),
+			expectedHash: { type: "string", pattern: "^[a-fA-F0-9]{64}$" },
+			drift: naturalSchema,
+		},
+		["projectId", "reason"],
+	),
+	commandTool(
+		"ResolveEdit",
+		"选择歧义票据；pick如2、1,3、all或2:1;5:3。",
+		{
+			ticketId: nonemptySchema,
+			pick: referenceSchema,
+		},
+		["ticketId", "pick"],
+	),
+	commandTool(
+		"CreateFile",
+		"创建文件；覆盖须overwrite=true，旧内容存快照。",
+		{
+			...writeProps,
+			...syntaxProps,
+			path: nonemptySchema,
+			content: textSchema,
+			overwrite: booleanSchema,
+		},
+		["projectId", "path", "content", "reason"],
+	),
+	commandTool(
+		"RemoveFile",
+		"删除文件并保留快照，可回退；须传 path 或 paths。",
+		{
+			...writeProps,
+			path: nonemptySchema,
+			paths: listSchema,
+		},
+		["projectId", "reason"],
+	),
+	commandTool(
+		"MoveFile",
+		"移动或重命名文件；目标须不存在。",
+		{
+			...writeProps,
+			from: nonemptySchema,
+			to: nonemptySchema,
+		},
+		["projectId", "from", "to", "reason"],
+	),
+	commandTool(
+		"MoveCode",
+		"剪切代码块；from支持:M-N/#符号；to默认同文件；after/before定位。",
+		relocationProps,
+		["projectId", "from", "reason"],
+	),
+	commandTool(
+		"CopyCode",
+		"复制代码块；from支持:M-N/#符号；to默认同文件；after/before定位。",
+		relocationProps,
+		["projectId", "from", "reason"],
+	),
+	commandTool(
+		"Rollback",
+		"回退批次或节点（batch 与 toNode 二选一）；dryRun预演，force覆盖冲突并保留快照。",
+		{
+			...projectProp,
+			batch: referenceSchema,
+			toNode: referenceSchema,
+			path: nonemptySchema,
+			reason: nonemptySchema,
+			dryRun: booleanSchema,
+			force: booleanSchema,
+		},
+		["projectId"],
+	),
+	commandTool(
+		"SearchHistory",
+		"搜索改动历史；byMaid按署名过滤。",
+		{
+			...projectProp,
+			file: nonemptySchema,
+			keyword: nonemptySchema,
+			content: nonemptySchema,
+			byMaid: nonemptySchema,
+			todo: referenceSchema,
+			op: enumSchema("create", "edit", "delete", "move", "rollback", "external"),
+			batch: referenceSchema,
+			since: nonemptySchema,
+			until: nonemptySchema,
+			limit: positiveSchema,
+		},
+		[],
+		true,
+	),
+	commandTool(
+		"GetNodeDiff",
+		"查看节点或批次diff（node 与 batch 二选一）。",
+		{
+			...projectProp,
+			node: referenceSchema,
+			batch: referenceSchema,
+			maxLines: positiveSchema,
+		},
+		["projectId"],
+		true,
+	),
+	commandTool(
+		"EvalSymbol",
+		"执行可信工程代码，非沙箱，可写盘联网；JS/Python函数或Rust已有测试。须提供symbol或path#symbol；args（标量数组或JSON数组字符串）与setup互斥，kwargs为JSON对象字符串（仅Python）；testPick为Rust测试消歧。",
+		{
+			...projectProp,
+			path: nonemptySchema,
+			symbol: nonemptySchema,
+			pick: positiveSchema,
+			line: positiveSchema,
+			args: { anyOf: [nonemptySchema, { type: "array", items: evalScalarSchema }] },
+			kwargs: nonemptySchema,
+			setup: textSchema,
+			timeoutMs: { ...positiveSchema, maximum: 110000 },
+			package: nonemptySchema,
+			features: listSchema,
+			target: nonemptySchema,
+			testPick: positiveSchema,
+		},
+		["projectId", "path"],
+	),
 ];
+
+const TOOL_BY_NAME = new Map<string, McpToolDef>(
+	LOCAL_TOOLS.map((tool) => [tool.name, tool]),
+);
+
+const LEGACY_TOOL_HINTS: Readonly<Record<string, string>> = {
+	pf_local_ensure_workspace: "请改用 pf_ensure_workspace({ path })",
+	pf_local_health: "请改用 pf_health({})",
+	pf_local_workspaces: "请改用 pf_list_workspaces 或 pf_manage_workspaces",
+	pf_local_projects:
+		"请改用独立工具：pf_list_projects / pf_create_project / pf_search_projects / pf_get_project / pf_update_todos / pf_submit_report / pf_delete_projects / pf_restore_projects / pf_purge_projects",
+	pf_local_inspect:
+		"请改用独立工具：pf_read_code / pf_outline / pf_find_symbol / pf_references / pf_trace / pf_query",
+	pf_local_edit:
+		"请改用独立工具：pf_edit_code / pf_resolve_edit / pf_create_file / pf_remove_file / pf_move_file / pf_move_code / pf_copy_code",
+	pf_local_history:
+		"请改用独立工具：pf_search_history / pf_get_node_diff / pf_rollback",
+	pf_local_run: "请改用独立工具：pf_eval_symbol / pf_bash",
+};
+
+const FIELD_DEPENDENCIES: Readonly<Record<string, Record<string, string[]>>> = {
+	pf_update_todos: { title: ["seq"], note: ["seq"] },
+	pf_read_code: { symbol: ["path"] },
+	pf_search_history: { todo: ["projectId"] },
+};
+
+const STEP_LOCATOR_FIELDS = [
+	"target",
+	"start",
+	"symbol",
+	"lines",
+	"after",
+	"before",
+];
+const TOP_LEVEL_STEP_KEYS = Object.keys(stepFields).filter(
+	(key) => key !== "drift",
+);
+
+function hasOwnArg(args: Record<string, unknown>, key: string): boolean {
+	return Object.hasOwn(args, key) && args[key] !== undefined;
+}
+
+function hasAnyArg(args: Record<string, unknown>, fields: string[]): boolean {
+	return fields.some((field) => hasOwnArg(args, field));
+}
 
 function asObject(value: unknown, field = "arguments"): Record<string, unknown> {
 	if (value === undefined) return {};
@@ -228,25 +758,300 @@ function asRequiredString(value: unknown, field: string): string {
 	return value.trim();
 }
 
-function assertAllowedCommand(
-	command: string,
-	allowed: readonly string[],
-	toolName: string,
-): ProjectForgeCommand {
-	if (!allowed.includes(command)) {
-		throw new Error(
-			`${toolName} 不支持 command="${command}"，允许值：${allowed.join(", ")}`,
-		);
+function validateCommandToolArgs(
+	tool: McpToolDef,
+	args: Record<string, unknown>,
+): void {
+	const schema = tool.inputSchema as {
+		properties?: Record<string, unknown>;
+		required?: string[];
+	};
+	const allowedKeys = new Set(Object.keys(schema.properties ?? {}));
+	for (const key of Object.keys(args)) {
+		if (!allowedKeys.has(key)) {
+			throw new Error(
+				`Invalid arguments for ${tool.name}: unknown field "${key}" (allowed: ${[...allowedKeys].join(", ")})`,
+			);
+		}
 	}
-	return command as ProjectForgeCommand;
+	for (const req of schema.required ?? []) {
+		if (!hasOwnArg(args, req)) {
+			throw new Error(
+				`Invalid arguments for ${tool.name}: missing required field "${req}"`,
+			);
+		}
+		if (
+			typeof args[req] === "string" &&
+			(args[req] as string).trim().length === 0
+		) {
+			throw new Error(
+				`Invalid arguments for ${tool.name}: "${req}" must be a non-empty string`,
+			);
+		}
+	}
+
+	const deps = FIELD_DEPENDENCIES[tool.name];
+	if (deps) {
+		for (const [field, reqFields] of Object.entries(deps)) {
+			if (hasOwnArg(args, field)) {
+				const missing = reqFields.filter((req) => !hasOwnArg(args, req));
+				if (missing.length > 0) {
+					throw new Error(
+						`Invalid arguments for ${tool.name}: /${field} requires ${missing.join(", ")}`,
+					);
+				}
+			}
+		}
+	}
+
+	// 与上游 `VCPChat/mcpbridge/tools.cjs` 保持一致的自定义语义校验
+	switch (tool.name) {
+		case "pf_search_projects":
+			if (typeof args.workspace === "string" && /^all$/i.test(args.workspace)) {
+				throw new Error(
+					'Invalid arguments for pf_search_projects: /workspace must NOT be "all"',
+				);
+			}
+			break;
+		case "pf_update_todos": {
+			const hasAction =
+				hasAnyArg(args, [
+					"add",
+					"done",
+					"doing",
+					"pending",
+					"blocked",
+					"remove",
+				]) ||
+				(hasOwnArg(args, "seq") && hasAnyArg(args, ["title", "note"]));
+			if (!hasAction) {
+				throw new Error(
+					"Invalid arguments for pf_update_todos: must specify add/done/doing/pending/blocked/remove or seq with title/note",
+				);
+			}
+			break;
+		}
+		case "pf_read_code":
+			if (!hasAnyArg(args, ["path", "paths", "glob"])) {
+				throw new Error(
+					"Invalid arguments for pf_read_code: must specify path, paths, or glob",
+				);
+			}
+			break;
+		case "pf_outline":
+			if (!hasAnyArg(args, ["path", "paths"])) {
+				throw new Error(
+					"Invalid arguments for pf_outline: must specify path or paths",
+				);
+			}
+			break;
+		case "pf_remove_file":
+			if (!hasAnyArg(args, ["path", "paths"])) {
+				throw new Error(
+					"Invalid arguments for pf_remove_file: must specify path or paths",
+				);
+			}
+			break;
+		case "pf_rollback": {
+			const count = ["batch", "toNode"].filter((field) =>
+				hasOwnArg(args, field),
+			).length;
+			if (count !== 1) {
+				throw new Error(
+					"Invalid arguments for pf_rollback: must specify exactly one of batch or toNode",
+				);
+			}
+			break;
+		}
+		case "pf_get_node_diff": {
+			const count = ["node", "batch"].filter((field) =>
+				hasOwnArg(args, field),
+			).length;
+			if (count !== 1) {
+				throw new Error(
+					"Invalid arguments for pf_get_node_diff: must specify exactly one of node or batch",
+				);
+			}
+			break;
+		}
+		case "pf_purge_projects":
+			if (args.confirm !== true) {
+				throw new Error(
+					"Invalid arguments for pf_purge_projects: confirm must be true",
+				);
+			}
+			break;
+		case "pf_eval_symbol": {
+			const hasSymbol =
+				hasOwnArg(args, "symbol") ||
+				(typeof args.path === "string" && /#.+/.test(args.path));
+			if (!hasSymbol) {
+				throw new Error(
+					"Invalid arguments for pf_eval_symbol: must specify symbol or path#symbol",
+				);
+			}
+			if (hasOwnArg(args, "args") && hasOwnArg(args, "setup")) {
+				throw new Error(
+					"Invalid arguments for pf_eval_symbol: args and setup are mutually exclusive",
+				);
+			}
+			if (typeof args.args === "string") {
+				let parsed: unknown = null;
+				try {
+					parsed = JSON.parse(args.args);
+				} catch {
+					parsed = null;
+				}
+				if (!Array.isArray(parsed)) {
+					throw new Error(
+						"Invalid arguments for pf_eval_symbol: /args JSON string must encode an array",
+					);
+				}
+			}
+			if (hasOwnArg(args, "kwargs")) {
+				let parsed: unknown = null;
+				if (typeof args.kwargs === "string") {
+					try {
+						parsed = JSON.parse(args.kwargs);
+					} catch {
+						parsed = null;
+					}
+				}
+				if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+					throw new Error(
+						"Invalid arguments for pf_eval_symbol: /kwargs must be a JSON object string",
+					);
+				}
+			}
+			break;
+		}
+		case "pf_edit_code": {
+			if (Array.isArray(args.files)) {
+				const forbidden = [
+					"path",
+					"edits",
+					"expectedHash",
+					...TOP_LEVEL_STEP_KEYS,
+				].filter((key) => hasOwnArg(args, key));
+				if (forbidden.length > 0) {
+					throw new Error(
+						`Invalid arguments for pf_edit_code: cannot mix files array with top-level single-file fields (${forbidden.join(", ")})`,
+					);
+				}
+				if (hasOwnArg(args, "mode") && args.mode !== "atomic") {
+					throw new Error(
+						'Invalid arguments for pf_edit_code: multi-file files batch requires mode="atomic"',
+					);
+				}
+				args.files.forEach((rawEntry, fileIdx) => {
+					if (
+						!rawEntry ||
+						typeof rawEntry !== "object" ||
+						Array.isArray(rawEntry)
+					) {
+						throw new Error(
+							`Invalid arguments for pf_edit_code: /files/${fileIdx} must be an object`,
+						);
+					}
+					const entry = rawEntry as Record<string, unknown>;
+					if (Array.isArray(entry.edits)) {
+						const rawMixed = TOP_LEVEL_STEP_KEYS.filter((key) =>
+							hasOwnArg(entry, key),
+						);
+						const mixed =
+							rawMixed.length === 1 && rawMixed[0] === "symbol" ? [] : rawMixed;
+						if (mixed.length > 0) {
+							throw new Error(
+								`Invalid arguments for pf_edit_code: /files/${fileIdx} cannot mix edits array with step fields (${mixed.join(", ")})`,
+							);
+						}
+						entry.edits.forEach((item, idx) => {
+							if (
+								!item ||
+								typeof item !== "object" ||
+								Array.isArray(item) ||
+								!hasAnyArg(item as Record<string, unknown>, STEP_LOCATOR_FIELDS)
+							) {
+								throw new Error(
+									`Invalid arguments for pf_edit_code: /files/${fileIdx}/edits/${idx} must specify one of ${STEP_LOCATOR_FIELDS.join(", ")}`,
+								);
+							}
+						});
+						return;
+					}
+					const entryHasSymbol =
+						typeof entry.path === "string" && /#.+/.test(entry.path);
+					const entryHasStep =
+						hasAnyArg(entry, STEP_LOCATOR_FIELDS) ||
+						(entryHasSymbol &&
+							(hasOwnArg(entry, "content") || entry.op === "delete"));
+					if (!entryHasStep) {
+						throw new Error(
+							`Invalid arguments for pf_edit_code: /files/${fileIdx} must specify edits or a valid single-step locator`,
+						);
+					}
+				});
+				break;
+			}
+			if (typeof args.path !== "string" || !args.path.trim()) {
+				throw new Error(
+					"Invalid arguments for pf_edit_code: must specify path (single file) or files (multi-file atomic batch)",
+				);
+			}
+			if (Array.isArray(args.edits)) {
+				const rawMixed = TOP_LEVEL_STEP_KEYS.filter((key) =>
+					hasOwnArg(args, key),
+				);
+				const mixed =
+					rawMixed.length === 1 && rawMixed[0] === "symbol" ? [] : rawMixed;
+				if (mixed.length > 0) {
+					throw new Error(
+						`Invalid arguments for pf_edit_code: cannot mix edits array with top-level step fields (${mixed.join(", ")})`,
+					);
+				}
+				args.edits.forEach((item, idx) => {
+					if (
+						!item ||
+						typeof item !== "object" ||
+						Array.isArray(item) ||
+						!hasAnyArg(item as Record<string, unknown>, STEP_LOCATOR_FIELDS)
+					) {
+						throw new Error(
+							`Invalid arguments for pf_edit_code: /edits/${idx} must specify one of ${STEP_LOCATOR_FIELDS.join(", ")}`,
+						);
+					}
+				});
+				break;
+			}
+			const hasPathSymbol =
+				typeof args.path === "string" && /#.+/.test(args.path);
+			const hasTopStep =
+				hasAnyArg(args, STEP_LOCATOR_FIELDS) ||
+				(hasPathSymbol && (hasOwnArg(args, "content") || args.op === "delete"));
+			if (!hasTopStep) {
+				throw new Error(
+					"Invalid arguments for pf_edit_code: must specify edits or a valid single-step locator",
+				);
+			}
+			break;
+		}
+		default:
+			break;
+	}
 }
 
-function normalizeTimeout(value: unknown, fallback?: number): number | undefined {
-	if (value === undefined) return fallback;
-	if (typeof value !== "number" || !Number.isInteger(value)) {
-		throw new Error("timeoutMs 必须为整数");
+function resolveTransportTimeoutMs(
+	command: ProjectForgeCommand,
+	args: Record<string, unknown>,
+): number | undefined {
+	const raw = args.timeoutMs;
+	if (typeof raw === "number" && Number.isInteger(raw) && raw > 0) {
+		return Math.min(180_000, Math.max(5_000, raw + 10_000));
 	}
-	return Math.min(180_000, Math.max(1_000, value));
+	if (command === "Bash" || command === "EvalSymbol") {
+		return 120_000;
+	}
+	return undefined;
 }
 
 function formatToolResult(result: unknown): {
@@ -315,10 +1120,7 @@ async function ensureLocalWorkspace(
 	args: Record<string, unknown>,
 	clientOptions: LocalProjectForgeClientOptions,
 ): Promise<Record<string, unknown>> {
-	const rawPath =
-		typeof args.path === "string" && args.path.trim()
-			? args.path.trim()
-			: process.cwd();
+	const rawPath = asRequiredString(args.path, "path");
 	const resolvedPath = path.resolve(rawPath);
 	const targetNorm = normalizePathForCompare(resolvedPath);
 
@@ -418,18 +1220,29 @@ export async function callLocalProjectForgeMcpTool(
 	content: Array<{ type: "text"; text: string }>;
 }> {
 	try {
+		const tool = TOOL_BY_NAME.get(name);
+		if (!tool) {
+			const migrationHint = LEGACY_TOOL_HINTS[name];
+			if (migrationHint) {
+				throw new Error(
+					`工具 ${name} 已对齐上游 ProjectForge MCP 契约升级为独立强类型工具：${migrationHint}`,
+				);
+			}
+			throw new Error(`未知工具: ${name}`);
+		}
 		const args = asObject(rawArgs);
-		if (name === "pf_local_ensure_workspace") {
+		validateCommandToolArgs(tool, args);
+
+		if (name === "pf_ensure_workspace") {
 			const res = await ensureLocalWorkspace(args, clientOptions);
 			return formatToolResult(res);
 		}
-		if (name === "pf_local_health") {
+		if (name === "pf_health") {
 			const res = await probeLocalProjectForge(clientOptions);
 			return formatToolResult(res);
 		}
-		if (name === "pf_local_workspaces") {
-			const action =
-				typeof args.action === "string" ? args.action.trim() : "list";
+		if (name === "pf_manage_workspaces") {
+			const action = asRequiredString(args.action, "action");
 			if (action === "list") {
 				return formatToolResult(
 					await invokeLocalProjectForge("ListWorkspaces", {}, clientOptions),
@@ -478,99 +1291,19 @@ export async function callLocalProjectForgeMcpTool(
 					),
 				);
 			}
-			throw new Error(`pf_local_workspaces 不支持 action="${action}"`);
+			throw new Error(`pf_manage_workspaces 不支持 action="${action}"`);
 		}
-		if (name === "pf_local_projects") {
-			const command = assertAllowedCommand(
-				typeof args.command === "string"
-					? args.command.trim()
-					: "ListProjects",
-				[
-					"CreateProject",
-					"ListProjects",
-					"SearchProjects",
-					"GetProject",
-					"UpdateTodos",
-					"SubmitReport",
-					"DeleteProjects",
-					"RestoreProjects",
-					"PurgeProjects",
-				],
-				"pf_local_projects",
-			);
-			const timeoutMs = normalizeTimeout(args.timeoutMs);
+
+		if (tool.command) {
+			const timeoutMs = resolveTransportTimeoutMs(tool.command, args);
 			return formatToolResult(
-				await invokeLocalProjectForge(command, asObject(args.params, "params"), {
+				await invokeLocalProjectForge(tool.command, args, {
 					...clientOptions,
 					...(timeoutMs !== undefined ? { timeoutMs } : {}),
 				}),
 			);
 		}
-		if (name === "pf_local_inspect") {
-			const command = assertAllowedCommand(
-				asRequiredString(args.command, "command"),
-				["ReadCode", "Outline", "FindSymbol", "References", "Trace", "Query"],
-				"pf_local_inspect",
-			);
-			const timeoutMs = normalizeTimeout(args.timeoutMs);
-			return formatToolResult(
-				await invokeLocalProjectForge(command, asObject(args.params, "params"), {
-					...clientOptions,
-					...(timeoutMs !== undefined ? { timeoutMs } : {}),
-				}),
-			);
-		}
-		if (name === "pf_local_edit") {
-			const command = assertAllowedCommand(
-				asRequiredString(args.command, "command"),
-				[
-					"EditCode",
-					"ResolveEdit",
-					"CreateFile",
-					"RemoveFile",
-					"MoveFile",
-					"MoveCode",
-					"CopyCode",
-				],
-				"pf_local_edit",
-			);
-			const timeoutMs = normalizeTimeout(args.timeoutMs);
-			return formatToolResult(
-				await invokeLocalProjectForge(command, asObject(args.params, "params"), {
-					...clientOptions,
-					...(timeoutMs !== undefined ? { timeoutMs } : {}),
-				}),
-			);
-		}
-		if (name === "pf_local_history") {
-			const command = assertAllowedCommand(
-				asRequiredString(args.command, "command"),
-				["SearchHistory", "GetNodeDiff", "Rollback"],
-				"pf_local_history",
-			);
-			const timeoutMs = normalizeTimeout(args.timeoutMs);
-			return formatToolResult(
-				await invokeLocalProjectForge(command, asObject(args.params, "params"), {
-					...clientOptions,
-					...(timeoutMs !== undefined ? { timeoutMs } : {}),
-				}),
-			);
-		}
-		if (name === "pf_local_run") {
-			const command = assertAllowedCommand(
-				asRequiredString(args.command, "command"),
-				["EvalSymbol", "Bash"],
-				"pf_local_run",
-			);
-			const timeoutMs = normalizeTimeout(args.timeoutMs, 60_000);
-			return formatToolResult(
-				await invokeLocalProjectForge(command, asObject(args.params, "params"), {
-					...clientOptions,
-					timeoutMs,
-				}),
-			);
-		}
-		throw new Error(`未知工具: ${name}`);
+		throw new Error(`工具 ${name} 未绑定执行命令`);
 	} catch (error) {
 		return {
 			isError: true,
@@ -606,7 +1339,7 @@ export async function handleLocalProjectForgeMcpRequest(
 			id,
 			result: {
 				protocolVersion: PROTOCOL_VERSION,
-				capabilities: { tools: {} },
+				capabilities: { tools: {}, prompts: {}, resources: {} },
 				serverInfo: SERVER_INFO,
 				instructions: LOCAL_MCP_INSTRUCTIONS,
 			},
@@ -619,7 +1352,16 @@ export async function handleLocalProjectForgeMcpRequest(
 		return {
 			jsonrpc: "2.0",
 			id,
-			result: { tools: LOCAL_TOOLS },
+			result: {
+				tools: LOCAL_TOOLS.map(
+					({ name, description, inputSchema, annotations }) => ({
+						name,
+						description,
+						inputSchema,
+						annotations,
+					}),
+				),
+			},
 		};
 	}
 	if (req.method === "tools/call") {
@@ -631,6 +1373,89 @@ export async function handleLocalProjectForgeMcpRequest(
 			clientOptions,
 		);
 		return { jsonrpc: "2.0", id, result };
+	}
+	if (req.method === "prompts/list") {
+		return {
+			jsonrpc: "2.0",
+			id,
+			result: {
+				prompts: [
+					{
+						name: PROJECTFORGE_PROMPT_NAME,
+						description: "ProjectForge 工程调查、批量编辑与验证工作流",
+					},
+				],
+			},
+		};
+	}
+	if (req.method === "prompts/get") {
+		const params = asObject(req.params, "params");
+		const name = asRequiredString(params.name, "params.name");
+		if (name !== PROJECTFORGE_PROMPT_NAME) {
+			return {
+				jsonrpc: "2.0",
+				id,
+				error: { code: -32602, message: `Unknown prompt: ${name}` },
+			};
+		}
+		return {
+			jsonrpc: "2.0",
+			id,
+			result: {
+				messages: [
+					{
+						role: "user",
+						content: { type: "text", text: PROJECTFORGE_DEVELOPMENT_PROMPT },
+					},
+				],
+			},
+		};
+	}
+	if (req.method === "resources/list") {
+		return {
+			jsonrpc: "2.0",
+			id,
+			result: {
+				resources: [
+					{
+						uri: PROJECTFORGE_PROMPT_URI,
+						name: "ProjectForge development instructions",
+						mimeType: "text/markdown",
+					},
+				],
+			},
+		};
+	}
+	if (req.method === "resources/templates/list") {
+		return {
+			jsonrpc: "2.0",
+			id,
+			result: { resourceTemplates: [] },
+		};
+	}
+	if (req.method === "resources/read") {
+		const params = asObject(req.params, "params");
+		const uri = asRequiredString(params.uri, "params.uri");
+		if (uri !== PROJECTFORGE_PROMPT_URI) {
+			return {
+				jsonrpc: "2.0",
+				id,
+				error: { code: -32602, message: `Unknown resource: ${uri}` },
+			};
+		}
+		return {
+			jsonrpc: "2.0",
+			id,
+			result: {
+				contents: [
+					{
+						uri: PROJECTFORGE_PROMPT_URI,
+						mimeType: "text/markdown",
+						text: PROJECTFORGE_DEVELOPMENT_PROMPT,
+					},
+				],
+			},
+		};
 	}
 	return {
 		jsonrpc: "2.0",
