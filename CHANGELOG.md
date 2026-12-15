@@ -8,7 +8,7 @@
 
 - **本机直连 ProjectForge MCP 契约对齐上游 `VCPChat/mcpbridge`**：
   - `@vcpdeck/cli`（[`projectforge-local-mcp.ts`](packages/cli/src/projectforge-local-mcp.ts)、[`projectforge-setup.ts`](packages/cli/src/projectforge-setup.ts)）将原 8 个聚合 `pf_local_*` 工具全面拆分为 31 个独立强类型 `pf_*` 工具（28 个与上游 `VCPChat/mcpbridge/tools.cjs` 1:1 对齐的命令工具 + `pf_ensure_workspace` / `pf_health` / `pf_manage_workspaces`），补全完整 JSON Schema、`annotations`、客户端语义校验及 MCP `prompts/resources`（`projectforge_development` / `projectforge://instructions/development`）；
-  - `pf_ensure_workspace` 强制要求显式传入目标仓库绝对路径 `path`，避免 MCP 子进程 `cwd` 误落宿主状态目录；同步更新 `projectforge-local` Skill 与 Rule 模板（补全 `pf_query` 九原语及 `q.graph()` 包依赖矩阵示例、`pf_trace` JS/Electron 边界说明）。
+  - `pf_ensure_workspace` 强制要求显式传入目标仓库绝对路径 `path`，避免 MCP 子进程 `cwd` 误落宿主状态目录；6 个只读分析工具（`pf_read_code` / `pf_outline` / `pf_find_symbol` / `pf_references` / `pf_query` / `pf_trace`）支持省略 `projectId`（或传 `workspacePath`）自动复用/兜底默认工程，方便纯逻辑梳理，写操作仍严格要求显式 `projectId`；同步更新 `projectforge-local` Skill 与 Rule 模板。
 
 ### Added
 

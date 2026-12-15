@@ -23509,6 +23509,63 @@ async function ensureLocalWorkspace(args, clientOptions) {
     ...createdProject ? { createdProject } : {}
   };
 }
+function extractProjectId(record) {
+  if (!record)
+    return null;
+  if (typeof record.id === "string" && record.id.trim())
+    return record.id.trim();
+  if (typeof record.projectId === "string" && record.projectId.trim()) {
+    return record.projectId.trim();
+  }
+  return null;
+}
+async function resolveReadOnlyProjectArgs(args, clientOptions) {
+  const { workspacePath, ...rest } = args;
+  if (typeof rest.projectId === "string" && rest.projectId.trim().length > 0) {
+    return { ...rest, projectId: rest.projectId.trim() };
+  }
+  if (typeof workspacePath === "string" && workspacePath.trim().length > 0) {
+    const ensured = await ensureLocalWorkspace({ path: workspacePath.trim() }, clientOptions);
+    const existingId2 = typeof ensured.activeProjectId === "string" && ensured.activeProjectId ? ensured.activeProjectId : null;
+    if (existingId2) {
+      return { ...rest, projectId: existingId2 };
+    }
+    const ws = ensured.workspace;
+    if (ws?.id) {
+      const defaultName2 = ws.alias || sanitizeWorkspaceAlias(path.basename(ws.path));
+      const created2 = await invokeLocalProjectForge("CreateProject", { name: defaultName2, workspace: ws.id }, clientOptions);
+      const createdId2 = extractProjectId(created2?.project);
+      if (createdId2) {
+        return { ...rest, projectId: createdId2 };
+      }
+    }
+    throw new Error("\u65E0\u6CD5\u4E3A\u6307\u5B9A workspacePath \u89E3\u6790\u6216\u521B\u5EFA\u9ED8\u8BA4\u5DE5\u7A0B");
+  }
+  const wsListRes = await invokeLocalProjectForge("ListWorkspaces", {}, clientOptions);
+  const allWorkspaces = extractWorkspaces(wsListRes);
+  const enabledWorkspaces = allWorkspaces.filter((w) => w.enabled !== false);
+  const activeWs = enabledWorkspaces.find((w) => w.active) ?? (enabledWorkspaces.length === 1 ? enabledWorkspaces[0] : void 0);
+  if (!activeWs) {
+    throw new Error("\u672A\u6307\u5B9A projectId \u4E14\u5F53\u524D\u65E0\u6FC0\u6D3B\u5DE5\u4F5C\u533A\uFF1A\u8BF7\u5148\u8C03\u7528 pf_ensure_workspace({ path }) \u6216\u5728\u53C2\u6570\u4E2D\u4F20\u5165 workspacePath / projectId");
+  }
+  const projRes = await invokeLocalProjectForge("ListProjects", {}, clientOptions);
+  const projects = extractProjects(projRes).filter((p) => {
+    const wsId = p.workspace_id ?? p.workspaceId;
+    const deleted = p.deleted_at ?? p.deletedAt;
+    return wsId === activeWs.id && !deleted;
+  });
+  const existingId = extractProjectId(projects[0]);
+  if (existingId) {
+    return { ...rest, projectId: existingId };
+  }
+  const defaultName = activeWs.alias || sanitizeWorkspaceAlias(path.basename(activeWs.path));
+  const created = await invokeLocalProjectForge("CreateProject", { name: defaultName, workspace: activeWs.id }, clientOptions);
+  const createdId = extractProjectId(created?.project);
+  if (!createdId) {
+    throw new Error(`\u65E0\u6CD5\u4E3A\u5DE5\u4F5C\u533A ${activeWs.alias || activeWs.id} \u521B\u5EFA\u9ED8\u8BA4\u5DE5\u7A0B`);
+  }
+  return { ...rest, projectId: createdId };
+}
 async function callLocalProjectForgeMcpTool(name, rawArgs, clientOptions = {}) {
   try {
     const tool = TOOL_BY_NAME.get(name);
@@ -23554,8 +23611,9 @@ async function callLocalProjectForgeMcpTool(name, rawArgs, clientOptions = {}) {
       throw new Error(`pf_manage_workspaces \u4E0D\u652F\u6301 action="${action}"`);
     }
     if (tool.command) {
-      const timeoutMs = resolveTransportTimeoutMs(tool.command, args);
-      return formatToolResult(await invokeLocalProjectForge(tool.command, args, {
+      const forwardArgs = READONLY_INSPECT_TOOLS.has(name) ? await resolveReadOnlyProjectArgs(args, clientOptions) : args;
+      const timeoutMs = resolveTransportTimeoutMs(tool.command, forwardArgs);
+      return formatToolResult(await invokeLocalProjectForge(tool.command, forwardArgs, {
         ...clientOptions,
         ...timeoutMs !== void 0 ? { timeoutMs } : {}
       }));
@@ -23733,7 +23791,7 @@ async function runLocalProjectForgeMcpServer(clientOptions = {}) {
     }
   }
 }
-var path, readline, SERVER_INFO, PROTOCOL_VERSION, PROJECTFORGE_PROMPT_NAME, PROJECTFORGE_PROMPT_URI, LOCAL_MCP_INSTRUCTIONS, PROJECTFORGE_DEVELOPMENT_PROMPT, textSchema, nonemptySchema, booleanSchema, positiveSchema, naturalSchema, enumSchema, listSchema, referenceSchema, edgeSchema, evalScalarSchema, rangeSchema, scopeSchema, projectProp, signatureProp, operationProp, sequenceSchema, sequencesSchema, todoSchema, writeProps, syntaxProps, blockProps, stepFields, stepSchema, fileEditEntrySchema, relocationProps, projectFilterProps, LOCAL_TOOLS, TOOL_BY_NAME, LEGACY_TOOL_HINTS, FIELD_DEPENDENCIES, STEP_LOCATOR_FIELDS, TOP_LEVEL_STEP_KEYS;
+var path, readline, SERVER_INFO, PROTOCOL_VERSION, PROJECTFORGE_PROMPT_NAME, PROJECTFORGE_PROMPT_URI, LOCAL_MCP_INSTRUCTIONS, PROJECTFORGE_DEVELOPMENT_PROMPT, textSchema, nonemptySchema, booleanSchema, positiveSchema, naturalSchema, enumSchema, listSchema, referenceSchema, edgeSchema, evalScalarSchema, rangeSchema, scopeSchema, projectProp, readOnlyProjectProps, signatureProp, operationProp, sequenceSchema, sequencesSchema, todoSchema, writeProps, syntaxProps, blockProps, stepFields, stepSchema, fileEditEntrySchema, relocationProps, projectFilterProps, LOCAL_TOOLS, TOOL_BY_NAME, LEGACY_TOOL_HINTS, FIELD_DEPENDENCIES, STEP_LOCATOR_FIELDS, TOP_LEVEL_STEP_KEYS, READONLY_INSPECT_TOOLS;
 var init_projectforge_local_mcp = __esm({
   "dist/projectforge-local-mcp.js"() {
     "use strict";
@@ -23749,12 +23807,13 @@ var init_projectforge_local_mcp = __esm({
       "\u8C03\u7528\u89C4\u5219\uFF1A",
       "1. \u76F4\u63A5\u8C03\u7528\u72EC\u7ACB\u7684 `pf_*` \u5F3A\u7C7B\u578B\u5DE5\u5177\u5E76\u4F20\u5165\u9876\u5C42 JSON \u53C2\u6570\uFF08\u4E0D\u518D\u4F7F\u7528 `command`/`params` \u4E8C\u6B21\u5305\u88C5\uFF09\u3002",
       "2. \u5BF9\u9F50\u5DE5\u4F5C\u533A\uFF1A\u5148\u8C03\u7528 `pf_ensure_workspace({ path: '<\u4ED3\u5E93\u7EDD\u5BF9\u8DEF\u5F84>' })`\uFF08\u5FC5\u987B\u663E\u5F0F\u4F20\u9879\u76EE\u7EDD\u5BF9\u8DEF\u5F84\uFF0C\u907F\u514D\u843D\u5230\u5BBF\u4E3B\u8FDB\u7A0B cwd\uFF09\uFF0C\u83B7\u53D6 `workspace.id` \u4E0E `activeProjectId`\u3002",
-      "3. \u7ACB\u9879\uFF1A\u82E5\u65E0\u5BF9\u5E94\u5DE5\u7A0B\uFF0C\u8C03\u7528 `pf_create_project({ name, workspace, todos })` \u53D6\u5F97 `projectId`\u3002",
-      "4. \u5148\u9AA8\u67B6\u540E\u5207\u7247\uFF1A\u7528 `pf_outline` / `pf_find_symbol` / `pf_references` / `pf_query` \u5B9A\u4F4D\uFF0C\u518D\u7528 `pf_read_code` \u6309\u884C\u6216 `path#symbol` \u7CBE\u786E\u5207\u7247\u8BFB\u53D6\u3002",
-      "5. \u7EC4\u5408\u53EA\u8BFB\u8C03\u67E5\u4E0E\u67B6\u6784\u4F9D\u8D56\u77E9\u9635\uFF1A\u7528 `pf_query({ projectId, code })`\uFF08`code` \u4E3A\u53EF `await` \u7684 JS \u51FD\u6570\u4F53\uFF0C\u652F\u6301 `q.files/search/read/outline/symbols/refs/graph/history/diff` \u4E5D\u539F\u8BED\uFF0C`q.graph()` \u53EF\u76F4\u63A5\u7B97\u6A21\u5757/\u5305\u4F9D\u8D56\u77E9\u9635\uFF09\u3002",
-      "6. `pf_trace` \u4EC5\u7528\u4E8E JS \u524D\u7AEF / Electron \u5DE5\u7A0B\u7684 `ipc:/api:/global:/page:/file:` \u94FE\u8DEF\u5730\u56FE\uFF0C\u4E0D\u505A Java \u7B49\u5176\u4ED6\u8BED\u8A00\u7684\u65B9\u6CD5\u7EA7\u8C03\u7528\u94FE\u3002",
-      "7. \u539F\u5B50\u7F16\u8F91\u4E0E\u56DE\u9000\uFF1A\u7528 `pf_edit_code`\uFF08\u652F\u6301 `edits` \u6570\u7EC4\u3001`files` \u8DE8\u6587\u4EF6\u4E8B\u52A1\u3001`symbol` \u7A97\u53E3\u3001`expect`+`drift`\uFF09\uFF0C\u6B67\u4E49\u7528 `pf_resolve_edit`\uFF0C\u56DE\u9000\u7528 `pf_get_node_diff` / `pf_rollback`\u3002",
-      "8. \u8BD5\u8DD1\u4E0E\u9A8C\u6536\uFF1A\u7528 `pf_eval_symbol` / `pf_bash` \u9A8C\u8BC1\uFF0C\u7528 `pf_update_todos` \u66F4\u65B0\u5F85\u529E\uFF0C\u7528 `pf_submit_report` \u63D0\u4EA4\u9A8C\u6536\u62A5\u544A\u3002",
+      "3. \u53EA\u8BFB\u68B3\u7406\u903B\u8F91\u514D\u7ACB\u9879\uFF1A\u4EC5\u505A\u4EE3\u7801\u9605\u8BFB\u4E0E\u903B\u8F91\u8C03\u67E5\u65F6\uFF0C6 \u4E2A\u53EA\u8BFB\u5DE5\u5177\uFF08`pf_read_code` / `pf_outline` / `pf_find_symbol` / `pf_references` / `pf_query` / `pf_trace`\uFF09\u53EF\u7701\u7565 `projectId`\uFF08\u81EA\u52A8\u590D\u7528\u5F53\u524D\u6FC0\u6D3B\u5DE5\u4F5C\u533A\u7684\u9ED8\u8BA4\u5DE5\u7A0B\uFF0C\u6CA1\u6709\u5219\u81EA\u52A8\u521B\u5EFA\uFF09\uFF1B\u4E5F\u53EF\u4F20 `workspacePath` \u6307\u5B9A\u4ED3\u5E93\u3002",
+      "4. \u6B63\u5F0F\u65BD\u5DE5\u7ACB\u9879\uFF1A\u51C6\u5907\u4FEE\u6539\u4EE3\u7801\u3001\u8BB0 Todo \u6216\u4EA4\u62A5\u544A\u524D\uFF0C\u82E5\u65E0\u5BF9\u5E94\u5DE5\u7A0B\u8BF7\u8C03\u7528 `pf_create_project({ name, workspace, todos })` \u53D6\u5F97 `projectId`\uFF1B\u6240\u6709\u5199\u64CD\u4F5C\u4ECD\u4E25\u683C\u8981\u6C42\u663E\u5F0F\u4F20 `projectId`\u3002",
+      "5. \u5148\u9AA8\u67B6\u540E\u5207\u7247\uFF1A\u7528 `pf_outline` / `pf_find_symbol` / `pf_references` / `pf_query` \u5B9A\u4F4D\uFF0C\u518D\u7528 `pf_read_code` \u6309\u884C\u6216 `path#symbol` \u7CBE\u786E\u5207\u7247\u8BFB\u53D6\u3002",
+      "6. \u7EC4\u5408\u53EA\u8BFB\u8C03\u67E5\u4E0E\u67B6\u6784\u4F9D\u8D56\u77E9\u9635\uFF1A\u7528 `pf_query({ code })`\uFF08`code` \u4E3A\u53EF `await` \u7684 JS \u51FD\u6570\u4F53\uFF0C\u652F\u6301 `q.files/search/read/outline/symbols/refs/graph/history/diff` \u4E5D\u539F\u8BED\uFF0C`q.graph()` \u53EF\u76F4\u63A5\u7B97\u6A21\u5757/\u5305\u4F9D\u8D56\u77E9\u9635\uFF09\u3002",
+      "7. `pf_trace` \u4EC5\u7528\u4E8E JS \u524D\u7AEF / Electron \u5DE5\u7A0B\u7684 `ipc:/api:/global:/page:/file:` \u94FE\u8DEF\u5730\u56FE\uFF0C\u4E0D\u505A Java \u7B49\u5176\u4ED6\u8BED\u8A00\u7684\u65B9\u6CD5\u7EA7\u8C03\u7528\u94FE\u3002",
+      "8. \u539F\u5B50\u7F16\u8F91\u4E0E\u56DE\u9000\uFF1A\u7528 `pf_edit_code`\uFF08\u652F\u6301 `edits` \u6570\u7EC4\u3001`files` \u8DE8\u6587\u4EF6\u4E8B\u52A1\u3001`symbol` \u7A97\u53E3\u3001`expect`+`drift`\uFF09\uFF0C\u6B67\u4E49\u7528 `pf_resolve_edit`\uFF0C\u56DE\u9000\u7528 `pf_get_node_diff` / `pf_rollback`\u3002",
+      "9. \u8BD5\u8DD1\u4E0E\u9A8C\u6536\uFF1A\u7528 `pf_eval_symbol` / `pf_bash` \u9A8C\u8BC1\uFF0C\u7528 `pf_update_todos` \u66F4\u65B0\u5F85\u529E\uFF0C\u7528 `pf_submit_report` \u63D0\u4EA4\u9A8C\u6536\u62A5\u544A\u3002",
       `\u5B8C\u6574\u5F00\u53D1\u6307\u5357\u53EF\u901A\u8FC7 MCP prompt \`${PROJECTFORGE_PROMPT_NAME}\` \u6216 resource \`${PROJECTFORGE_PROMPT_URI}\` \u8BFB\u53D6\u3002`
     ].join("\n");
     PROJECTFORGE_DEVELOPMENT_PROMPT = `# ProjectForge \u672C\u673A\u76F4\u8FDE\u5F00\u53D1\u6307\u4EE4
@@ -23877,6 +23936,16 @@ pf_bash(projectId, script, workdir?, timeoutMs?, maxBytes?)
     rangeSchema = enumSchema("full", "body");
     scopeSchema = enumSchema("project", "workspace");
     projectProp = { projectId: nonemptySchema };
+    readOnlyProjectProps = {
+      projectId: {
+        ...nonemptySchema,
+        description: "\u53EF\u9009\uFF1A\u5DE5\u7A0B ID\uFF1B\u7701\u7565\u65F6\u81EA\u52A8\u590D\u7528\u5F53\u524D\u6FC0\u6D3B\u5DE5\u4F5C\u533A\uFF08\u6216 workspacePath\uFF09\u4E0B\u7684\u9ED8\u8BA4\u5DE5\u7A0B"
+      },
+      workspacePath: {
+        ...nonemptySchema,
+        description: "\u53EF\u9009\uFF1A\u672A\u4F20 projectId \u65F6\u7528\u4E8E\u5B9A\u4F4D/\u6302\u8F7D\u76EE\u6807\u4ED3\u5E93\u7684\u7EDD\u5BF9\u8DEF\u5F84\uFF1B\u7701\u7565\u65F6\u4F7F\u7528\u5F53\u524D\u6FC0\u6D3B\u5DE5\u4F5C\u533A"
+      }
+    };
     signatureProp = {
       maid: { type: "string", description: "\u53EF\u9009\uFF1A\u64CD\u4F5C\u8005\u7F72\u540D\uFF0C\u9ED8\u8BA4\u7531\u672C\u673A\u73AF\u5883\u6CE8\u5165\u3002" }
     };
@@ -24062,8 +24131,8 @@ pf_bash(projectId, script, workdir?, timeoutMs?, maxBytes?)
         projectIds: listSchema,
         confirm: { type: "boolean", enum: [true] }
       }, ["projectIds", "confirm"]),
-      commandTool("ReadCode", "\u8BFB\u6587\u4EF6/\u591A\u6A21\u6001\uFF1Bpath\u652F\u6301:M-N\u6216#\u7B26\u53F7\uFF1Bfind\u641C\u7D22\uFF1Blines\u652F\u6301head:N/tail:N/M-N\uFF1B\u81F3\u5C11\u4F20 path/paths/glob \u5176\u4E00\u3002", {
-        ...projectProp,
+      commandTool("ReadCode", "\u8BFB\u6587\u4EF6/\u591A\u6A21\u6001\uFF1Bpath\u652F\u6301:M-N\u6216#\u7B26\u53F7\uFF1Bfind\u641C\u7D22\uFF1Blines\u652F\u6301head:N/tail:N/M-N\uFF1B\u81F3\u5C11\u4F20 path/paths/glob \u5176\u4E00\u3002\u53EF\u7701\u7565 projectId\uFF08\u81EA\u52A8\u7528\u5F53\u524D\u5DE5\u4F5C\u533A\uFF09\u3002", {
+        ...readOnlyProjectProps,
         path: nonemptySchema,
         paths: listSchema,
         glob: nonemptySchema,
@@ -24075,25 +24144,25 @@ pf_bash(projectId, script, workdir?, timeoutMs?, maxBytes?)
         context: naturalSchema,
         pick: positiveSchema,
         line: positiveSchema
-      }, ["projectId"], true),
-      commandTool("Outline", "\u5217\u6587\u4EF6\u7B26\u53F7\u5927\u7EB2\uFF1B\u81F3\u5C11\u4F20 path/paths \u5176\u4E00\u3002\u5927\u6587\u4EF6\u8BF7\u7528 depth\uFF08\u5C42\u7EA7\uFF09\u6216 kind\uFF08\u7C7B\u522B\u8FC7\u6EE4\uFF09\u63A7\u5236\u8F93\u51FA\u3002", {
-        ...projectProp,
+      }, [], true),
+      commandTool("Outline", "\u5217\u6587\u4EF6\u7B26\u53F7\u5927\u7EB2\uFF1B\u81F3\u5C11\u4F20 path/paths \u5176\u4E00\u3002\u5927\u6587\u4EF6\u8BF7\u7528 depth\uFF08\u5C42\u7EA7\uFF09\u6216 kind\uFF08\u7C7B\u522B\u8FC7\u6EE4\uFF09\u63A7\u5236\u8F93\u51FA\u3002\u53EF\u7701\u7565 projectId\uFF08\u81EA\u52A8\u7528\u5F53\u524D\u5DE5\u4F5C\u533A\uFF09\u3002", {
+        ...readOnlyProjectProps,
         path: nonemptySchema,
         paths: listSchema,
         depth: positiveSchema,
         kind: listSchema
-      }, ["projectId"], true),
-      commandTool("FindSymbol", "\u6309\u540D\u79F0\u5B9A\u4F4D\u7B26\u53F7\uFF1B\u5DE5\u4F5C\u533A\u5916\u7ED3\u679C\u53EA\u8BFB\u3002", {
-        ...projectProp,
+      }, [], true),
+      commandTool("FindSymbol", "\u6309\u540D\u79F0\u5B9A\u4F4D\u7B26\u53F7\uFF1B\u5DE5\u4F5C\u533A\u5916\u7ED3\u679C\u53EA\u8BFB\u3002\u53EF\u7701\u7565 projectId\uFF08\u81EA\u52A8\u7528\u5F53\u524D\u5DE5\u4F5C\u533A\uFF09\u3002", {
+        ...readOnlyProjectProps,
         name: nonemptySchema,
         kind: textSchema,
         glob: nonemptySchema,
         exact: booleanSchema,
         limit: positiveSchema,
         scope: scopeSchema
-      }, ["projectId", "name"], true),
-      commandTool("References", "\u67E5\u627E\u7B26\u53F7\u58F0\u660E\u4E0E\u8DE8\u6587\u4EF6\u5F15\u7528\uFF08\u6309 import-bound / code-lexical / dispatch-key \u7F6E\u4FE1\u5EA6\u5206\u5C42\uFF09\uFF1B\u53EF\u7528 includeTests=false\u3001path\u3001glob \u8FC7\u6EE4\u6D4B\u8BD5\u4E0E\u65E0\u5173\u76EE\u5F55\u3002", {
-        ...projectProp,
+      }, ["name"], true),
+      commandTool("References", "\u67E5\u627E\u7B26\u53F7\u58F0\u660E\u4E0E\u8DE8\u6587\u4EF6\u5F15\u7528\uFF08\u6309 import-bound / code-lexical / dispatch-key \u7F6E\u4FE1\u5EA6\u5206\u5C42\uFF09\uFF1B\u53EF\u7528 includeTests=false\u3001path\u3001glob \u8FC7\u6EE4\u6D4B\u8BD5\u4E0E\u65E0\u5173\u76EE\u5F55\u3002\u53EF\u7701\u7565 projectId\uFF08\u81EA\u52A8\u7528\u5F53\u524D\u5DE5\u4F5C\u533A\uFF09\u3002", {
+        ...readOnlyProjectProps,
         name: nonemptySchema,
         path: nonemptySchema,
         glob: nonemptySchema,
@@ -24102,13 +24171,13 @@ pf_bash(projectId, script, workdir?, timeoutMs?, maxBytes?)
         budgetMs: { ...positiveSchema, maximum: 3e4 },
         maxPerFile: { ...positiveSchema, maximum: 50 },
         scope: scopeSchema
-      }, ["projectId", "name"], true),
-      commandTool("Query", '\u5728\u53EF\u4FE1\u5DE5\u7A0B\u5185\u7EC4\u5408\u53EA\u8BFB\u67E5\u8BE2\uFF089\u539F\u8BED\uFF1Aq.files/search/read/outline/symbols/refs/graph/history/diff\uFF09\u3002code \u5FC5\u586B\u4E14\u4E3A\u53EF await \u7684\u591A\u884C JS \u51FD\u6570\u4F53\uFF0Creturn JSON \u503C\uFF08\u4E0D\u662F\u81EA\u7136\u8BED\u8A00\u641C\u7D22\uFF09\u3002q.read\u652F\u6301:M-N\u3001:head:N\u3001:tail:N\u3001#symbol\uFF1Bq.refs\u67E5\u8DE8\u6587\u4EF6\u5F15\u7528\u5206\u5C42\uFF1Bq.history\u4E0Eq.diff\u67E5\u8D26\u672C\u5386\u53F2/\u8865\u4E01\u6216\u5DE5\u4F5C\u533Agit diff\uFF1Bq.graph\u590D\u7528\u589E\u91CF\u7F13\u5B58\u63A5\u53D7"glob"\u6216{glob}\uFF0C\u53EF\u76F4\u63A5\u8BA1\u7B97\u5305/\u76EE\u5F55\u4F9D\u8D56\u77E9\u9635\u3002scope=workspace\u5728\u5DE5\u4F5C\u533A\u6839\u6C42\u503C\u3002', {
-        ...projectProp,
+      }, ["name"], true),
+      commandTool("Query", '\u5728\u53EF\u4FE1\u5DE5\u7A0B\u5185\u7EC4\u5408\u53EA\u8BFB\u67E5\u8BE2\uFF089\u539F\u8BED\uFF1Aq.files/search/read/outline/symbols/refs/graph/history/diff\uFF09\u3002code \u5FC5\u586B\u4E14\u4E3A\u53EF await \u7684\u591A\u884C JS \u51FD\u6570\u4F53\uFF0Creturn JSON \u503C\uFF08\u4E0D\u662F\u81EA\u7136\u8BED\u8A00\u641C\u7D22\uFF09\u3002q.read\u652F\u6301:M-N\u3001:head:N\u3001:tail:N\u3001#symbol\uFF1Bq.refs\u67E5\u8DE8\u6587\u4EF6\u5F15\u7528\u5206\u5C42\uFF1Bq.history\u4E0Eq.diff\u67E5\u8D26\u672C\u5386\u53F2/\u8865\u4E01\u6216\u5DE5\u4F5C\u533Agit diff\uFF1Bq.graph\u590D\u7528\u589E\u91CF\u7F13\u5B58\u63A5\u53D7"glob"\u6216{glob}\uFF0C\u53EF\u76F4\u63A5\u8BA1\u7B97\u5305/\u76EE\u5F55\u4F9D\u8D56\u77E9\u9635\u3002scope=workspace\u5728\u5DE5\u4F5C\u533A\u6839\u6C42\u503C\u3002\u53EF\u7701\u7565 projectId\uFF08\u81EA\u52A8\u7528\u5F53\u524D\u5DE5\u4F5C\u533A\uFF09\u3002', {
+        ...readOnlyProjectProps,
         code: nonemptySchema,
         timeoutMs: { ...positiveSchema, maximum: 3e4 },
         scope: scopeSchema
-      }, ["projectId", "code"], true),
+      }, ["code"], true),
       commandTool("Bash", "\u5728\u53EF\u4FE1\u53EF\u5199\u5DE5\u7A0B\u4E2D\u8FD0\u884C\u975E\u4EA4\u4E92 Bash\uFF0C\u7528\u4E8E\u6784\u5EFA\u3001\u6D4B\u8BD5\u548C\u8BCA\u65AD\u3002workdir \u662F\u8D77\u70B9\uFF0C\u4E0D\u662F\u6C99\u7BB1\uFF1B\u811A\u672C\u53EF\u5199\u76D8\u6216\u8054\u7F51\uFF0C\u4E0D\u751F\u6210 Forge \u56DE\u6EDA\u5FEB\u7167\u3002", {
         ...projectProp,
         script: nonemptySchema,
@@ -24116,13 +24185,13 @@ pf_bash(projectId, script, workdir?, timeoutMs?, maxBytes?)
         timeoutMs: { ...positiveSchema, maximum: 11e4 },
         maxBytes: { ...positiveSchema, maximum: 1024 * 1024 }
       }, ["projectId", "script"]),
-      commandTool("Trace", "JS \u524D\u7AEF / Electron \u5DE5\u7A0B\u94FE\u8DEF\u5730\u56FE\uFF08\u4E0D\u505A Java \u7B49\u5176\u4ED6\u8BED\u8A00\u65B9\u6CD5\u7EA7\u8C03\u7528\u94FE\uFF09\uFF1Btarget\u4E3Aipc:/api:/global:/page:/file:\u3002", {
-        ...projectProp,
+      commandTool("Trace", "JS \u524D\u7AEF / Electron \u5DE5\u7A0B\u94FE\u8DEF\u5730\u56FE\uFF08\u4E0D\u505A Java \u7B49\u5176\u4ED6\u8BED\u8A00\u65B9\u6CD5\u7EA7\u8C03\u7528\u94FE\uFF09\uFF1Btarget\u4E3Aipc:/api:/global:/page:/file:\u3002\u53EF\u7701\u7565 projectId\uFF08\u81EA\u52A8\u7528\u5F53\u524D\u5DE5\u4F5C\u533A\uFF09\u3002", {
+        ...readOnlyProjectProps,
         target: nonemptySchema,
         scope: scopeSchema,
         glob: nonemptySchema,
         traceMode: enumSchema("registry-assisted", "static")
-      }, ["projectId", "target"], true),
+      }, ["target"], true),
       commandTool("EditCode", "\u652F\u6301\u5355\u6587\u4EF6edits\u6570\u7EC4\u3001\u5355\u6B65\u5E73\u94FA\u4E0E\u8DE8\u6587\u4EF6files\u539F\u5B50\u4E8B\u52A1\uFF08\u5168\u6587\u4EF6\u9884\u68C0\u4E0E\u8BED\u6CD5\u6821\u9A8C\u901A\u8FC7\u624D\u540C\u6279\u6B21\u843D\u76D8\uFF0C\u4EFB\u4E00\u5931\u8D25\u96F6\u5199\u5165\uFF09\uFF1B\u652F\u6301path=file#symbol+target\uFF08\u6216edits\u9879\u5185{symbol,target,content}\uFF09\u7B26\u53F7\u7A97\u53E3\u5C40\u90E8\u66FF\u6362\uFF1Brange=body\u4FDD\u7559\u524D\u6CE8\u91CA\uFF1B\u6B67\u4E49\u7528ResolveEdit\u3002", {
         ...writeProps,
         ...syntaxProps,
@@ -24226,6 +24295,14 @@ pf_bash(projectId, script, workdir?, timeoutMs?, maxBytes?)
       "before"
     ];
     TOP_LEVEL_STEP_KEYS = Object.keys(stepFields).filter((key) => key !== "drift");
+    READONLY_INSPECT_TOOLS = /* @__PURE__ */ new Set([
+      "pf_read_code",
+      "pf_outline",
+      "pf_find_symbol",
+      "pf_references",
+      "pf_query",
+      "pf_trace"
+    ]);
   }
 });
 
@@ -24419,18 +24496,19 @@ description: \u672C\u673A\u76F4\u8FDE ProjectForge\uFF08V \u5DE5\u7A0B\uFF09\u65
 \`\`\`
 
 \u8FD4\u56DE \`{ workspace, createdWorkspace, projects, activeProjectId }\`\uFF1A
-- \u82E5 \`activeProjectId\` \u4E3A \`null\`\uFF08\u9996\u6B21\u5728\u8BE5\u76EE\u5F55\u5EFA\u5DE5\u7A0B\uFF09\uFF0C\u8C03\u7528 \`pf_create_project\`\uFF1A
+- **\u4EC5\u68B3\u7406\u903B\u8F91\uFF08\u53EA\u8BFB\u8C03\u67E5\uFF0C\u4E0D\u6253\u7B97\u5EFA\u5DE5\u7A0B\uFF09**\uFF1A\u65E0\u9700\u624B\u52A8\u521B\u5EFA\u5DE5\u7A0B\uFF0C\u76F4\u63A5\u8C03\u7528 \`pf_outline\` / \`pf_find_symbol\` / \`pf_references\` / \`pf_query\` / \`pf_read_code\` / \`pf_trace\` \u5373\u53EF\uFF08\u7701\u7565 \`projectId\` \u65F6\u4F1A\u81EA\u52A8\u590D\u7528\u6216\u521B\u5EFA\u8BE5\u5DE5\u4F5C\u533A\u4E0B\u7684\u9ED8\u8BA4\u5DE5\u7A0B\uFF09\uFF1B
+- **\u51C6\u5907\u6B63\u5F0F\u65BD\u5DE5**\uFF1A\u82E5 \`activeProjectId\` \u4E3A \`null\`\uFF0C\u8C03\u7528 \`pf_create_project\`\uFF08\u6240\u6709\u5199\u64CD\u4F5C\u5747\u4E25\u683C\u8981\u6C42\u663E\u5F0F \`projectId\`\uFF09\uFF1A
   \`\`\`json
   { "name": "\u9700\u6C42\u7B80\u8FF0", "workspace": "<workspace.alias>", "todos": ["\u6B65\u9AA41", "\u6B65\u9AA42"] }
   \`\`\`
 
 ## 2. \u5148\u9AA8\u67B6\u540E\u5207\u7247\uFF08\u7701 Token\uFF09
 
-- \`pf_outline({ projectId, path, depth?, kind? })\`\uFF1A\u67E5\u770B\u5355\u6587\u4EF6\u7B26\u53F7\u5927\u7EB2\u4E0E\u884C\u53F7\uFF1B\u5927\u6587\u4EF6\u8BF7\u4F20 \`depth: 1\` \u6216 \`kind: ["class", "method"]\` \u63A7\u5236\u8F93\u51FA\u4F53\u79EF\uFF1B
-- \`pf_find_symbol({ projectId, name, kind?, glob?, exact?, limit?, scope? })\`\uFF1A\u8DE8\u4ED3\u6309 AST \u5B9A\u4E49\u540D\u641C\u7B26\u53F7\uFF1B
-- \`pf_references({ projectId, name, path?, glob?, includeTests?, limit?, maxPerFile?, scope? })\`\uFF1A\u67E5\u8DE8\u6587\u4EF6\u58F0\u660E\u4E0E\u5F15\u7528\u5206\u5C42\uFF1B\u6392\u566A\u8BF7\u4F20 \`includeTests: false\` \u6216\u7528 \`path\`/\`glob\` \u7F29\u5C0F\u8303\u56F4\uFF1B
-- \`pf_read_code({ projectId, path, lines?, symbol?, find?, range?, context? })\`\uFF1A\u6309 \`path:M-N\` \u6216 \`path#symbol\` \u7CBE\u786E\u5207\u7247\u8BFB\u53D6\uFF0C**\u7981\u6B62\u65E0\u5DEE\u522B\u5168\u6587\u4EF6\u8BFB\u53D6**\uFF1B
-- \`pf_trace({ projectId, target, scope?, glob? })\`\uFF1A**\u4EC5\u9762\u5411 JS \u524D\u7AEF / Electron \u5DE5\u7A0B**\uFF08\`ipc:\` / \`api:\` / \`global:\` / \`page:\` / \`file:\`\uFF09\uFF0C\u4E0D\u505A Java \u7B49\u5176\u4ED6\u8BED\u8A00\u7684\u65B9\u6CD5\u7EA7\u8C03\u7528\u94FE\u3002
+- \`pf_outline({ projectId?, workspacePath?, path, depth?, kind? })\`\uFF1A\u67E5\u770B\u5355\u6587\u4EF6\u7B26\u53F7\u5927\u7EB2\u4E0E\u884C\u53F7\uFF1B\u5927\u6587\u4EF6\u8BF7\u4F20 \`depth: 1\` \u6216 \`kind: ["class", "method"]\` \u63A7\u5236\u8F93\u51FA\u4F53\u79EF\uFF1B
+- \`pf_find_symbol({ projectId?, workspacePath?, name, kind?, glob?, exact?, limit?, scope? })\`\uFF1A\u8DE8\u4ED3\u6309 AST \u5B9A\u4E49\u540D\u641C\u7B26\u53F7\uFF1B
+- \`pf_references({ projectId?, workspacePath?, name, path?, glob?, includeTests?, limit?, maxPerFile?, scope? })\`\uFF1A\u67E5\u8DE8\u6587\u4EF6\u58F0\u660E\u4E0E\u5F15\u7528\u5206\u5C42\uFF1B\u6392\u566A\u8BF7\u4F20 \`includeTests: false\` \u6216\u7528 \`path\`/\`glob\` \u7F29\u5C0F\u8303\u56F4\uFF1B
+- \`pf_read_code({ projectId?, workspacePath?, path, lines?, symbol?, find?, range?, context? })\`\uFF1A\u6309 \`path:M-N\` \u6216 \`path#symbol\` \u7CBE\u786E\u5207\u7247\u8BFB\u53D6\uFF0C**\u7981\u6B62\u65E0\u5DEE\u522B\u5168\u6587\u4EF6\u8BFB\u53D6**\uFF1B
+- \`pf_trace({ projectId?, workspacePath?, target, scope?, glob? })\`\uFF1A**\u4EC5\u9762\u5411 JS \u524D\u7AEF / Electron \u5DE5\u7A0B**\uFF08\`ipc:\` / \`api:\` / \`global:\` / \`page:\` / \`file:\`\uFF09\uFF0C\u4E0D\u505A Java \u7B49\u5176\u4ED6\u8BED\u8A00\u7684\u65B9\u6CD5\u7EA7\u8C03\u7528\u94FE\u3002
 
 ## 3. \u7EC4\u5408\u53EA\u8BFB\u67E5\u8BE2\u4E0E\u67B6\u6784\u89C6\u56FE\uFF08\`pf_query\`\uFF09
 
@@ -24475,7 +24553,7 @@ return { totalFiles: g.files.length, matrix };
 
 ## \u65BD\u5DE5\u6D41\u7A0B
 1. **\u5BF9\u9F50\u5DE5\u4F5C\u533A**\uFF1A\u5148\u8C03\u7528 \`pf_ensure_workspace({ path: "<\u76EE\u6807\u4ED3\u5E93\u7EDD\u5BF9\u8DEF\u5F84>" })\`\uFF08\u5FC5\u987B\u663E\u5F0F\u4F20 \`path\`\uFF0C\u4E0D\u8981\u4F9D\u8D56 MCP \u8FDB\u7A0B \`cwd\`\uFF09\uFF0C\u83B7\u53D6 \`workspace\` \u4E0E \`activeProjectId\`\u3002
-2. **\u7ACB\u9879**\uFF1A\u82E5 \`activeProjectId\` \u4E3A\u7A7A\uFF0C\u7528 \`pf_create_project({ name, workspace, todos })\` \u521B\u5EFA\u5DE5\u7A0B\u3002
+2. **\u6309\u9700\u7ACB\u9879**\uFF1A\u4EC5\u68B3\u7406\u4EE3\u7801\u903B\u8F91\u65F6\u53EF\u8DF3\u8FC7\u7ACB\u9879\uFF0C6 \u4E2A\u53EA\u8BFB\u5DE5\u5177\uFF08\`pf_outline\` / \`pf_find_symbol\` / \`pf_references\` / \`pf_query\` / \`pf_read_code\` / \`pf_trace\`\uFF09\u5747\u652F\u6301\u7701\u7565 \`projectId\`\uFF1B\u51C6\u5907\u52A8\u624B\u6539\u4EE3\u7801\u65F6\u518D\u901A\u8FC7 \`pf_create_project\` \u521B\u5EFA\u6B63\u5F0F\u5DE5\u7A0B\u3002
 3. **\u5148\u9AA8\u67B6\u540E\u5207\u7247**\uFF1A\u7528 \`pf_outline\`\uFF08\u5927\u6587\u4EF6\u52A0 \`depth\`/\`kind\`\uFF09\u3001\`pf_find_symbol\`\u3001\`pf_references\`\uFF08\u53EF\u52A0 \`includeTests: false\`\uFF09\u6216 \`pf_query\`\uFF08JS \u811A\u672C 9 \u539F\u8BED\uFF0C\u542B \`q.graph()\`\uFF09\u5B9A\u4F4D\uFF0C\u518D\u7528 \`pf_read_code\` \u6309\u884C/\u7B26\u53F7\u5207\u7247\u8BFB\u53D6\u3002\`pf_trace\` \u4EC5\u7528\u4E8E JS/Electron \u94FE\u8DEF\u5730\u56FE\u3002
 4. **\u539F\u5B50\u7F16\u8F91\u4E0E\u56DE\u9000**\uFF1A\u7528 \`pf_edit_code\`\uFF08\`edits\` / \`files\` / \`symbol\` + \`expect\`/\`drift\`\uFF09\u4FEE\u6539\uFF0C\u6B67\u4E49\u7528 \`pf_resolve_edit\`\uFF1B\u6539\u504F\u7528 \`pf_get_node_diff\` / \`pf_rollback\` \u56DE\u9000\u3002
 5. **\u8BD5\u8DD1\u4E0E\u9A8C\u6536**\uFF1A\u5355\u51FD\u6570/\u5355\u6D4B\u4F18\u5148 \`pf_eval_symbol\`\uFF0C\u5168\u91CF\u6784\u5EFA\u6D4B\u8BD5\u7528 \`pf_bash\`\uFF1B\u5B8C\u6210\u540E \`pf_update_todos\` \u5E76 \`pf_submit_report\`\u3002

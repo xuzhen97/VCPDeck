@@ -116,7 +116,9 @@ describe("projectforge local stdio MCP (aligned with upstream VCPChat mcpbridge)
 
 		// 关键工具强类型 Schema 校验
 		const queryTool = tools.find((t) => t.name === "pf_query");
-		expect(queryTool?.inputSchema.required).toEqual(["projectId", "code"]);
+		expect(queryTool?.inputSchema.required).toEqual(["code"]);
+		const editTool = tools.find((t) => t.name === "pf_edit_code");
+		expect(editTool?.inputSchema.required).toEqual(["projectId", "reason"]);
 		const ensureTool = tools.find((t) => t.name === "pf_ensure_workspace");
 		expect(ensureTool?.inputSchema.required).toEqual(["path"]);
 		const todosTool = tools.find((t) => t.name === "pf_update_todos");
@@ -237,7 +239,7 @@ describe("projectforge local stdio MCP (aligned with upstream VCPChat mcpbridge)
 				?.text,
 		).toContain("add/done/doing/pending/blocked/remove");
 
-		// pf_query 缺 code 时直接提示必填 code
+		// pf_query 缺 code 时直接提示必填 code（projectId 对只读工具可选）
 		const badQuery = await handleLocalProjectForgeMcpRequest(
 			{
 				jsonrpc: "2.0",
@@ -252,6 +254,25 @@ describe("projectforge local stdio MCP (aligned with upstream VCPChat mcpbridge)
 			(badQuery?.result as { content?: Array<{ text: string }> })?.content?.[0]
 				?.text,
 		).toContain('"code"');
+
+		// 写操作 pf_edit_code 仍严格要求 projectId
+		const missingEditProject = await handleLocalProjectForgeMcpRequest(
+			{
+				jsonrpc: "2.0",
+				id: 14,
+				method: "tools/call",
+				params: {
+					name: "pf_edit_code",
+					arguments: { path: "src/a.ts", reason: "test", target: "a", replace: "b" },
+				},
+			},
+			opts,
+		);
+		expect((missingEditProject?.result as { isError?: boolean })?.isError).toBe(true);
+		expect(
+			(missingEditProject?.result as { content?: Array<{ text: string }> })
+				?.content?.[0]?.text,
+		).toContain('"projectId"');
 
 		// 调用旧聚合工具名给出明确迁移提示
 		const legacyCall = await handleLocalProjectForgeMcpRequest(
@@ -364,5 +385,129 @@ describe("projectforge local stdio MCP (aligned with upstream VCPChat mcpbridge)
 			"UpsertWorkspace",
 			"ListProjects",
 		]);
+	});
+
+	it("auto-resolves or creates default project for read-only inspection without projectId", async () => {
+		const commands: Array<{ command: string; params: Record<string, unknown> }> =
+			[];
+		let projectsInDb: Array<Record<string, unknown>> = [];
+		const server = createServer(async (req, res) => {
+			const chunks: Buffer[] = [];
+			for await (const chunk of req) chunks.push(chunk as Buffer);
+			const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+				command: string;
+				params: Record<string, unknown>;
+			};
+			commands.push(body);
+			res.setHeader("content-type", "application/json");
+			if (body.command === "ListWorkspaces") {
+				res.end(
+					JSON.stringify({
+						ok: true,
+						data: {
+							workspaces: [
+								{
+									id: "ws_1",
+									alias: "demo-repo",
+									path: "D:\\work\\demo-repo",
+									enabled: true,
+									active: true,
+								},
+							],
+						},
+					}),
+				);
+				return;
+			}
+			if (body.command === "ListProjects") {
+				res.end(JSON.stringify({ ok: true, data: { projects: projectsInDb } }));
+				return;
+			}
+			if (body.command === "CreateProject") {
+				const created = {
+					id: "p_auto_1",
+					name: body.params.name,
+					workspace_id: "ws_1",
+					status: "active",
+				};
+				projectsInDb = [created];
+				res.end(JSON.stringify({ ok: true, data: { project: created } }));
+				return;
+			}
+			if (body.command === "Outline" || body.command === "ReadCode") {
+				res.end(
+					JSON.stringify({
+						ok: true,
+						data: {
+							content: [
+								{
+									type: "text",
+									text: `${body.command}:${String(body.params.projectId)}`,
+								},
+							],
+						},
+					}),
+				);
+				return;
+			}
+			res.statusCode = 404;
+			res.end();
+		});
+		await new Promise<void>((resolve) =>
+			server.listen(0, "127.0.0.1", () => resolve()),
+		);
+		closers.push(
+			() => new Promise<void>((resolve) => server.close(() => resolve())),
+		);
+		const addr = server.address();
+		const port = typeof addr === "object" && addr ? addr.port : 0;
+		const opts = {
+			baseUrl: `http://127.0.0.1:${port}`,
+			token: "vcp_pf_mcp_test_token_1234567890",
+		};
+
+		// 1. 首次无 projectId 调 pf_outline：自动创建默认工程并透传 projectId
+		const outlineResp = await handleLocalProjectForgeMcpRequest(
+			{
+				jsonrpc: "2.0",
+				id: 1,
+				method: "tools/call",
+				params: {
+					name: "pf_outline",
+					arguments: { path: "src/index.ts" },
+				},
+			},
+			opts,
+		);
+		expect(
+			(outlineResp?.result as { content?: Array<{ text: string }> })?.content?.[0]
+				?.text,
+		).toBe("Outline:p_auto_1");
+
+		// 2. 再次无 projectId 并传 workspacePath 调 pf_read_code：复用已有工程，且不透传 workspacePath
+		const readResp = await handleLocalProjectForgeMcpRequest(
+			{
+				jsonrpc: "2.0",
+				id: 2,
+				method: "tools/call",
+				params: {
+					name: "pf_read_code",
+					arguments: {
+						workspacePath: "D:\\work\\demo-repo",
+						path: "src/index.ts:1-20",
+					},
+				},
+			},
+			opts,
+		);
+		expect(
+			(readResp?.result as { content?: Array<{ text: string }> })?.content?.[0]
+				?.text,
+		).toBe("ReadCode:p_auto_1");
+		const readCall = commands.find((c) => c.command === "ReadCode");
+		expect(readCall?.params).toEqual({
+			projectId: "p_auto_1",
+			path: "src/index.ts:1-20",
+		});
 	});
 });

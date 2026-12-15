@@ -30,18 +30,19 @@ description: 本机直连 ProjectForge（V 工程）施工指南（适用于 agy
 \`\`\`
 
 返回 \`{ workspace, createdWorkspace, projects, activeProjectId }\`：
-- 若 \`activeProjectId\` 为 \`null\`（首次在该目录建工程），调用 \`pf_create_project\`：
+- **仅梳理逻辑（只读调查，不打算建工程）**：无需手动创建工程，直接调用 \`pf_outline\` / \`pf_find_symbol\` / \`pf_references\` / \`pf_query\` / \`pf_read_code\` / \`pf_trace\` 即可（省略 \`projectId\` 时会自动复用或创建该工作区下的默认工程）；
+- **准备正式施工**：若 \`activeProjectId\` 为 \`null\`，调用 \`pf_create_project\`（所有写操作均严格要求显式 \`projectId\`）：
   \`\`\`json
   { "name": "需求简述", "workspace": "<workspace.alias>", "todos": ["步骤1", "步骤2"] }
   \`\`\`
 
 ## 2. 先骨架后切片（省 Token）
 
-- \`pf_outline({ projectId, path, depth?, kind? })\`：查看单文件符号大纲与行号；大文件请传 \`depth: 1\` 或 \`kind: ["class", "method"]\` 控制输出体积；
-- \`pf_find_symbol({ projectId, name, kind?, glob?, exact?, limit?, scope? })\`：跨仓按 AST 定义名搜符号；
-- \`pf_references({ projectId, name, path?, glob?, includeTests?, limit?, maxPerFile?, scope? })\`：查跨文件声明与引用分层；排噪请传 \`includeTests: false\` 或用 \`path\`/\`glob\` 缩小范围；
-- \`pf_read_code({ projectId, path, lines?, symbol?, find?, range?, context? })\`：按 \`path:M-N\` 或 \`path#symbol\` 精确切片读取，**禁止无差别全文件读取**；
-- \`pf_trace({ projectId, target, scope?, glob? })\`：**仅面向 JS 前端 / Electron 工程**（\`ipc:\` / \`api:\` / \`global:\` / \`page:\` / \`file:\`），不做 Java 等其他语言的方法级调用链。
+- \`pf_outline({ projectId?, workspacePath?, path, depth?, kind? })\`：查看单文件符号大纲与行号；大文件请传 \`depth: 1\` 或 \`kind: ["class", "method"]\` 控制输出体积；
+- \`pf_find_symbol({ projectId?, workspacePath?, name, kind?, glob?, exact?, limit?, scope? })\`：跨仓按 AST 定义名搜符号；
+- \`pf_references({ projectId?, workspacePath?, name, path?, glob?, includeTests?, limit?, maxPerFile?, scope? })\`：查跨文件声明与引用分层；排噪请传 \`includeTests: false\` 或用 \`path\`/\`glob\` 缩小范围；
+- \`pf_read_code({ projectId?, workspacePath?, path, lines?, symbol?, find?, range?, context? })\`：按 \`path:M-N\` 或 \`path#symbol\` 精确切片读取，**禁止无差别全文件读取**；
+- \`pf_trace({ projectId?, workspacePath?, target, scope?, glob? })\`：**仅面向 JS 前端 / Electron 工程**（\`ipc:\` / \`api:\` / \`global:\` / \`page:\` / \`file:\`），不做 Java 等其他语言的方法级调用链。
 
 ## 3. 组合只读查询与架构视图（\`pf_query\`）
 
@@ -87,7 +88,7 @@ export const PROJECTFORGE_LOCAL_RULE_MD = `# 本机 ProjectForge（V 工程）�
 
 ## 施工流程
 1. **对齐工作区**：先调用 \`pf_ensure_workspace({ path: "<目标仓库绝对路径>" })\`（必须显式传 \`path\`，不要依赖 MCP 进程 \`cwd\`），获取 \`workspace\` 与 \`activeProjectId\`。
-2. **立项**：若 \`activeProjectId\` 为空，用 \`pf_create_project({ name, workspace, todos })\` 创建工程。
+2. **按需立项**：仅梳理代码逻辑时可跳过立项，6 个只读工具（\`pf_outline\` / \`pf_find_symbol\` / \`pf_references\` / \`pf_query\` / \`pf_read_code\` / \`pf_trace\`）均支持省略 \`projectId\`；准备动手改代码时再通过 \`pf_create_project\` 创建正式工程。
 3. **先骨架后切片**：用 \`pf_outline\`（大文件加 \`depth\`/\`kind\`）、\`pf_find_symbol\`、\`pf_references\`（可加 \`includeTests: false\`）或 \`pf_query\`（JS 脚本 9 原语，含 \`q.graph()\`）定位，再用 \`pf_read_code\` 按行/符号切片读取。\`pf_trace\` 仅用于 JS/Electron 链路地图。
 4. **原子编辑与回退**：用 \`pf_edit_code\`（\`edits\` / \`files\` / \`symbol\` + \`expect\`/\`drift\`）修改，歧义用 \`pf_resolve_edit\`；改偏用 \`pf_get_node_diff\` / \`pf_rollback\` 回退。
 5. **试跑与验收**：单函数/单测优先 \`pf_eval_symbol\`，全量构建测试用 \`pf_bash\`；完成后 \`pf_update_todos\` 并 \`pf_submit_report\`。
