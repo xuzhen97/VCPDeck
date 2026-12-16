@@ -19,7 +19,9 @@ description: 本机直连 ProjectForge（V 工程）施工指南（适用于 agy
 
 本机已通过 \`vcpdeck-client\` 在 \`127.0.0.1:28765\` 提供直连 ProjectForge 服务，经 \`vcpdeck pf mcp\`（独立强类型 \`pf_*\` 工具，与上游 VCPChat \`mcpbridge\` 契约一致）调用，**不经 Server 中转、断网可用**。
 
-直接调用 \`pf_*\` 工具并传入顶层 JSON 参数，无需 \`command\`/\`params\` 包装。
+参数使用顶层 JSON 传入 \`pf_*\` 工具，无需 \`command\`/\`params\` 包装。**调用入口以当前宿主为准**：
+- **直挂 MCP 宿主**（工具已在顶层列表暴露，如 VCPChat / 关闭按需加载的宿主）：直接调用 \`pf_*\` 或 \`mcp__<server>__pf_*\`；
+- **延迟 / 按需加载宿主**：工具被隐藏或标记为 Lazy 时，**禁止硬调直调工具名**，必须走宿主代理入口——例如 **agy** 读 schema 后走 \`call_mcp_tool({ ServerName: "vcpdeck-pf-local", ToolName: "pf_*", Arguments: {...} })\`，**DSH** 开启 \`on-demand MCP tools\` 时走 \`mcp_execute_tool\`。
 
 ## 1. 对齐工作区与工程（开局第一步）
 
@@ -87,6 +89,7 @@ export const PROJECTFORGE_LOCAL_RULE_MD = `# 本机 ProjectForge（V 工程）�
 - 用户明确要求使用「V 工程」或 \`ProjectForge\`。
 
 ## 施工流程
+0. **遵循宿主调用方式**：直挂 MCP 宿主可直接调用 \`pf_*\`；延迟/按需加载宿主（如 agy 的 Lazy 工具走 \`call_mcp_tool\`、DSH 开启 \`on-demand MCP tools\` 时走 \`mcp_execute_tool\`）须走宿主代理入口，勿硬调被隐藏的直调工具名。
 1. **对齐工作区**：先调用 \`pf_ensure_workspace({ path: "<目标仓库绝对路径>" })\`（必须显式传 \`path\`，不要依赖 MCP 进程 \`cwd\`），获取 \`workspace\` 与 \`activeProjectId\`。
 2. **按需立项**：仅梳理代码逻辑时可跳过立项，6 个只读工具（\`pf_outline\` / \`pf_find_symbol\` / \`pf_references\` / \`pf_query\` / \`pf_read_code\` / \`pf_trace\`）均支持省略 \`projectId\`；准备动手改代码时再通过 \`pf_create_project\` 创建正式工程。
 3. **先骨架后切片**：用 \`pf_outline\`（大文件加 \`depth\`/\`kind\`）、\`pf_find_symbol\`、\`pf_references\`（可加 \`includeTests: false\`）或 \`pf_query\`（JS 脚本 9 原语，含 \`q.graph()\`）定位，再用 \`pf_read_code\` 按行/符号切片读取。\`pf_trace\` 仅用于 JS/Electron 链路地图。

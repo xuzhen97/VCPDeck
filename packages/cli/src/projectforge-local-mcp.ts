@@ -17,7 +17,7 @@ export const PROJECTFORGE_PROMPT_URI = "projectforge://instructions/development"
 const LOCAL_MCP_INSTRUCTIONS = [
 	"本机 ProjectForge（V 工程）直连服务，与上游 VCPChat ProjectForge MCP 契约对齐，无需 VCPDeck Server 中转。",
 	"调用规则：",
-	"1. 直接调用独立的 `pf_*` 强类型工具并传入顶层 JSON 参数（不再使用 `command`/`params` 二次包装）。",
+	"1. 工具契约：使用独立强类型 `pf_*` 工具并传入顶层 JSON 参数（不再使用 `command`/`params` 二次包装）。调用入口遵循当前宿主机制：直挂 MCP 时直接调用 `pf_*` / `mcp__<server>__pf_*`；按需/延迟加载宿主（如 agy 的 Lazy 工具走 `call_mcp_tool`，DSH 开启 on-demand MCP tools 时走 `mcp_execute_tool`）务必通过宿主代理入口调度，切勿硬调未暴露或被隐藏的直调工具名。",
 	"2. 对齐工作区：先调用 `pf_ensure_workspace({ path: '<仓库绝对路径>' })`（必须显式传项目绝对路径，避免落到宿主进程 cwd），获取 `workspace.id` 与 `activeProjectId`。",
 	"3. 只读梳理逻辑免立项：仅做代码阅读与逻辑调查时，6 个只读工具（`pf_read_code` / `pf_outline` / `pf_find_symbol` / `pf_references` / `pf_query` / `pf_trace`）可省略 `projectId`（自动复用当前激活工作区的默认工程，没有则自动创建）；也可传 `workspacePath` 指定仓库。",
 	"4. 正式施工立项：准备修改代码、记 Todo 或交报告前，若无对应工程请调用 `pf_create_project({ name, workspace, todos })` 取得 `projectId`；所有写操作仍严格要求显式传 `projectId`。",
@@ -34,7 +34,7 @@ export const PROJECTFORGE_DEVELOPMENT_PROMPT = `# ProjectForge 本机直连开�
 
 ## 调用与工程边界
 
-- ProjectForge 是本机直连 MCP 工具集（与上游 VCPChat \`mcpbridge\` 契约一致）。直接调用 \`pf_*\` 工具并传入 JSON 参数，不需要外层 \`command\` / \`params\` 封装。工具名是原命令的 snake_case 加 \`pf_\` 前缀；参数保留原 camelCase 字段名。
+- ProjectForge 是本机直连 MCP 工具集（与上游 VCPChat \`mcpbridge\` 契约一致），传入顶层 JSON 参数即可，不需要外层 \`command\` / \`params\` 封装。工具名是原命令的 snake_case 加 \`pf_\` 前缀；参数保留原 camelCase 字段名。调用入口遵循当前宿主机制：直挂宿主直接调用，按需/延迟加载宿主（如 agy 走 \`call_mcp_tool\`、DSH 走 \`mcp_execute_tool\`）须经宿主代理入口执行，勿硬调被隐藏的直调工具名。
 - 开局第一步必须显式传入目标仓库绝对路径调用 \`pf_ensure_workspace({ path })\`（MCP 子进程 \`cwd\` 通常是宿主状态目录而非项目根，切勿省略 \`path\`），获取 \`workspace\` 与 \`activeProjectId\`。
 - 文件路径以工程根为基准；\`workspace\` 是登记的别名或 ID，\`dir\` 是工作区内的工程子目录。不得绕过工程和工作区写入边界；\`scope=workspace\` 找到的工程外结果只读。
 - 工程源码的定位、读取、创建、编辑、移动、删除及回退主用 \`pf_*\`，以保留快照、原因和施工历史。

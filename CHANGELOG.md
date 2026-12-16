@@ -2,6 +2,12 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本采用[语义化版本](https://semver.org/lang/zh-CN/)。日期 `YYYY-MM-DD`。
 
+## [Unreleased]
+
+### Fixed
+
+- `@vcpdeck/cli`（[`projectforge-local-mcp.ts`](packages/cli/src/projectforge-local-mcp.ts)、[`projectforge-setup.ts`](packages/cli/src/projectforge-setup.ts)）：调整 `vcpdeck-pf-local` MCP 指令、开发指南与 `projectforge-local` Skill/Rule 模板，区分参数契约与宿主调用入口，兼容按需/延迟加载宿主（如 agy 的 `call_mcp_tool`、DSH 开启 `on-demand MCP tools` 时的 `mcp_execute_tool`），避免代理直调被隐藏的 `pf_*` 工具名导致拦截报错。
+
 ## [0.44.0] - 2026-12-14
 
 ### Changed
