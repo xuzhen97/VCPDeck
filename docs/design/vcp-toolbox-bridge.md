@@ -318,7 +318,7 @@ VCPDeck 将原单机运行在 Electron / VCPChat 中的 ProjectForge（V 工程�
 1. **Tree-sitter + 几何拱形双引擎解析（[lang.rs](../../packages/projectforge-runtime/native/src/lang.rs)、[symbols.rs](../../packages/projectforge-runtime/native/src/symbols.rs)、[geo.rs](../../packages/projectforge-runtime/native/src/geo.rs)）**：
    - **Tree-sitter 主路径**：支持 JS / TS / TSX / Python / Rust / C / C++ / Go / Java / C# / Lua / Vue SFC（`sfc.rs` 原位剥壳保留真实行列）12 种语言，提取 `start..=end` 并向上吸收紧邻注释与装饰器得到 `full_start`。
    - **几何拱形引擎（`geo.rs`）**：脱离 grammar，单趟字节流扫描每行「缩进深度账 + 括号/冒号账」并输出 `Green` / `Yellow` / `Red` 三档置信度，覆盖 `.sh` / `.ps1` / `.wgsl` / `.zig` / `.svelte` 等无 grammar 语言，并在文件存在语法破损（`has_error`）时补救块边界。
-   - **按符号切片读取**：Agent 先用 `Outline` / `FindSymbol` 拿轻量骨架，再按 `ReadCode` 只读目标区间与快照哈希，避免整文件反复读取造成 Token 膨胀。
+   - **先骨架后高效读取**：Agent 先用 `Outline` / `FindSymbol` 拿轻量骨架；随后对 ≤ 600 行核心文件直接用 `ReadCode` 一次读完（或通过 `paths` 批量打包），仅 > 600 行大文件按符号或大段读取，避免整仓盲读与百行碎切。
 2. **跨语言 Facts + Electron 全链路图谱（[facts/mod.rs](../../packages/projectforge-runtime/native/src/facts/mod.rs)、[linkGraph.js](../../packages/projectforge-runtime/src/engine/linkGraph.js)）**：
    - Rust `facts` 在解析阶段同步提取导入导出、IPC 注册/调用/推送、`exposeInMainWorld`、`bridgeAliases`、HTML `<script>` 加载顺序及 `binary/`（ELF / PE / WASM / 香农熵）事实；Node 侧在隔离子进程中读取 `preloads/core/registry.js` API 声明后装配模块 / 页面 / IPC / 全局四张图，使 `Trace` 可直通前后端全链路依赖。
 3. **四级证据链编辑 + 歧义票据 + 漂移重锚（[edit.rs](../../packages/projectforge-runtime/native/src/edit.rs)、[elision.rs](../../packages/projectforge-runtime/native/src/elision.rs)）**：
@@ -357,7 +357,7 @@ VCPDeck 将原单机运行在 Electron / VCPChat 中的 ProjectForge（V 工程�
 
 ## 2. 分布式 V 工程（ProjectForge）施工纪律
 1. **立项与 Todo 驱动**：多文件改造或正式需求交付前，先调用 `pf_workspaces` 核对工作区白名单，再用 `pf_projects(ListIndex / CreateProject)` 绑定或创建工程并维护 Todo；每完成一步及时 `UpdateTodos`（传 `done: [seq]` / `doing: [seq]`）。
-2. **先骨架后切片（省 Token）**：定位代码优先使用 `pf_inspect`：先 `Outline` / `FindSymbol` / `References` / `Trace` 锁定符号边界与全链路依赖，再用 `ReadCode` 按行号/符号切片读取，**禁止无差别整文件全量读取**。
+2. **先骨架后高效读取（禁止百行碎切）**：定位代码优先使用 `pf_inspect`：先 `Outline` / `FindSymbol` / `References` / `Trace` 锁定符号边界与全链路依赖；随后对 ≤ 600 行或需通读的核心文件直接一次读完（`ReadCode` 不传 `lines`），严禁把几百行文件拆成 80–150 行连续翻页；仅 > 600 行大文件按行号/符号大段读取，多文件优先传 `paths` 一次打包。
 3. **原子编辑与消歧（防盲改）**：优先使用 `pf_edit(EditCode)`（支持 `symbol` 定位、`expect`+`drift` 防行号漂移及 `...` 省略号块）；若返回多候选歧义票据，禁止盲目重写，核对 `scope` 与行号后通过 `ResolveEdit` 传 `pick` + `expectedHash` 确认提交；每次变更尽量填写简洁 `reason`。
 4. **原位试跑与节点级回退**：单函数/既有测试验证优先 `pf_run(EvalSymbol)`；完整构建与测试使用 `Bash`（单步超时上限 `180_000` ms，长耗时后台任务用日志落盘 + 轮询，勿用超长 `sleep`）；若改偏需撤销，优先 `pf_history(GetNodeDiff / Rollback)` 按节点回退。
 5. **验收门禁**：全部验证通过后调用 `SubmitReport` 将工程推进至 `review`；**未经用户明确确认验收通过，不得擅自标记为 `accepted`**。

@@ -115,7 +115,7 @@ Tab 补全：`vcpdeck completions bash` 追加到 `~/.bashrc`，或 `vcpdeck com
 
    - Linux / macOS 路径示例：`"/home/<user>/.vcpdeck/bin/vcpdeck.cjs"`；Windows 路径示例：`"C:\\Users\\<user>\\.vcpdeck\\bin\\vcpdeck.cjs"`。
    - 若 `vcpdeck` 已在 `PATH` 且当前环境已注入 `VCPDECK_PF_LOCAL_TOKEN`（或 Client 以当前普通用户运行），可简化为 `"command": "vcpdeck", "args": ["pf", "mcp"]` 并省略 `env`。
-   - 宿主启动后调用 `pf_local_ensure_workspace`（IDE 传入当前工作区路径，终端宿主可省略 `path` 默认取 `cwd`）即可自动对齐工作目录与工程。
+   - 宿主启动后显式传入仓库绝对路径调用 `pf_ensure_workspace({ path: "<目标仓库绝对路径>" })` 即可对齐并激活工作区；6 个只读工具（`pf_read_code` / `pf_outline` / `pf_find_symbol` / `pf_references` / `pf_query` / `pf_trace`）支持省略 `projectId` 直接按工作区只读执行（不创建隐式空壳工程），≤ 600 行核心文件建议直接一次读完避免百行碎切。
 
 3. **常用直连命令**：
    - `vcpdeck pf local-token [--reveal | set <token> | rotate | health]`
