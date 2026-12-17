@@ -21,7 +21,7 @@ const LOCAL_MCP_INSTRUCTIONS = [
 	"2. 对齐工作区：先调用 `pf_ensure_workspace({ path: '<仓库绝对路径>' })`（必须显式传项目绝对路径，避免落到宿主进程 cwd），获取 `workspace.id` 与 `activeProjectId`。",
 	"3. 只读梳理逻辑免立项：仅做代码阅读与逻辑调查时，6 个只读工具（`pf_read_code` / `pf_outline` / `pf_find_symbol` / `pf_references` / `pf_query` / `pf_trace`）可省略 `projectId`（直接按当前激活工作区、显式 `workspace` 或 `workspacePath` 只读执行，**不会**自动创建工程）；仅 `q.history` / `q.diff` 依赖工程账本需传 `projectId`。",
 	"4. 正式施工立项：准备修改代码、记 Todo 或交报告前，若无对应工程请调用 `pf_create_project({ name, workspace, todos })` 取得 `projectId`；所有写操作仍严格要求显式传 `projectId`。",
-	"5. 先骨架后切片：用 `pf_outline` / `pf_find_symbol` / `pf_references` / `pf_query` 定位，再用 `pf_read_code` 按行或 `path#symbol` 精确切片读取。",
+	"5. 先骨架后高效读取（禁止百行碎切）：先用 `pf_outline` / `pf_find_symbol` / `pf_references` / `pf_query` 定位；对 ≤ 600 行或需通读的核心文件直接整文件一次读取（`pf_read_code({ path })` 不传 `lines`），严禁把几百行文件拆成 80–150 行多轮翻页；仅 > 600 行大文件用 `path#symbol` 或 300–500 行大段切片。多文件读取优先用 `pf_read_code({ paths: [...] })` 一次打包（最多 20 个），`pf_ensure_workspace` 对齐后可省略 `workspacePath`。",
 	"6. 组合只读调查与架构依赖矩阵：用 `pf_query({ code })`（`code` 为可 `await` 的 JS 函数体，支持 `q.files/search/read/outline/symbols/refs/graph/history/diff` 九原语，`q.graph()` 可直接算模块/包依赖矩阵）。",
 	"7. `pf_trace` 仅用于 JS 前端 / Electron 工程的 `ipc:/api:/global:/page:/file:` 链路地图，不做 Java 等其他语言的方法级调用链。",
 	"8. 原子编辑与回退：用 `pf_edit_code`（支持 `edits` 数组、`files` 跨文件事务、`symbol` 窗口、`expect`+`drift`），歧义用 `pf_resolve_edit`，回退用 `pf_get_node_diff` / `pf_rollback`。",
@@ -72,6 +72,7 @@ pf_query(projectId, code, timeoutMs?, scope?)
 \`\`\`
 
 - \`path=src/file.js:40-80\` 按行读取；\`path=src/file.js#Store.put\` 或 \`path\` 配合 \`symbol\` 按符号读取。\`lines=head:N|tail:N|M-N|N\`；默认带行号，\`showLine=false\` 关闭。
+- **高效读取纪律（适用于所有宿主）**：≤ 600 行的目标文件或需通读的核心模块请直接传 \`path\`（不带 \`lines\`）一次读完，禁止拆成 80–150 行连续翻页浪费轮次；仅 > 600 行大文件结合 \`pf_outline\` 使用 \`path#symbol\` 或 300–500 行大段读取；多文件调查优先传 \`paths\` 数组一次打包（最多 20 个文件 / 30 MB）；已通过 \`pf_ensure_workspace\` 对齐后可省略 \`workspacePath\`。
 - \`pf_outline\` 面对大文件时请配合 \`depth\`（如 \`depth=1\`）或 \`kind\`（如 \`["class","method"]\`）缩小输出。
 - \`pf_references\` 可传 \`includeTests=false\`、\`path\`、\`glob\` 过滤测试类与无关目录，按 \`import-bound / code-lexical / dispatch-key\` 置信度分层。
 - \`pf_trace\` 面向 JS 前端 / Electron 工程的链路地图，\`target\` 支持 \`ipc:通道\`、\`api:preloadAPI\`、\`global:名称\`、\`page:页面.html\`、\`file:相对路径\`；不做 Java/Python/Rust 等语言的方法级调用链。
@@ -484,7 +485,7 @@ export const LOCAL_TOOLS: McpToolDef[] = [
 	),
 	commandTool(
 		"ReadCode",
-		"读文件/多模态；path支持:M-N或#符号；find搜索；lines支持head:N/tail:N/M-N；至少传 path/paths/glob 其一。可省略 projectId（自动用当前工作区）。",
+		"读文件/多模态（单批最多 20 文件 / 30MB）；path支持:M-N或#符号；支持 paths 数组一次打包多文件。≤600行文件请直接传 path 一次读完，勿拆成80–150行多轮翻页；>600行大文件再按 #符号 或 300–500 行大段切片。可省略 projectId（按激活工作区只读，不建隐式工程）。",
 		{
 			...readOnlyProjectProps,
 			path: nonemptySchema,
@@ -504,7 +505,7 @@ export const LOCAL_TOOLS: McpToolDef[] = [
 	),
 	commandTool(
 		"Outline",
-		"列文件符号大纲；至少传 path/paths 其一。大文件请用 depth（层级）或 kind（类别过滤）控制输出。可省略 projectId（自动用当前工作区）。",
+		"列文件符号大纲；至少传 path/paths 其一。大文件请用 depth（层级）或 kind（类别过滤）控制输出。可省略 projectId（按激活工作区只读，不建隐式工程）。",
 		{
 			...readOnlyProjectProps,
 			path: nonemptySchema,
@@ -517,7 +518,7 @@ export const LOCAL_TOOLS: McpToolDef[] = [
 	),
 	commandTool(
 		"FindSymbol",
-		"按名称定位符号；工作区外结果只读。可省略 projectId（自动用当前工作区）。",
+		"按名称定位符号；工作区外结果只读。可省略 projectId（按激活工作区只读，不建隐式工程）。",
 		{
 			...readOnlyProjectProps,
 			name: nonemptySchema,
@@ -532,7 +533,7 @@ export const LOCAL_TOOLS: McpToolDef[] = [
 	),
 	commandTool(
 		"References",
-		"查找符号声明与跨文件引用（按 import-bound / code-lexical / dispatch-key 置信度分层）；可用 includeTests=false、path、glob 过滤测试与无关目录。可省略 projectId（自动用当前工作区）。",
+		"查找符号声明与跨文件引用（按 import-bound / code-lexical / dispatch-key 置信度分层）；可用 includeTests=false、path、glob 过滤测试与无关目录。可省略 projectId（按激活工作区只读，不建隐式工程）。",
 		{
 			...readOnlyProjectProps,
 			name: nonemptySchema,
@@ -573,7 +574,7 @@ export const LOCAL_TOOLS: McpToolDef[] = [
 	),
 	commandTool(
 		"Trace",
-		"JS 前端 / Electron 工程链路地图（不做 Java 等其他语言方法级调用链）；target为ipc:/api:/global:/page:/file:。可省略 projectId（自动用当前工作区）。",
+		"JS 前端 / Electron 工程链路地图（不做 Java 等其他语言方法级调用链）；target为ipc:/api:/global:/page:/file:。可省略 projectId（按激活工作区只读，不建隐式工程）。",
 		{
 			...readOnlyProjectProps,
 			target: nonemptySchema,
@@ -1180,11 +1181,11 @@ function extractCreatedProject(raw: unknown): Record<string, unknown> | null {
 	return null;
 }
 
-async function ensureLocalWorkspace(
-	args: Record<string, unknown>,
+async function alignWorkspaceByPath(
+	rawPath: string,
 	clientOptions: LocalProjectForgeClientOptions,
-): Promise<Record<string, unknown>> {
-	const rawPath = asRequiredString(args.path, "path");
+	options: { alias?: unknown; activate?: boolean } = {},
+): Promise<{ workspace: WorkspaceRecord; createdWorkspace: boolean }> {
 	const resolvedPath = path.resolve(rawPath);
 	const targetNorm = normalizePathForCompare(resolvedPath);
 
@@ -1201,8 +1202,8 @@ async function ensureLocalWorkspace(
 
 	if (!matched) {
 		const alias =
-			typeof args.alias === "string" && args.alias.trim()
-				? sanitizeWorkspaceAlias(args.alias)
+			typeof options.alias === "string" && options.alias.trim()
+				? sanitizeWorkspaceAlias(options.alias)
 				: sanitizeWorkspaceAlias(path.basename(resolvedPath));
 		const upsertRes = (await invokeLocalProjectForge(
 			"UpsertWorkspace",
@@ -1210,7 +1211,7 @@ async function ensureLocalWorkspace(
 				alias,
 				path: resolvedPath,
 				enabled: true,
-				setActive: true,
+				setActive: options.activate !== false,
 			},
 			clientOptions,
 		)) as { workspace?: WorkspaceRecord };
@@ -1219,10 +1220,10 @@ async function ensureLocalWorkspace(
 			alias,
 			path: resolvedPath,
 			enabled: true,
-			active: true,
+			active: options.activate !== false,
 		};
 		createdWorkspace = true;
-	} else if (!matched.active) {
+	} else if (options.activate !== false && !matched.active) {
 		await invokeLocalProjectForge(
 			"SetActiveWorkspace",
 			{ id: matched.id },
@@ -1230,6 +1231,20 @@ async function ensureLocalWorkspace(
 		);
 		matched = { ...matched, active: true };
 	}
+
+	return { workspace: matched, createdWorkspace };
+}
+
+async function ensureLocalWorkspace(
+	args: Record<string, unknown>,
+	clientOptions: LocalProjectForgeClientOptions,
+): Promise<Record<string, unknown>> {
+	const rawPath = asRequiredString(args.path, "path");
+	let { workspace: matched, createdWorkspace } = await alignWorkspaceByPath(
+		rawPath,
+		clientOptions,
+		{ alias: args.alias, activate: true },
+	);
 
 	const projRes = await invokeLocalProjectForge(
 		"ListProjects",
@@ -1294,9 +1309,9 @@ function extractProjectId(record: Record<string, unknown> | undefined): string |
 }
 
 /**
- * 为只读分析工具解析工作区作用域：不再隐式调用 CreateProject 造空壳工程。
- * 传了 projectId 原样透传；传了 workspacePath 自动对齐工作区并透传 workspace；
- * 均未传时取当前激活工作区透传 workspace。写操作不走此逻辑，仍严格要求显式 projectId。
+ * 为只读分析工具解析工作区作用域：不再隐式调用 CreateProject 造空壳工程，
+ * 也不触发无用的 ListProjects 往返。传了 projectId 原样透传；传了 workspacePath
+ * 仅对齐工作区并透传 workspace；均未传时取当前激活工作区透传 workspace。
  */
 async function resolveReadOnlyProjectArgs(
 	args: Record<string, unknown>,
@@ -1308,13 +1323,13 @@ async function resolveReadOnlyProjectArgs(
 	}
 
 	if (typeof workspacePath === "string" && workspacePath.trim().length > 0) {
-		const ensured = await ensureLocalWorkspace(
-			{ path: workspacePath.trim() },
+		const { workspace } = await alignWorkspaceByPath(
+			workspacePath.trim(),
 			clientOptions,
+			{ activate: false },
 		);
-		const ws = ensured.workspace as WorkspaceRecord | undefined;
-		if (ws?.id) {
-			return { ...rest, workspace: ws.id };
+		if (workspace.id) {
+			return { ...rest, workspace: workspace.id };
 		}
 		return { ...rest, workspacePath: workspacePath.trim() };
 	}

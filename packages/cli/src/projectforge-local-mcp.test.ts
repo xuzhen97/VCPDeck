@@ -506,6 +506,7 @@ describe("projectforge local stdio MCP (aligned with upstream VCPChat mcpbridge)
 				?.text,
 		).toBe("ReadCode:ws_1");
 		expect(commands.some((c) => c.command === "CreateProject")).toBe(false);
+		expect(commands.some((c) => c.command === "ListProjects")).toBe(false);
 		const readCall = commands.find((c) => c.command === "ReadCode");
 		expect(readCall?.params).toEqual({
 			workspace: "ws_1",

@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `@vcpdeck/cli`（[`projectforge-local-mcp.ts`](packages/cli/src/projectforge-local-mcp.ts)、[`projectforge-setup.ts`](packages/cli/src/projectforge-setup.ts)）：修复 ProjectForge 规则与 MCP 描述过度强调“按行切片”导致宿主（agy / DSH 等）将几百行文件拆成 80–150 行连续翻页的问题，改为明确 ≤ 600 行整文件一次读取、多文件优先 `paths` 打包；同时拆分 `alignWorkspaceByPath` 消除只读工具传 `workspacePath` 时多余的 `ListProjects` 往返。
+
 ## [0.45.0] - 2026-12-17
 
 ### Changed
