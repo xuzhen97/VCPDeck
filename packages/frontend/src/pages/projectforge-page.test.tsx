@@ -443,4 +443,188 @@ describe("ProjectForge Frontend Pages", () => {
 		expect(await screen.findByText("done")).toBeInTheDocument();
 		expect(invoke).toHaveBeenCalledTimes(2);
 	});
+
+	it("supports single and batch delete only for online accepted projects", async () => {
+		const invoke = vi.fn(async () => ({ ok: true }));
+		const sdk = {
+			auth: {
+				me: vi.fn(async () => ({
+					id: "id-admin",
+					username: "admin",
+					displayName: "Admin",
+					isAdmin: true,
+					disabledAt: null,
+					createdAt: "2026-12-07T00:00:00.000Z",
+				})),
+			},
+			projectforge: {
+				listClients: vi.fn(async () => [
+					{
+						clientId: "c1",
+						name: "alpha-win",
+						online: true,
+						projectCount: 3,
+						projectforge: {
+							available: true,
+							protocolVersion: 1,
+							serviceSchemaVersion: 5,
+							binaryFound: true,
+							workspaceCount: 1,
+						},
+					},
+					{
+						clientId: "c2",
+						name: "beta-linux",
+						online: false,
+						projectCount: 1,
+						projectforge: {
+							available: false,
+							protocolVersion: 1,
+							binaryFound: false,
+							workspaceCount: 0,
+						},
+					},
+				]),
+				listProjects: vi.fn(async () => ({
+					data: [
+						{
+							clientId: "c1",
+							clientName: "alpha-win",
+							clientOnline: true,
+							projectId: "p_active",
+							name: "active-work",
+							workspaceId: "ws_1",
+							workspaceAlias: "repo",
+							status: "active",
+							deletedAt: null,
+							todoDone: 1,
+							todoTotal: 3,
+							hasReport: false,
+							latestBatchId: 1,
+							latestReason: "wip",
+							updatedAt: "2026-12-17T08:00:00.000Z",
+							syncedAt: "2026-12-17T08:00:00.000Z",
+						},
+						{
+							clientId: "c1",
+							clientName: "alpha-win",
+							clientOnline: true,
+							projectId: "p_acc_1",
+							name: "accepted-one",
+							workspaceId: "ws_1",
+							workspaceAlias: "repo",
+							status: "accepted",
+							deletedAt: null,
+							todoDone: 4,
+							todoTotal: 4,
+							hasReport: true,
+							latestBatchId: 4,
+							latestReason: "done 1",
+							updatedAt: "2026-12-16T08:00:00.000Z",
+							syncedAt: "2026-12-16T08:00:00.000Z",
+						},
+						{
+							clientId: "c1",
+							clientName: "alpha-win",
+							clientOnline: true,
+							projectId: "p_acc_2",
+							name: "accepted-two",
+							workspaceId: "ws_1",
+							workspaceAlias: "repo",
+							status: "accepted",
+							deletedAt: null,
+							todoDone: 2,
+							todoTotal: 2,
+							hasReport: true,
+							latestBatchId: 2,
+							latestReason: "done 2",
+							updatedAt: "2026-12-15T08:00:00.000Z",
+							syncedAt: "2026-12-15T08:00:00.000Z",
+						},
+						{
+							clientId: "c2",
+							clientName: "beta-linux",
+							clientOnline: false,
+							projectId: "p_off_acc",
+							name: "offline-accepted",
+							workspaceId: "ws_2",
+							workspaceAlias: "svc",
+							status: "accepted",
+							deletedAt: null,
+							todoDone: 1,
+							todoTotal: 1,
+							hasReport: true,
+							latestBatchId: 1,
+							latestReason: "offline done",
+							updatedAt: "2026-12-14T08:00:00.000Z",
+							syncedAt: "2026-12-14T08:00:00.000Z",
+						},
+					],
+					total: 4,
+					page: 1,
+					pageSize: 20,
+					totalPages: 1,
+				})),
+				listAudits: vi.fn(async () => ({
+					data: [],
+					total: 0,
+					page: 1,
+					pageSize: 20,
+					totalPages: 0,
+				})),
+				getLocalAuth: vi.fn(async () => ({
+					configured: true,
+					version: 1,
+					tokenPreview: "vcp_pf_abc...1234",
+				})),
+				invoke,
+			},
+		} as unknown as VcpDeckClient;
+
+		render(
+			<MemoryRouter initialEntries={["/projectforge"]}>
+				<SdkProvider client={sdk}>
+					<AuthProvider>
+						<ProjectForgePage />
+					</AuthProvider>
+				</SdkProvider>
+			</MemoryRouter>,
+		);
+
+		expect(await screen.findByText("accepted-one")).toBeInTheDocument();
+
+		// 施工中与离线已验收不可勾选、无单条删除按钮
+		expect(screen.getByLabelText("选择工程 active-work")).toBeDisabled();
+		expect(screen.getByLabelText("选择工程 offline-accepted")).toBeDisabled();
+		expect(
+			screen.queryByRole("button", { name: "删除工程 active-work" }),
+		).not.toBeInTheDocument();
+		expect(
+			screen.queryByRole("button", { name: "删除工程 offline-accepted" }),
+		).not.toBeInTheDocument();
+
+		// 在线已验收支持单条删除
+		await userEvent.click(
+			screen.getByRole("button", { name: "删除工程 accepted-one" }),
+		);
+		expect(await screen.findByText("确认删除已验收 V工程")).toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "确认删除" }));
+		expect(invoke).toHaveBeenCalledWith("c1", "DeleteProjects", {
+			projectIds: ["p_acc_1"],
+		});
+
+		// 全选当前页已验收并批量删除（同机器一次合并发送）
+		await userEvent.click(screen.getByLabelText("全选当前页已验收工程"));
+		await userEvent.click(
+			screen.getByRole("button", { name: /批量删除 \(2\)/ }),
+		);
+		expect(
+			await screen.findByText("确认批量删除 2 个已验收 V工程"),
+		).toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "确认删除" }));
+		expect(invoke).toHaveBeenLastCalledWith("c1", "DeleteProjects", {
+			projectIds: ["p_acc_1", "p_acc_2"],
+		});
+		expect(await screen.findByText("已删除 2 个已验收工程")).toBeInTheDocument();
+	});
 });

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -120,5 +120,111 @@ describe("@vcpdeck/projectforge-runtime end-to-end", () => {
 		});
 		expect(textOf(rolled)).toContain("回退");
 		expect(readFileSync(join(workspaceDir, "src/math.js"), "utf8")).toContain("return a + b;");
+	}, 30_000);
+
+	it("supports workspace-scoped read-only commands without creating implicit projects and enhanced query primitives", async () => {
+		// 准备多文件依赖结构（不创建新工程，验证零写库）
+		mkdirSync(join(workspaceDir, "modules"), { recursive: true });
+		writeFileSync(
+			join(workspaceDir, "modules", "helper.js"),
+			[
+				"export class Helper {",
+				"  compute(x) { return x * 2; }",
+				"  format(x) { return String(x); }",
+				"}",
+				"export function helperFn(v) { return v + 1; }",
+			].join("\n"),
+			"utf8",
+		);
+		writeFileSync(
+			join(workspaceDir, "modules", "consumer.js"),
+			[
+				'import { helperFn } from "./helper.js";',
+				"export function run() {",
+				"  return helperFn(1) + helperFn(2) + helperFn(3);",
+				"}",
+			].join("\n"),
+			"utf8",
+		);
+		writeFileSync(
+			join(workspaceDir, "index.js"),
+			'import { run } from "./modules/consumer.js";\nconsole.log(run());\n',
+			"utf8",
+		);
+
+		const beforeProjects = await pf.gui.listProjects({ includeDeleted: true });
+
+		// 1. 省略 projectId，仅靠激活工作区运行只读工具
+		const roRead = await pf.processToolCall({
+			command: "ReadCode",
+			path: "modules/helper.js:1-4",
+		});
+		expect(textOf(roRead)).toContain("工作区只读");
+		expect(textOf(roRead)).toContain("class Helper");
+
+		const roOutline = await pf.processToolCall({
+			command: "Outline",
+			path: "modules/helper.js",
+			depth: 1,
+		});
+		expect(textOf(roOutline)).toContain("depth=1 顶层视图");
+
+		const roFind = await pf.processToolCall({
+			command: "FindSymbol",
+			name: "helperFn",
+		});
+		expect(textOf(roFind)).toContain("modules/helper.js#helperFn");
+
+		const roRefs = await pf.processToolCall({
+			command: "References",
+			name: "helperFn",
+			limit: 1,
+		});
+		expect(roRefs.details?.truncated).toBe(true);
+		expect(Number(roRefs.details?.omitted)).toBeGreaterThanOrEqual(1);
+		expect(textOf(roRefs)).toContain("omitted");
+
+		// 2. pf_query 省略 projectId：验证 q.help / q.files(groupByDir) / q.search(withMeta) / q.graph(glob + toJSON)
+		const roQuery = await pf.processToolCall({
+			command: "Query",
+			code: `
+				const help = q.help();
+				const dirs = await q.files("*", { groupByDir: true });
+				const searchRes = await q.search("helperFn", { glob: "modules/**", withMeta: true });
+				const g = await q.graph("*.js");
+				const rdeps = g.rdepsOf("modules/helper.js");
+				const serialized = JSON.parse(JSON.stringify(g));
+				return {
+					hasHelp: Boolean(help?.primitives?.graph),
+					dirs,
+					searchCount: searchRes.hits.length,
+					searchPartial: searchRes.partial,
+					scannedFiles: searchRes.scannedFiles,
+					rdepsPaths: rdeps.map((e) => e.path),
+					graphSummaryFiles: serialized.summary?.filesCount,
+					graphEdgesCount: g.edges().length,
+				};
+			`,
+		});
+		const qVal = roQuery.details?.value as Record<string, unknown>;
+		expect(qVal.hasHelp).toBe(true);
+		expect(Array.isArray(qVal.dirs)).toBe(true);
+		expect(qVal.searchCount).toBeGreaterThanOrEqual(2);
+		expect(qVal.searchPartial).toBe(false);
+		expect(qVal.rdepsPaths).toContain("modules/consumer.js");
+		expect(Number(qVal.graphSummaryFiles)).toBeGreaterThanOrEqual(3);
+		expect(Number(qVal.graphEdgesCount)).toBeGreaterThanOrEqual(2);
+
+		// 3. 无 projectId 调 q.history 应明确报错提示传 projectId
+		await expect(
+			pf.processToolCall({
+				command: "Query",
+				code: "return await q.history({ limit: 5 });",
+			}),
+		).rejects.toThrow(/projectId/);
+
+		// 4. 确认全程未创建任何隐式工程
+		const afterProjects = await pf.gui.listProjects({ includeDeleted: true });
+		expect(afterProjects).toHaveLength(beforeProjects.length);
 	}, 30_000);
 });

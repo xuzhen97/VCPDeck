@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+## [0.45.0] - 2026-12-17
+
+### Changed
+
+- **ProjectForge 只读免隐式立项与查询原语优化**：
+  - `@vcpdeck/projectforge-runtime`（[`nativeService.js`](packages/projectforge-runtime/src/engine/nativeService.js)）：6 个只读命令（`ReadCode` / `Outline` / `FindSymbol` / `References` / `Trace` / `Query`）新增 `readScopeOf` 支持省略 `projectId` 直接基于工作区（`workspace` / `workspacePath` / 当前激活工作区）只读执行，不再隐式创建空壳工程污染 V 工程列表；无 `projectId` 时调用依赖工程账本的 `q.history` / `q.diff` 会明确报错提示传入 `projectId`；
+  - `@vcpdeck/cli`（[`projectforge-local-mcp.ts`](packages/cli/src/projectforge-local-mcp.ts)、[`projectforge-setup.ts`](packages/cli/src/projectforge-setup.ts)）：移除 `resolveReadOnlyProjectArgs` 自动调 `CreateProject` 的兜底逻辑，改为直接透传工作区作用域；修正内置 Prompt 与 Skill 中 `q.graph()` 错配示例并补齐 `pf_query` 原语速查签名；
+  - `@vcpdeck/projectforge-runtime`（[`queryPrimitives.js`](packages/projectforge-runtime/src/engine/queryPrimitives.js)、[`queryWorker.cjs`](packages/projectforge-runtime/src/engine/queryWorker.cjs)、[`references.js`](packages/projectforge-runtime/src/engine/references.js)）：统一 `q.graph(glob)` 无 `/` 模式的子目录匹配语义并新增 `{ glob, includeExternal }`、`edges()`、`summary()` 与可序列化 `toJSON()`；`q.search` 支持 `maxBytes` / `timeoutMs` / `withMeta`（返回 `partial` / `scannedFiles` / `budgetReason` 防假阴性）；`q.files` 支持 `{ limit, groupByDir }`；新增 `q.help()` 原语自省；`Outline` 明确区分顶层与总符号数；`References` 补充 `omitted` 截断计数与收窄提示；
+  - `@vcpdeck/frontend`（[`projectforge-page.tsx`](packages/frontend/src/pages/projectforge-page.tsx)）：跨机 V 工程管理页新增单条删除与勾选批量删除能力（支持「全选当前页已验收」与确认弹窗，仅允许删除在线机器上状态为已验收 `accepted` 的工程，并按节点合并调用 `DeleteProjects`）。
+
 ### Fixed
 
 - `@vcpdeck/cli`（[`projectforge-local-mcp.ts`](packages/cli/src/projectforge-local-mcp.ts)、[`projectforge-setup.ts`](packages/cli/src/projectforge-setup.ts)）：调整 `vcpdeck-pf-local` MCP 指令、开发指南与 `projectforge-local` Skill/Rule 模板，区分参数契约与宿主调用入口，兼容按需/延迟加载宿主（如 agy 的 `call_mcp_tool`、DSH 开启 `on-demand MCP tools` 时的 `mcp_execute_tool`），避免代理直调被隐藏的 `pf_*` 工具名导致拦截报错。

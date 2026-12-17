@@ -21,7 +21,7 @@ description: 本机直连 ProjectForge（V 工程）施工指南（适用于 agy
 
 参数使用顶层 JSON 传入 \`pf_*\` 工具，无需 \`command\`/\`params\` 包装。**调用入口以当前宿主为准**：
 - **直挂 MCP 宿主**（工具已在顶层列表暴露，如 VCPChat / 关闭按需加载的宿主）：直接调用 \`pf_*\` 或 \`mcp__<server>__pf_*\`；
-- **延迟 / 按需加载宿主**：工具被隐藏或标记为 Lazy 时，**禁止硬调直调工具名**，必须走宿主代理入口——例如 **agy** 读 schema 后走 \`call_mcp_tool({ ServerName: "vcpdeck-pf-local", ToolName: "pf_*", Arguments: {...} })\`，**DSH** 开启 \`on-demand MCP tools\` 时走 \`mcp_execute_tool\`。
+- **延迟 / 按需加载宿主**：工具被隐藏或标记为 Lazy 时，**禁止硬调直调工具名**，必须走宿主代理入口——例如 **agy** 读 schema 后走 \`call_mcp_tool({ ServerName: "vcpdeck-pf-local", ToolName: "pf_*", Arguments: {...} })\`，**DSH** 开启 \`on-demand MCP tools\` 时走 \`mcp_execute_tool\`（实际工具名形如 \`mcp__vcpdeck-pf-local__pf_*\`，切勿使用旧名 \`pf_local_*\`）。
 
 ## 1. 对齐工作区与工程（开局第一步）
 
@@ -32,8 +32,8 @@ description: 本机直连 ProjectForge（V 工程）施工指南（适用于 agy
 \`\`\`
 
 返回 \`{ workspace, createdWorkspace, projects, activeProjectId }\`：
-- **仅梳理逻辑（只读调查，不打算建工程）**：无需手动创建工程，直接调用 \`pf_outline\` / \`pf_find_symbol\` / \`pf_references\` / \`pf_query\` / \`pf_read_code\` / \`pf_trace\` 即可（省略 \`projectId\` 时会自动复用或创建该工作区下的默认工程）；
-- **准备正式施工**：若 \`activeProjectId\` 为 \`null\`，调用 \`pf_create_project\`（所有写操作均严格要求显式 \`projectId\`）：
+- **仅梳理逻辑（只读调查，不打算建工程）**：无需手动创建工程，直接调用 \`pf_outline\` / \`pf_find_symbol\` / \`pf_references\` / \`pf_query\` / \`pf_read_code\` / \`pf_trace\` 即可（省略 \`projectId\` 时直接基于当前激活工作区只读执行，**不会**自动创建空壳工程）；
+- **准备正式施工**：若 \`activeProjectId\` 为 \`null\`（或需要立新项目），显式调用 \`pf_create_project\`（所有写操作及 \`q.history\`/\`q.diff\` 均要求显式 \`projectId\`）：
   \`\`\`json
   { "name": "需求简述", "workspace": "<workspace.alias>", "todos": ["步骤1", "步骤2"] }
   \`\`\`
@@ -48,16 +48,16 @@ description: 本机直连 ProjectForge（V 工程）施工指南（适用于 agy
 
 ## 3. 组合只读查询与架构视图（\`pf_query\`）
 
-\`pf_query({ projectId, code, timeoutMs?, scope? })\` 的 \`code\` 是**可 \`await\` 的多行 JS 函数体**（不是自然语言搜索），显式 \`return\` 可 JSON 序列化的值。内置 9 原语：\`q.files\` / \`q.search\` / \`q.read\` / \`q.outline\` / \`q.symbols\` / \`q.refs\` / \`q.graph\` / \`q.history\` / \`q.diff\`。
+\`pf_query({ projectId?, workspace?, workspacePath?, code, timeoutMs?, scope? })\` 的 \`code\` 是**可 \`await\` 的多行 JS 函数体**（不是自然语言搜索），显式 \`return\` 可 JSON 序列化的值。内置 9 原语 + \`q.help()\`：\`q.files\`（支持 \`{ limit, groupByDir }\`） / \`q.search\`（支持 \`{ glob, maxBytes, timeoutMs, withMeta }\`） / \`q.read\` / \`q.outline\` / \`q.symbols\` / \`q.refs\` / \`q.graph\`（支持 \`{ glob, includeExternal }\`，含 \`files()/depsOf()/rdepsOf()/edges()/summary()\`） / \`q.history\` / \`q.diff\`。
 
 计算包/目录级依赖矩阵示例：
 \`\`\`js
 const g = await q.graph();
 const matrix = {};
 const pkgOf = (p) => p.split('/').slice(0, 3).join('/');
-for (const [from, edges] of Object.entries(g.deps)) {
+for (const from of g.files()) {
   const src = pkgOf(from);
-  for (const e of edges) {
+  for (const e of g.depsOf(from)) {
     const dst = pkgOf(e.path);
     if (src !== dst) {
       matrix[src] ??= {};
@@ -65,7 +65,7 @@ for (const [from, edges] of Object.entries(g.deps)) {
     }
   }
 }
-return { totalFiles: g.files.length, matrix };
+return { totalFiles: g.files().length, matrix };
 \`\`\`
 
 ## 4. 原子编辑、消歧与回退
@@ -91,7 +91,7 @@ export const PROJECTFORGE_LOCAL_RULE_MD = `# 本机 ProjectForge（V 工程）�
 ## 施工流程
 0. **遵循宿主调用方式**：直挂 MCP 宿主可直接调用 \`pf_*\`；延迟/按需加载宿主（如 agy 的 Lazy 工具走 \`call_mcp_tool\`、DSH 开启 \`on-demand MCP tools\` 时走 \`mcp_execute_tool\`）须走宿主代理入口，勿硬调被隐藏的直调工具名。
 1. **对齐工作区**：先调用 \`pf_ensure_workspace({ path: "<目标仓库绝对路径>" })\`（必须显式传 \`path\`，不要依赖 MCP 进程 \`cwd\`），获取 \`workspace\` 与 \`activeProjectId\`。
-2. **按需立项**：仅梳理代码逻辑时可跳过立项，6 个只读工具（\`pf_outline\` / \`pf_find_symbol\` / \`pf_references\` / \`pf_query\` / \`pf_read_code\` / \`pf_trace\`）均支持省略 \`projectId\`；准备动手改代码时再通过 \`pf_create_project\` 创建正式工程。
+2. **按需立项**：仅梳理代码逻辑时无需立项，6 个只读工具（\`pf_outline\` / \`pf_find_symbol\` / \`pf_references\` / \`pf_query\` / \`pf_read_code\` / \`pf_trace\`）均支持省略 \`projectId\`（直接按工作区只读执行，不产生空壳工程）；准备动手改代码时再通过 \`pf_create_project\` 显式立项。
 3. **先骨架后切片**：用 \`pf_outline\`（大文件加 \`depth\`/\`kind\`）、\`pf_find_symbol\`、\`pf_references\`（可加 \`includeTests: false\`）或 \`pf_query\`（JS 脚本 9 原语，含 \`q.graph()\`）定位，再用 \`pf_read_code\` 按行/符号切片读取。\`pf_trace\` 仅用于 JS/Electron 链路地图。
 4. **原子编辑与回退**：用 \`pf_edit_code\`（\`edits\` / \`files\` / \`symbol\` + \`expect\`/\`drift\`）修改，歧义用 \`pf_resolve_edit\`；改偏用 \`pf_get_node_diff\` / \`pf_rollback\` 回退。
 5. **试跑与验收**：单函数/单测优先 \`pf_eval_symbol\`，全量构建测试用 \`pf_bash\`；完成后 \`pf_update_todos\` 并 \`pf_submit_report\`。

@@ -442,7 +442,7 @@ describe("projectforge local stdio MCP (aligned with upstream VCPChat mcpbridge)
 							content: [
 								{
 									type: "text",
-									text: `${body.command}:${String(body.params.projectId)}`,
+									text: `${body.command}:${String(body.params.workspace ?? body.params.projectId)}`,
 								},
 							],
 						},
@@ -466,7 +466,7 @@ describe("projectforge local stdio MCP (aligned with upstream VCPChat mcpbridge)
 			token: "vcp_pf_mcp_test_token_1234567890",
 		};
 
-		// 1. 首次无 projectId 调 pf_outline：自动创建默认工程并透传 projectId
+		// 1. 首次无 projectId 调 pf_outline：直接透传激活工作区 workspace，不触发 CreateProject
 		const outlineResp = await handleLocalProjectForgeMcpRequest(
 			{
 				jsonrpc: "2.0",
@@ -482,9 +482,10 @@ describe("projectforge local stdio MCP (aligned with upstream VCPChat mcpbridge)
 		expect(
 			(outlineResp?.result as { content?: Array<{ text: string }> })?.content?.[0]
 				?.text,
-		).toBe("Outline:p_auto_1");
+		).toBe("Outline:ws_1");
+		expect(commands.some((c) => c.command === "CreateProject")).toBe(false);
 
-		// 2. 再次无 projectId 并传 workspacePath 调 pf_read_code：复用已有工程，且不透传 workspacePath
+		// 2. 再次无 projectId 并传 workspacePath 调 pf_read_code：对齐工作区后透传 workspace，不造隐式工程且不透传 workspacePath
 		const readResp = await handleLocalProjectForgeMcpRequest(
 			{
 				jsonrpc: "2.0",
@@ -503,10 +504,11 @@ describe("projectforge local stdio MCP (aligned with upstream VCPChat mcpbridge)
 		expect(
 			(readResp?.result as { content?: Array<{ text: string }> })?.content?.[0]
 				?.text,
-		).toBe("ReadCode:p_auto_1");
+		).toBe("ReadCode:ws_1");
+		expect(commands.some((c) => c.command === "CreateProject")).toBe(false);
 		const readCall = commands.find((c) => c.command === "ReadCode");
 		expect(readCall?.params).toEqual({
-			projectId: "p_auto_1",
+			workspace: "ws_1",
 			path: "src/index.ts:1-20",
 		});
 	});

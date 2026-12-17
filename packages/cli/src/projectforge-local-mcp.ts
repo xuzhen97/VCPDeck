@@ -19,7 +19,7 @@ const LOCAL_MCP_INSTRUCTIONS = [
 	"调用规则：",
 	"1. 工具契约：使用独立强类型 `pf_*` 工具并传入顶层 JSON 参数（不再使用 `command`/`params` 二次包装）。调用入口遵循当前宿主机制：直挂 MCP 时直接调用 `pf_*` / `mcp__<server>__pf_*`；按需/延迟加载宿主（如 agy 的 Lazy 工具走 `call_mcp_tool`，DSH 开启 on-demand MCP tools 时走 `mcp_execute_tool`）务必通过宿主代理入口调度，切勿硬调未暴露或被隐藏的直调工具名。",
 	"2. 对齐工作区：先调用 `pf_ensure_workspace({ path: '<仓库绝对路径>' })`（必须显式传项目绝对路径，避免落到宿主进程 cwd），获取 `workspace.id` 与 `activeProjectId`。",
-	"3. 只读梳理逻辑免立项：仅做代码阅读与逻辑调查时，6 个只读工具（`pf_read_code` / `pf_outline` / `pf_find_symbol` / `pf_references` / `pf_query` / `pf_trace`）可省略 `projectId`（自动复用当前激活工作区的默认工程，没有则自动创建）；也可传 `workspacePath` 指定仓库。",
+	"3. 只读梳理逻辑免立项：仅做代码阅读与逻辑调查时，6 个只读工具（`pf_read_code` / `pf_outline` / `pf_find_symbol` / `pf_references` / `pf_query` / `pf_trace`）可省略 `projectId`（直接按当前激活工作区、显式 `workspace` 或 `workspacePath` 只读执行，**不会**自动创建工程）；仅 `q.history` / `q.diff` 依赖工程账本需传 `projectId`。",
 	"4. 正式施工立项：准备修改代码、记 Todo 或交报告前，若无对应工程请调用 `pf_create_project({ name, workspace, todos })` 取得 `projectId`；所有写操作仍严格要求显式传 `projectId`。",
 	"5. 先骨架后切片：用 `pf_outline` / `pf_find_symbol` / `pf_references` / `pf_query` 定位，再用 `pf_read_code` 按行或 `path#symbol` 精确切片读取。",
 	"6. 组合只读调查与架构依赖矩阵：用 `pf_query({ code })`（`code` 为可 `await` 的 JS 函数体，支持 `q.files/search/read/outline/symbols/refs/graph/history/diff` 九原语，`q.graph()` 可直接算模块/包依赖矩阵）。",
@@ -83,16 +83,21 @@ pf_query(projectId, code, timeoutMs?, scope?)
 \`\`\`
 
 - \`code\` 是**可 \`await\` 的多行 JS 函数体**（不是自然语言或关键字搜索），显式 \`return\` 可 JSON 序列化的值。
-- 内置 9 大只读原语：\`q.files\`、\`q.search\`、\`q.read\`、\`q.outline\`、\`q.symbols\`、\`q.refs\`、\`q.graph\`、\`q.history\`、\`q.diff\`。
+- 内置 9 大只读原语 + \`q.help()\` 自省：
+  - \`q.files(glob?, { limit?, groupByDir? })\`：文件清单或按目录分组摘要（大仓优先 \`{ groupByDir: true }\`）；
+  - \`q.search(pattern, { glob?, isRegex?, caseSensitive?, maxResults?, maxBytes?, timeoutMs?, withMeta? })\`：正则/文本检索（\`withMeta: true\` 返回 \`{ hits, partial, scannedFiles, candidateFiles, totalFiles, budgetReason }\` 防假阴性）；
+  - \`q.read(target)\`（支持 \`:M-N\` / \`:head:N\` / \`:tail:N\` / \`#Symbol\`）、\`q.outline(path)\`、\`q.symbols({ name?, kind?, glob?, exact?, limit? })\`、\`q.refs(name, opts?)\`；
+  - \`q.graph(glob? | { glob?, includeExternal? })\`：依赖图句柄（提供 \`files()\` / \`depsOf(p)\` / \`rdepsOf(p)\` / \`edges()\` / \`summary()\` / \`ipc()\`，直接 \`return\` 自动序列化；\`glob\` 默认只看匹配子图，传 \`includeExternal: true\` 保留跨出边界的边）；
+  - \`q.history(opts?)\` / \`q.diff(target)\`：工程账本历史与 diff（需传 \`projectId\`）。
 - 超时默认 10 秒，上限 30 秒；默认输出上限 16 KiB（超限时注水法软截断），请在脚本内先聚合再返回。
 - 包/目录级依赖矩阵示例：
   \`\`\`js
   const g = await q.graph();
   const matrix = {};
   const pkgOf = (p) => p.split('/').slice(0, 3).join('/');
-  for (const [from, edges] of Object.entries(g.deps)) {
+  for (const from of g.files()) {
     const src = pkgOf(from);
-    for (const e of edges) {
+    for (const e of g.depsOf(from)) {
       const dst = pkgOf(e.path);
       if (src !== dst) {
         matrix[src] ??= {};
@@ -100,7 +105,7 @@ pf_query(projectId, code, timeoutMs?, scope?)
       }
     }
   }
-  return { totalFiles: g.files.length, matrix };
+  return { totalFiles: g.files().length, matrix };
   \`\`\`
 
 ## 编辑、文件与历史
@@ -171,7 +176,11 @@ const readOnlyProjectProps = {
 	projectId: {
 		...nonemptySchema,
 		description:
-			"可选：工程 ID；省略时自动复用当前激活工作区（或 workspacePath）下的默认工程",
+			"可选：工程 ID；省略时直接按当前激活工作区（或 workspace / workspacePath）只读执行，不创建隐式工程",
+	},
+	workspace: {
+		...nonemptySchema,
+		description: "可选：未传 projectId 时指定已登记的工作区 ID 或别名",
 	},
 	workspacePath: {
 		...nonemptySchema,
@@ -540,7 +549,7 @@ export const LOCAL_TOOLS: McpToolDef[] = [
 	),
 	commandTool(
 		"Query",
-		"在可信工程内组合只读查询（9原语：q.files/search/read/outline/symbols/refs/graph/history/diff）。code 必填且为可 await 的多行 JS 函数体，return JSON 值（不是自然语言搜索）。q.read支持:M-N、:head:N、:tail:N、#symbol；q.refs查跨文件引用分层；q.history与q.diff查账本历史/补丁或工作区git diff；q.graph复用增量缓存接受\"glob\"或{glob}，可直接计算包/目录依赖矩阵。scope=workspace在工作区根求值。可省略 projectId（自动用当前工作区）。",
+		"在工作区或工程内组合只读查询（9原语 + q.help()）：q.files(glob?, {limit?, groupByDir?})、q.search(pattern, {glob?, maxBytes?, timeoutMs?, withMeta?})、q.read(target)、q.outline(path)、q.symbols(opts)、q.refs(name, opts)、q.graph(glob? | {glob?, includeExternal?})（含 files()/depsOf()/rdepsOf()/edges()/summary()，直接 return 可序列化）、q.history(opts)/q.diff(target)（需 projectId）。code 必填且为可 await 的多行 JS 函数体，return JSON 值。可省略 projectId（直接按工作区只读执行，不建隐式工程）。",
 		{
 			...readOnlyProjectProps,
 			code: nonemptySchema,
@@ -1285,8 +1294,9 @@ function extractProjectId(record: Record<string, unknown> | undefined): string |
 }
 
 /**
- * 为只读分析工具解析或按需创建默认工程 ID，使纯逻辑梳理免于显式立项。
- * 写操作不走此兜底，仍严格要求显式 projectId。
+ * 为只读分析工具解析工作区作用域：不再隐式调用 CreateProject 造空壳工程。
+ * 传了 projectId 原样透传；传了 workspacePath 自动对齐工作区并透传 workspace；
+ * 均未传时取当前激活工作区透传 workspace。写操作不走此逻辑，仍严格要求显式 projectId。
  */
 async function resolveReadOnlyProjectArgs(
 	args: Record<string, unknown>,
@@ -1302,28 +1312,15 @@ async function resolveReadOnlyProjectArgs(
 			{ path: workspacePath.trim() },
 			clientOptions,
 		);
-		const existingId =
-			typeof ensured.activeProjectId === "string" && ensured.activeProjectId
-				? ensured.activeProjectId
-				: null;
-		if (existingId) {
-			return { ...rest, projectId: existingId };
-		}
 		const ws = ensured.workspace as WorkspaceRecord | undefined;
 		if (ws?.id) {
-			const defaultName =
-				ws.alias || sanitizeWorkspaceAlias(path.basename(ws.path));
-			const createdRes = await invokeLocalProjectForge(
-				"CreateProject",
-				{ name: defaultName, workspace: ws.id },
-				clientOptions,
-			);
-			const createdId = extractProjectId(extractCreatedProject(createdRes) ?? undefined);
-			if (createdId) {
-				return { ...rest, projectId: createdId };
-			}
+			return { ...rest, workspace: ws.id };
 		}
-		throw new Error("无法为指定 workspacePath 解析或创建默认工程");
+		return { ...rest, workspacePath: workspacePath.trim() };
+	}
+
+	if (typeof rest.workspace === "string" && rest.workspace.trim().length > 0) {
+		return { ...rest, workspace: rest.workspace.trim() };
 	}
 
 	const wsListRes = await invokeLocalProjectForge(
@@ -1338,37 +1335,10 @@ async function resolveReadOnlyProjectArgs(
 		(enabledWorkspaces.length === 1 ? enabledWorkspaces[0] : undefined);
 	if (!activeWs) {
 		throw new Error(
-			"未指定 projectId 且当前无激活工作区：请先调用 pf_ensure_workspace({ path }) 或在参数中传入 workspacePath / projectId",
+			"未指定 projectId 且当前无激活工作区：请先调用 pf_ensure_workspace({ path }) 或在参数中传入 workspace / workspacePath / projectId",
 		);
 	}
-
-	const projRes = await invokeLocalProjectForge(
-		"ListProjects",
-		{},
-		clientOptions,
-	);
-	const projects = extractProjects(projRes).filter((p) => {
-		const wsId = p.workspace_id ?? p.workspaceId;
-		const deleted = p.deleted_at ?? p.deletedAt;
-		return wsId === activeWs.id && !deleted;
-	});
-	const existingId = extractProjectId(projects[0]);
-	if (existingId) {
-		return { ...rest, projectId: existingId };
-	}
-
-	const defaultName =
-		activeWs.alias || sanitizeWorkspaceAlias(path.basename(activeWs.path));
-	const createdRes = await invokeLocalProjectForge(
-		"CreateProject",
-		{ name: defaultName, workspace: activeWs.id },
-		clientOptions,
-	);
-	const createdId = extractProjectId(extractCreatedProject(createdRes) ?? undefined);
-	if (!createdId) {
-		throw new Error(`无法为工作区 ${activeWs.alias || activeWs.id} 创建默认工程`);
-	}
-	return { ...rest, projectId: createdId };
+	return { ...rest, workspace: activeWs.id };
 }
 
 /** 分发单个本机 ProjectForge MCP 工具调用。 */

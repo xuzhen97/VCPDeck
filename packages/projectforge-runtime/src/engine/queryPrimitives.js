@@ -611,15 +611,18 @@ function setOwn(target, key, value) {
 // q.search 触线只软停止当前搜索：给脚本留出组装并返回结果的余量，避免整单 QUERY_TIMEOUT。
 const SEARCH_HEADROOM_MS = 800;
 
-/** q.graph 同时接受 "glob" 字符串与 { glob } 对象，其余形状显式报错。 */
-function normalizeGraphGlob(options) {
-    if (options === undefined || options === null) return undefined;
-    if (typeof options === 'string') return options;
+/** q.graph 同时接受 "glob" 字符串与 { glob?, includeExternal? } 对象，其余形状显式报错。 */
+function normalizeGraphOptions(options) {
+    if (options === undefined || options === null) return { glob: undefined, includeExternal: false };
+    if (typeof options === 'string') return { glob: options, includeExternal: false };
     if (typeof options === 'object' && !Array.isArray(options)
         && (options.glob === undefined || options.glob === null || typeof options.glob === 'string')) {
-        return typeof options.glob === 'string' ? options.glob : undefined;
+        return {
+            glob: typeof options.glob === 'string' ? options.glob : undefined,
+            includeExternal: options.includeExternal === true,
+        };
     }
-    throw new Error('q.graph: expected a glob string or { glob }');
+    throw new Error('q.graph: expected a glob string or { glob?, includeExternal? } (e.g. q.graph("src/**") or q.graph({ glob: "*.js", includeExternal: true }))');
 }
 
 async function readGitPointer(file) {
@@ -869,9 +872,11 @@ async function createPrimitives(options = {}) {
         return amount;
     }
 
-    /** q.search 的时间截止：单次搜索封顶 searchBudgetMs，并为脚本留出余量；触线只软停止当前搜索。 */
-    function searchDeadline() {
-        const cap = limits.searchBudgetMs;
+    /** q.search 的时间截止：单次搜索封顶 searchBudgetMs（可传更小值），并为脚本留出余量；触线只软停止当前搜索。 */
+    function searchDeadline(overrideMs) {
+        const cap = overrideMs !== undefined
+            ? clampInt(overrideMs, limits.searchBudgetMs, 150, limits.searchBudgetMs)
+            : limits.searchBudgetMs;
         const now = Date.now();
         if (!Number.isFinite(queryDeadlineAt)) return now + cap;
         return now + Math.min(cap, Math.max(150, queryDeadlineAt - SEARCH_HEADROOM_MS - now));
@@ -969,12 +974,49 @@ async function createPrimitives(options = {}) {
         return { paths, totalFiles: scanned.files.size, truncated: Boolean(scanned.truncated) };
     }
 
-    async function walkFiles(glob) {
+    async function walkFiles(glob, opts) {
         telemetry.filesCalls += 1;
+        const options = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+        const limit = options.limit !== undefined && options.limit !== null
+            ? clampInt(options.limit, limits.maxFiles, 1, limits.maxFiles)
+            : null;
+        const groupDepth = options.groupByDir === true
+            ? 1
+            : (Number.isInteger(options.groupByDir) && options.groupByDir > 0 ? options.groupByDir : 0);
+
         const { paths } = await scanProjectFiles('files', glob);
+        if (groupDepth > 0) {
+            const groups = new Map();
+            for (const rel of paths) {
+                throwIfAborted('files');
+                const abs = path.join(realRoot, ...rel.split('/'));
+                let size = 0;
+                try {
+                    const entry = await fs.lstat(abs);
+                    if (!entry.isFile()) continue;
+                    size = entry.size;
+                } catch {
+                    continue;
+                }
+                const parts = rel.split('/');
+                const dir = parts.length <= 1 ? '.' : parts.slice(0, Math.min(groupDepth, parts.length - 1)).join('/');
+                const prev = groups.get(dir) || { dir, count: 0, totalBytes: 0 };
+                prev.count += 1;
+                prev.totalBytes += size;
+                groups.set(dir, prev);
+            }
+            const sorted = [...groups.values()].sort((a, b) => b.count - a.count || a.dir.localeCompare(b.dir));
+            if (limit !== null && sorted.length > limit) {
+                emitWarning(`q.files(${JSON.stringify(glob || '*')}, { groupByDir }): 共 ${sorted.length} 个目录分组，已按 limit=${limit} 返回前 ${limit} 组`);
+                return sorted.slice(0, limit);
+            }
+            return sorted;
+        }
+
         const results = [];
         for (const rel of paths) {
             throwIfAborted('files');
+            if (limit !== null && results.length >= limit) break;
             const abs = path.join(realRoot, ...rel.split('/'));
             try {
                 const entry = await fs.lstat(abs);
@@ -983,6 +1025,9 @@ async function createPrimitives(options = {}) {
             } catch {
                 continue;
             }
+        }
+        if (limit !== null && paths.length > results.length) {
+            emitWarning(`q.files(${JSON.stringify(glob || '*')}, { limit: ${limit} }): 匹配 ${paths.length} 个文件，已截断返回前 ${results.length} 条`);
         }
         return results;
     }
@@ -1000,12 +1045,23 @@ async function createPrimitives(options = {}) {
             firstDefined(source.context_lines, source.contextLines),
             0, 0, limits.maxContextLines,
         );
+        const rawMaxBytes = firstDefined(source.maxBytes, source.max_bytes);
+        const maxBytes = rawMaxBytes !== undefined
+            ? clampInt(rawMaxBytes, limits.maxSearchScanBytes, 1024, limits.maxSearchScanBytes)
+            : limits.maxSearchScanBytes;
+        const rawTimeoutMs = firstDefined(source.timeoutMs, source.timeout_ms, source.timeout);
+        const timeoutMs = rawTimeoutMs !== undefined
+            ? clampInt(rawTimeoutMs, limits.searchBudgetMs, 150, limits.searchBudgetMs)
+            : undefined;
         return {
             glob: typeof source.glob === 'string' && source.glob.trim() ? source.glob.trim() : '',
             isRegex: source.is_regex !== false && source.isRegex !== false,
             caseSensitive: source.case_sensitive === true || source.caseSensitive === true,
             contextLines,
             maxResults,
+            maxBytes,
+            timeoutMs,
+            withMeta: source.withMeta === true || source.with_meta === true,
         };
     }
 
@@ -1028,7 +1084,7 @@ async function createPrimitives(options = {}) {
             limited.push(`工作区文件清单被截断 (上限 ${limits.maxFiles} 个文件)`);
         }
         const startedAt = Date.now();
-        const deadline = searchDeadline();
+        const deadline = searchDeadline(options.timeoutMs);
         const searchDiag = {
             glob: options.glob || '',
             candidateFiles: paths.length,
@@ -1186,8 +1242,8 @@ async function createPrimitives(options = {}) {
                     limited.push(`扫描文件数达到上限 (${limits.maxSearchFiles} 个)`);
                     break outer;
                 }
-                if (searchDiag.readBytes + meta.size > limits.maxSearchScanBytes) {
-                    limited.push(`扫描字节达到上限 (${limits.maxSearchScanBytes} 字节)`);
+                if (searchDiag.readBytes + meta.size > options.maxBytes) {
+                    limited.push(`扫描字节达到上限 (${options.maxBytes} 字节)`);
                     break outer;
                 }
                 if (Date.now() >= deadline) {
@@ -1243,7 +1299,17 @@ async function createPrimitives(options = {}) {
             }
         }
         searchDiag.hitsCount = hits.length;
-        return { hits, limited };
+        return {
+            hits,
+            limited,
+            meta: {
+                partial: limited.length > 0,
+                scannedFiles: searchDiag.scannedFiles,
+                candidateFiles: paths.length,
+                totalFiles,
+                budgetReason: limited.length ? limited.join('；') : null,
+            },
+        };
     }
 
     const { graphCache, ledgerProvider, refsProvider } = options;
@@ -1308,25 +1374,28 @@ async function createPrimitives(options = {}) {
                 return workingTreeDiff(realRoot, target, { signal, deadlineAt: queryDeadlineAt, maxBytes: limits.maxFileBytes });
             });
         },
-        async files(glob) {
+        async files(glob, opts) {
             return runPrimitive('files', async () => {
                 if (glob !== undefined && glob !== null && typeof glob !== 'string') {
-                    throw new Error('q.files: glob must be a string');
+                    throw new Error('q.files: glob must be a string (e.g. q.files("src/**") or q.files("*", { groupByDir: true }))');
                 }
-                return walkFiles(glob);
+                return walkFiles(glob, opts);
             });
         },
 
-        async search(query, opts) {
+        async search(pattern, opts) {
             return runPrimitive('search', async () => {
-                if (typeof query !== 'string' || !query.trim()) {
-                    throw new Error('q.search: query must be a non-empty string');
+                if (typeof pattern !== 'string' || !pattern.trim()) {
+                    throw new Error('q.search: pattern must be a non-empty string (e.g. q.search("StreamHandler", { glob: "modules/**" }))');
                 }
                 const options = normalizeSearchOptions(opts);
-                const needle = query.trim();
-                const { hits, limited } = await searchFiles(needle, options);
+                const needle = pattern.trim();
+                const { hits, limited, meta } = await searchFiles(needle, options);
                 if (limited.length) {
-                    emitWarning(`q.search("${needle}"): 扫描触及预算上限（${limited.join('；')}），已返回当前捕获的 ${hits.length} 条命中；建议传入 glob 收窄目录`);
+                    emitWarning(`q.search("${needle}"): 扫描触及预算上限（${limited.join('；')}），已扫 ${meta.scannedFiles}/${meta.candidateFiles} 文件，返回当前捕获的 ${hits.length} 条命中；建议传入 glob 收窄目录`);
+                }
+                if (options.withMeta) {
+                    return { hits, ...meta };
                 }
                 return hits;
             });
@@ -1501,7 +1570,7 @@ async function createPrimitives(options = {}) {
 
         async graph(options) {
             return runPrimitive('graph', async () => {
-                const glob = normalizeGraphGlob(options);
+                const { glob, includeExternal } = normalizeGraphOptions(options);
                 let g;
                 if (typeof graphCache?.getGraph === 'function') {
                     ({ graph: g } = await graphCache.getGraph(realRoot, {
@@ -1578,27 +1647,33 @@ async function createPrimitives(options = {}) {
                     const matched = new Set();
                     for (const rel of filesList) {
                         try {
-                            if (matchGlobList(rel, glob)) matched.add(rel);
+                            if (matchSearchGlobList(rel, glob)) matched.add(rel);
                         } catch (error) {
                             throw primitiveError('graph', 'QUERY_ARGUMENT', error.message);
                         }
                     }
-                    const filteredDeps = {};
-                    const filteredRdeps = {};
-                    for (const rel of matched) {
-                        setOwn(filteredDeps, rel, Object.prototype.hasOwnProperty.call(deps, rel) ? deps[rel] : []);
-                        setOwn(filteredRdeps, rel, Object.prototype.hasOwnProperty.call(rdeps, rel) ? rdeps[rel] : []);
+                    let scopedDeps = deps;
+                    let scopedRdeps = rdeps;
+                    if (!includeExternal) {
+                        scopedDeps = {};
+                        scopedRdeps = {};
+                        for (const rel of matched) {
+                            setOwn(scopedDeps, rel, Object.prototype.hasOwnProperty.call(deps, rel) ? deps[rel] : []);
+                            setOwn(scopedRdeps, rel, Object.prototype.hasOwnProperty.call(rdeps, rel) ? rdeps[rel] : []);
+                        }
                     }
                     return {
                         files: [...matched].sort((a, b) => a.localeCompare(b)),
-                        deps: filteredDeps,
-                        rdeps: filteredRdeps,
+                        deps: scopedDeps,
+                        rdeps: scopedRdeps,
                         ipc: ipc.filter((item) => matched.has(item.path)),
                         truncated,
                         stats: {
                             ...stats,
                             filtered: true,
                             glob,
+                            includeExternal,
+                            scope: includeExternal ? 'glob+external' : 'glob-only',
                             matchedFiles: matched.size,
                             totalFiles: filesList.length,
                         },
@@ -1611,7 +1686,7 @@ async function createPrimitives(options = {}) {
                     rdeps,
                     ipc,
                     truncated,
-                    stats,
+                    stats: { ...stats, scope: 'all' },
                 };
             });
         },

@@ -78,6 +78,9 @@ function renderContributors(rows) {
     return rows.map(r => `- ${whoOf(r.maid, r.maid ? null : 'external')}：${r.batches} 次改动 · +${r.added}/-${r.removed} · 最近 ${fmtTime(r.last_at)}`).join('\n');
 }
 function projectHeader(project, rootInfo) {
+    if (!project) {
+        return `- 模式：工作区只读（未绑定工程）\n- 根目录：${rootInfo.root}${rootInfo.workspaceAlias ? `（工作区 \`${rootInfo.workspaceAlias}\`）` : ''}`;
+    }
     return `- 工程：${project.name}（\`${project.id}\`）· 状态 ${project.status}\n- 根目录：${rootInfo.root}${rootInfo.workspaceAlias ? `（工作区 \`${rootInfo.workspaceAlias}\`）` : ''}${rootInfo.writable ? '' : `\n- ⚠️ ${rootInfo.blockedReason}`}`;
 }
 function maidOf(args) {
@@ -160,6 +163,58 @@ function createNativeService(options = {}) {
         const rootInfo = runtime.resolver.projectRoot(project);
         if (write && !rootInfo.writable) throw new Error(`${P} ${rootInfo.blockedReason}`);
         return { project, rootInfo };
+    }
+    /**
+     * 只读命令作用域解析：传了 projectId 时走工程上下文，省略时直接按工作区/目录只读执行，不隐式创建工程。
+     */
+    async function readScopeOf(args) {
+        const id = A.str(args, 'projectId', 'project', 'id');
+        if (id) return projectOf(args);
+
+        const rawWorkspacePath = A.str(args, 'workspacePath');
+        if (rawWorkspacePath) {
+            const abs = path.resolve(rawWorkspacePath);
+            const ws = runtime.resolver.list()
+                .filter(item => isPathInside(abs, item.path) || path.resolve(item.path) === abs)
+                .sort((a, b) => b.path.length - a.path.length)[0] || null;
+            if (!ws && !runtime.resolver.isWritable(abs)) {
+                throw new Error(`${P} 目录不在已登记工作区或允许目录内：${abs}。请先对齐工作区或传入有效 workspace。`);
+            }
+            return {
+                project: null,
+                rootInfo: {
+                    root: abs,
+                    writable: ws ? Boolean(ws.enabled) : runtime.resolver.isWritable(abs),
+                    blockedReason: null,
+                    workspaceAlias: ws?.alias || null,
+                },
+            };
+        }
+
+        const wsRef = A.str(args, 'workspace', 'workspaceAlias');
+        let ws = null;
+        if (wsRef) {
+            ws = runtime.resolver.find(wsRef, { includeDisabled: true });
+            if (!ws) throw new Error(`${P} 工作区“${wsRef}”不存在。可用 ListWorkspaces 查询。`);
+        } else {
+            ws = runtime.resolver.active();
+            if (!ws) {
+                const enabled = runtime.resolver.enabled();
+                if (enabled.length === 1) ws = enabled[0];
+            }
+        }
+        if (!ws) {
+            throw new Error(`${P} 缺少 projectId，且当前无激活工作区。请传入 projectId / workspace / workspacePath，或先对齐工作区。`);
+        }
+        return {
+            project: null,
+            rootInfo: {
+                root: path.resolve(ws.path),
+                writable: Boolean(ws.enabled),
+                blockedReason: null,
+                workspaceAlias: ws.alias || null,
+            },
+        };
     }
     function fileOf(ctx, input, { write = false } = {}) {
         const file = runtime.resolver.resolveInProject(ctx.rootInfo, input);
@@ -359,7 +414,7 @@ function createNativeService(options = {}) {
         });
     }
     async function readCode(args) {
-        const ctx = await projectOf(args);
+        const ctx = await readScopeOf(args);
         const targets = collectReadTargets(ctx, args);
         const needle = A.pick(args, 'find', 'search');
         if (needle !== undefined) return findInFiles(ctx, targets, String(needle));
@@ -403,7 +458,7 @@ function createNativeService(options = {}) {
     }
 
     async function outlineCmd(args) {
-        const ctx = await projectOf(args);
+        const ctx = await readScopeOf(args);
         const inputs = [A.str(args, 'path', 'file', 'filePath'), ...A.list(A.pick(args, 'paths', 'files'))].filter(Boolean);
         if (!inputs.length) throw new Error(`${P} Outline 需要 path 或 paths（多个用换行或逗号分隔）。`);
         const depth = posInt(A.pick(args, 'depth'), undefined);
@@ -440,7 +495,10 @@ function createNativeService(options = {}) {
             const outline = await outlineOf(file.rel, meta.text);
             if (!outline) { blocks.push(`### \`${file.rel}\`\n- ${astUnavailableReason(file.rel)}`); continue; }
             const rendered = SR.renderOutline(outline, { depth, kinds });
-            blocks.push([`### \`${file.rel}\` · ${outline.lang} · ${outline.lineCount} 行 · 显示 ${rendered.shown}/${rendered.total} 个符号${outline.hasError ? ' · ⚠️ 文件存在语法错误，区间为尽力提取' : ''}`, rendered.text || '- （无符号）'].join('\n'));
+            const depthNote = depth && rendered.shown < rendered.total
+                ? `（depth=${depth}${depth === 1 ? ' 顶层视图，传 depth=2 可展开类方法' : ''}）`
+                : '';
+            blocks.push([`### \`${file.rel}\` · ${outline.lang} · ${outline.lineCount} 行 · 显示 ${rendered.shown}/${rendered.total} 个符号${depthNote}${outline.hasError ? ' · ⚠️ 文件存在语法错误，区间为尽力提取' : ''}`, rendered.text || '- （无符号）'].join('\n'));
             details.push({ path: file.rel, lang: outline.lang, hasError: outline.hasError, lineCount: outline.lineCount, symbols: outline.symbols });
         }
         if (files.length > runtime.readMaxFiles) blocks.push(`- ⚠️ 仅处理前 ${runtime.readMaxFiles} 个文件（共 ${files.length} 个）。`);
@@ -449,13 +507,13 @@ function createNativeService(options = {}) {
     }
 
     async function findSymbolCmd(args) {
-        const ctx = await projectOf(args);
+        const ctx = await readScopeOf(args);
         const name = A.str(args, 'name', 'symbol', 'query');
         if (!name) throw new Error(`${P} FindSymbol 需要 name（符号名或限定名）。`);
         if (!runtime.indexer?.usable) throw new Error(`${P} FindSymbol 需要 AST 索引器：${astStatusNote() || '不可用'}。可改用 ReadCode glob=… find=… 做文本查找。`);
         const scopeArg = A.str(args, 'scope').toLowerCase();
         let root = ctx.rootInfo.root;
-        let scopeLabel = '工程根';
+        let scopeLabel = ctx.project ? '工程根' : (ctx.rootInfo.workspaceAlias ? `工作区 \`${ctx.rootInfo.workspaceAlias}\`` : '工作区根');
         if (scopeArg === 'workspace') {
             const ws = runtime.resolver.list().filter(item => isPathInside(root, item.path) || path.resolve(item.path) === path.resolve(root))
                 .sort((a, b) => b.path.length - a.path.length)[0];
@@ -500,7 +558,8 @@ function createNativeService(options = {}) {
     function scanRootOf(ctx, args) {
         const scopeArg = A.str(args, 'scope').toLowerCase();
         const root = ctx.rootInfo.root;
-        if (!scopeArg || scopeArg === 'project') return { root, label: '工程根' };
+        const defaultLabel = ctx.project ? '工程根' : (ctx.rootInfo.workspaceAlias ? `工作区 \`${ctx.rootInfo.workspaceAlias}\`` : '工作区根');
+        if (!scopeArg || scopeArg === 'project') return { root, label: defaultLabel };
         if (scopeArg !== 'workspace') throw new Error(`${P} scope 只能是 project（默认）或 workspace。`);
         const ws = runtime.resolver.list().filter(item => isPathInside(root, item.path))
             .sort((a, b) => b.path.length - a.path.length)[0];
@@ -615,7 +674,7 @@ function createNativeService(options = {}) {
         return { text: renderedText, details };
     }
     async function traceCmd(args) {
-        const ctx = await projectOf(args);
+        const ctx = await readScopeOf(args);
         const raw = A.str(args, 'target', 'query');
         const target = LG.parseTarget(raw);
         if (!target) throw new Error(`${P} Trace 需要 target，形如 ipc:通道名、global:名称、page:xxx.html、file:相对路径。`);
@@ -671,7 +730,7 @@ function createNativeService(options = {}) {
         return textResult([title, head, ...rest].join('\n'), { command: 'Trace', kind: target.kind, found: result.found, ...result.details });
     }
     async function referencesCmd(args, _context, signal) {
-        const ctx = await projectOf(args);
+        const ctx = await readScopeOf(args);
         const name = A.str(args, 'name', 'symbol', 'query');
         if (!name) throw new Error(`${P} References 需要 name（符号名）。`);
         if (!runtime.indexer?.usable) throw new Error(`${P} References 需要 AST 索引器：${astStatusNote() || '不可用'}。`);
@@ -1273,13 +1332,14 @@ function createNativeService(options = {}) {
     }
 
     async function queryCmd(args, _context, signal) {
-        const ctx = await projectOf(args);
+        const ctx = await readScopeOf(args);
         const { project } = ctx;
         const scoped = scanRootOf(ctx, args);
         let diagnostics = null;
         const warnings = [];
         const ledgerProvider = {
             async history(params = {}) {
+                if (!project) throw new Error(`${P} q.history 需要工程账本，请传入 projectId。`);
                 let todoId = null;
                 if (params.todo !== undefined && params.todo !== null) {
                     todoId = (await store().getTodoBySeq(project.id, Number(String(params.todo).replace(/^#/, ''))))?.id ?? -1;
@@ -1319,6 +1379,7 @@ function createNativeService(options = {}) {
                 };
             },
             async diff(params = {}) {
+                if (!project) throw new Error(`${P} q.diff 需要工程账本，请传入 projectId。`);
                 let nodes = [];
                 let batchReason = '';
                 let batchMaid = null;
@@ -1378,7 +1439,7 @@ function createNativeService(options = {}) {
             ? ''
             : `\n\n[Query 范围] ${scoped.label} · 根 ${scoped.root}（返回路径相对该根，而非工程根）`;
         return textResult(text + scopeNote, {
-            command: 'Query', projectId: project.id, scope: scoped.label, root: scoped.root, value,
+            command: 'Query', ...(project ? { projectId: project.id } : {}), scope: scoped.label, root: scoped.root, value,
             ...(diagnostics ? { diagnostics } : {}),
             ...(warnings.length ? { warnings } : {}),
         });

@@ -246,13 +246,84 @@ function vmBootstrap() {
                     };
                 }));
             },
+            edges() {
+                const list = [];
+                for (const from of Object.keys(depsMap)) {
+                    const out = depsMap[from];
+                    if (!Array.isArray(out)) continue;
+                    for (const edge of out) {
+                        list.push({
+                            from: toPosixRel(from),
+                            to: toPosixRel(edge && edge.path),
+                            line: Number(edge && edge.line) || 0,
+                            kind: String(edge && edge.kind || ''),
+                        });
+                    }
+                }
+                return list;
+            },
+            summary() {
+                const dirCounts = new Map();
+                for (const rel of filesList) {
+                    const clean = toPosixRel(rel);
+                    const slash = clean.indexOf('/');
+                    const dir = slash === -1 ? '.' : clean.slice(0, slash);
+                    dirCounts.set(dir, (dirCounts.get(dir) || 0) + 1);
+                }
+                let edgesCount = 0;
+                for (const from of Object.keys(depsMap)) {
+                    if (Array.isArray(depsMap[from])) edgesCount += depsMap[from].length;
+                }
+                const topDirs = [...dirCounts.entries()]
+                    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+                    .slice(0, 12)
+                    .map(([dir, count]) => ({ dir, count }));
+                return {
+                    filesCount: filesList.length,
+                    edgesCount,
+                    topDirs,
+                    truncated,
+                    stats,
+                };
+            },
+            toJSON() {
+                return {
+                    summary: handle.summary(),
+                    files: handle.files(),
+                    deps: depsMap,
+                    rdeps: rdepsMap,
+                    truncated,
+                    stats,
+                };
+            },
         };
         Object.defineProperty(handle, 'truncated', { value: truncated, enumerable: true });
         Object.defineProperty(handle, 'stats', { value: Object.freeze(stats), enumerable: true });
         return Object.freeze(handle);
     }
 
+    const QUERY_HELP = Object.freeze({
+        primitives: {
+            files: 'await q.files(glob?, { limit?, groupByDir? }) -> 文件列表或按目录聚合摘要',
+            search: 'await q.search(pattern, { glob?, isRegex?, caseSensitive?, maxResults?, contextLines?, maxBytes?, timeoutMs?, withMeta? }) -> 命中数组或 { hits, partial, scannedFiles, candidateFiles, totalFiles, budgetReason }',
+            read: 'await q.read("path" | "path:10-40" | "path:head:30" | "path:tail:30" | "path#Symbol") -> 文本内容',
+            outline: 'await q.outline("path") -> AST 符号列表',
+            symbols: 'await q.symbols({ name?, kind?, glob?, exact?, limit? }) -> 跨仓 AST 符号命中',
+            refs: 'await q.refs(name, { path?, glob?, includeTests?, limit?, maxPerFile? }) -> 声明与引用分层',
+            graph: 'await q.graph(glob? | { glob?, includeExternal? }) -> 句柄（depsOf/rdepsOf/files/edges/summary/ipc，直接 return 可序列化）',
+            history: 'await q.history({ path?, query?, actor?, todo?, op?, batch?, limit? }) -> 工程提交历史（需传 projectId）',
+            diff: 'await q.diff({ node? | batch? }) -> 工程节点 diff（需传 projectId）',
+        },
+        examples: [
+            'const dirs = await q.files("*", { groupByDir: true }); return dirs;',
+            'const g = await q.graph({ glob: "*.js", includeExternal: true }); return { summary: g.summary(), rdeps: g.rdepsOf("modules/messageProcessor.js") };',
+        ],
+    });
+
     const q = Object.freeze({
+        help() {
+            return QUERY_HELP;
+        },
         async refs(name, opts) {
             const result = await invokeHost('refs', opts === undefined ? [name] : [name, opts]);
             for (const key of ['declarations', 'usages', 'folded']) asPathRecords(result[key]);
@@ -268,8 +339,13 @@ function vmBootstrap() {
             asPathRecords(result.files);
             return result;
         },
-        async files(glob) {
-            return asPathRecords(await invokeHost('files', glob === undefined ? [] : [glob]));
+        async files(glob, opts) {
+            const args = opts !== undefined ? [glob, opts] : (glob === undefined ? [] : [glob]);
+            const result = await invokeHost('files', args);
+            if (Array.isArray(result) && result.length > 0 && typeof result[0]?.path === 'string') {
+                return asPathRecords(result);
+            }
+            return result;
         },
         async outline(targetPath) {
             return await invokeHost('outline', [toPathTarget(targetPath)]);
@@ -278,26 +354,34 @@ function vmBootstrap() {
             return asPathRecords(await invokeHost('symbols', opts === undefined ? [] : [opts]));
         },
         async graph(options) {
-            let glob;
+            let payload;
             if (typeof options === 'string') {
-                glob = options;
+                payload = options;
             } else if (options !== undefined && options !== null) {
                 if (typeof options !== 'object' || Array.isArray(options)) {
-                    throw new Error('q.graph: expected a glob string or { glob }');
+                    throw new Error('q.graph: expected a glob string or { glob?, includeExternal? }');
                 }
                 if (options.glob !== undefined && options.glob !== null && typeof options.glob !== 'string') {
                     throw new Error('q.graph: glob must be a string');
                 }
-                glob = options.glob;
+                payload = {
+                    ...(options.glob !== undefined ? { glob: options.glob } : {}),
+                    ...(options.includeExternal !== undefined ? { includeExternal: Boolean(options.includeExternal) } : {}),
+                };
             }
-            const args = glob === undefined || glob === null ? [] : [glob];
+            const args = payload === undefined ? [] : [payload];
             return makeGraphHandle(await invokeHost('graph', args));
         },
         async read(target) {
             return await invokeHost('read', [toPathTarget(target, { lines: true })]);
         },
-        async search(query, opts) {
-            return asPathRecords(await invokeHost('search', opts === undefined ? [query] : [query, opts]));
+        async search(pattern, opts) {
+            const result = await invokeHost('search', opts === undefined ? [pattern] : [pattern, opts]);
+            if (result && !Array.isArray(result) && Array.isArray(result.hits)) {
+                asPathRecords(result.hits);
+                return result;
+            }
+            return asPathRecords(result);
         },
     });
 

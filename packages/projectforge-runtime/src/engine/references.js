@@ -253,14 +253,18 @@ async function findReferences(opts) {
         if (n < maxPerFile) { kept.push(u); perFile.set(u.file, n + 1); }
         else fold.set(u.file, (fold.get(u.file) || 0) + 1);
     }
+    const omitted = Math.max(0, kept.length - limit);
     return { name, root, declarations, imports, usages: kept.slice(0, limit), folded: [...fold].map(([file, n]) => ({ path: file, file, count: n, n })),
         counts, filesScanned, filesSkippedByBudget: files.length - cursor, totalFiles: files.length,
-        elapsedMs: elapsed(), budgetMs, degraded, truncated: kept.length > limit, limit, maxPerFile };
+        elapsedMs: elapsed(), budgetMs, degraded, truncated: omitted > 0, omitted, limit, maxPerFile };
 }
 
 function renderReferences(r) {
+    const truncatedText = r.truncated
+        ? `truncated=true (omitted ${r.omitted ?? 0}，建议传 glob/path 或 includeTests=false 收窄)`
+        : 'truncated=false';
     return [`## References · ${r.name}`, `- 声明：${r.declarations.map(d => `${d.file}:${d.line} (${d.kind})`).join('、') || '未找到'}`,
-        `- 扫描 ${r.filesScanned}/${r.totalFiles} 文件 · ${r.elapsedMs}ms / ${r.budgetMs}ms · degraded=${r.degraded} · truncated=${r.truncated}`,
+        `- 扫描 ${r.filesScanned}/${r.totalFiles} 文件 · ${r.elapsedMs}ms / ${r.budgetMs}ms · degraded=${r.degraded} · ${truncatedText}`,
         ...r.usages.map(u => `- ${u.file}:${u.line} (${u.confidence})${u.chain ? ` [${u.chain}]` : ''} ${u.snippet}`),
         ...r.imports.map(i => `- 导入 ${i.file}:${i.line} ${i.snippet}`),
         ...r.folded.map(f => `- ${f.file} (+${f.n} more in this file)`)].join('\n');

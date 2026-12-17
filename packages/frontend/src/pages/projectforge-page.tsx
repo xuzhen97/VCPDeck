@@ -15,6 +15,7 @@ import {
 	RefreshCw,
 	RotateCw,
 	Search,
+	Trash2,
 } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
@@ -25,6 +26,12 @@ import { PageHeading } from "@/components/page-heading";
 import { StatusChip } from "@/components/status-chip";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+	Dialog,
+	DialogContent,
+	DialogDescription,
+	DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 
 const STATUS_TONE: Record<string, "success" | "warning" | "neutral"> = {
@@ -38,6 +45,23 @@ const STATUS_LABEL: Record<string, string> = {
 	review: "待验收",
 	active: "施工中",
 };
+
+function projectSelectionKey(
+	proj: Pick<ProjectForgeRemoteProjectItem, "clientId" | "projectId">,
+): string {
+	return `${proj.clientId}:${proj.projectId}`;
+}
+
+/** 仅允许删除在线机器上未软删且状态为「已验收」的 V 工程。 */
+function canDeleteProject(proj: ProjectForgeRemoteProjectItem): boolean {
+	return proj.clientOnline && !proj.deletedAt && proj.status === "accepted";
+}
+
+function disabledDeleteReason(proj: ProjectForgeRemoteProjectItem): string {
+	if (proj.deletedAt) return "工程已软删";
+	if (!proj.clientOnline) return "机器离线，仅支持只读查看";
+	return "仅支持删除已验收 (accepted) 状态的工程";
+}
 
 /** 跨机 V工程总览：直接读取 Server 轻量工程投影表，离线机器保留只读摘要可见。 */
 export function ProjectForgePage() {
@@ -56,6 +80,15 @@ export function ProjectForgePage() {
 	const [customTokenInput, setCustomTokenInput] = useState("");
 	const [authBusy, setAuthBusy] = useState(false);
 	const [authNotice, setAuthNotice] = useState<string | null>(null);
+	const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
+	const [deleteTargets, setDeleteTargets] = useState<
+		ProjectForgeRemoteProjectItem[]
+	>([]);
+	const [deleteBusy, setDeleteBusy] = useState(false);
+	const [deleteNotice, setDeleteNotice] = useState<{
+		tone: "success" | "error";
+		text: string;
+	} | null>(null);
 
 	const loadBundle = useCallback(
 		async (signal: AbortSignal) => {
@@ -183,6 +216,86 @@ export function ProjectForgePage() {
 
 	const resource = useResource(loadBundle);
 
+	const clearSelection = useCallback(() => {
+		setSelectedKeys(new Set());
+	}, []);
+
+	const toggleSelectProject = useCallback(
+		(proj: ProjectForgeRemoteProjectItem, checked: boolean) => {
+			const key = projectSelectionKey(proj);
+			setSelectedKeys((prev) => {
+				const next = new Set(prev);
+				if (checked) next.add(key);
+				else next.delete(key);
+				return next;
+			});
+		},
+		[],
+	);
+
+	const handleConfirmDelete = useCallback(async () => {
+		if (deleteTargets.length === 0) return;
+		setDeleteBusy(true);
+		setDeleteNotice(null);
+		try {
+			const grouped = new Map<string, ProjectForgeRemoteProjectItem[]>();
+			for (const item of deleteTargets) {
+				const list = grouped.get(item.clientId) ?? [];
+				list.push(item);
+				grouped.set(item.clientId, list);
+			}
+
+			const deletedKeys = new Set<string>();
+			let deletedCount = 0;
+			const errors: string[] = [];
+
+			await Promise.all(
+				[...grouped.entries()].map(async ([targetClientId, items]) => {
+					try {
+						await sdk.projectforge.invoke(targetClientId, "DeleteProjects", {
+							projectIds: items.map((i) => i.projectId),
+						});
+						deletedCount += items.length;
+						for (const item of items) {
+							deletedKeys.add(projectSelectionKey(item));
+						}
+					} catch (error) {
+						const clientLabel = items[0]?.clientName ?? targetClientId;
+						const msg =
+							error instanceof Error ? error.message : "删除工程失败";
+						errors.push(`${clientLabel}：${msg}`);
+					}
+				}),
+			);
+
+			if (deletedKeys.size > 0) {
+				setSelectedKeys((prev) => {
+					const next = new Set(prev);
+					for (const key of deletedKeys) next.delete(key);
+					return next;
+				});
+			}
+			setDeleteTargets([]);
+			if (errors.length > 0) {
+				setDeleteNotice({
+					tone: "error",
+					text:
+						deletedCount > 0
+							? `已删除 ${deletedCount} 个工程，部分失败：${errors.join("；")}`
+							: `删除失败：${errors.join("；")}`,
+				});
+			} else {
+				setDeleteNotice({
+					tone: "success",
+					text: `已删除 ${deletedCount} 个已验收工程`,
+				});
+			}
+			resource.reload();
+		} finally {
+			setDeleteBusy(false);
+		}
+	}, [deleteTargets, resource, sdk]);
+
 	const summary = useMemo(() => {
 		const clients = resource.data?.clients ?? [];
 		const readyCount = clients.filter(
@@ -216,6 +329,14 @@ export function ProjectForgePage() {
 	const clients = resource.data?.clients ?? [];
 	const projectsPage = resource.data?.projects;
 	const auditsPage = resource.data?.audits;
+	const visibleProjects = projectsPage?.data ?? [];
+	const deletableProjects = visibleProjects.filter(canDeleteProject);
+	const selectedProjects = deletableProjects.filter((p) =>
+		selectedKeys.has(projectSelectionKey(p)),
+	);
+	const allDeletableSelected =
+		deletableProjects.length > 0 &&
+		selectedProjects.length === deletableProjects.length;
 
 	return (
 		<div className="space-y-6">
@@ -436,6 +557,7 @@ export function ProjectForgePage() {
 									onChange={(e) => {
 										setQ(e.target.value);
 										setPage(1);
+										clearSelection();
 									}}
 								/>
 							</div>
@@ -446,6 +568,7 @@ export function ProjectForgePage() {
 								onChange={(e) => {
 									setClientId(e.target.value);
 									setPage(1);
+									clearSelection();
 								}}
 							>
 								<option value="">全部机器</option>
@@ -462,6 +585,7 @@ export function ProjectForgePage() {
 								onChange={(e) => {
 									setStatus(e.target.value);
 									setPage(1);
+									clearSelection();
 								}}
 							>
 								<option value="">全部状态</option>
@@ -476,6 +600,7 @@ export function ProjectForgePage() {
 									onChange={(e) => {
 										setOnlineOnly(e.target.checked);
 										setPage(1);
+										clearSelection();
 									}}
 								/>
 								仅看在线
@@ -487,6 +612,7 @@ export function ProjectForgePage() {
 									onChange={(e) => {
 										setIncludeDeleted(e.target.checked);
 										setPage(1);
+										clearSelection();
 									}}
 								/>
 								含软删
@@ -494,6 +620,18 @@ export function ProjectForgePage() {
 						</div>
 					</CardHeader>
 					<CardContent>
+						{deleteNotice && (
+							<div
+								role="status"
+								className={`mb-3 rounded-md border px-3 py-2 text-xs ${
+									deleteNotice.tone === "error"
+										? "border-destructive/40 bg-destructive/10 text-destructive"
+										: "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+								}`}
+							>
+								{deleteNotice.text}
+							</div>
+						)}
 						{!projectsPage || projectsPage.data.length === 0 ? (
 							<EmptyState
 								title="暂无 V工程投影"
@@ -501,66 +639,152 @@ export function ProjectForgePage() {
 							/>
 						) : (
 							<div className="space-y-3">
+								<div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-secondary/20 px-3 py-2 text-xs">
+									<label className="flex items-center gap-2 text-muted-foreground">
+										<input
+											type="checkbox"
+											aria-label="全选当前页已验收工程"
+											disabled={deletableProjects.length === 0 || deleteBusy}
+											checked={allDeletableSelected}
+											onChange={(e) => {
+												if (e.target.checked) {
+													setSelectedKeys(
+														new Set(
+															deletableProjects.map(projectSelectionKey),
+														),
+													);
+												} else {
+													clearSelection();
+												}
+											}}
+										/>
+										<span>
+											全选当前页已验收（可删 {deletableProjects.length} 项）
+										</span>
+									</label>
+									<div className="flex items-center gap-2">
+										{selectedProjects.length > 0 && (
+											<>
+												<span className="text-muted-foreground">
+													已选 {selectedProjects.length} 项
+												</span>
+												<Button
+													type="button"
+													size="sm"
+													variant="ghost"
+													disabled={deleteBusy}
+													onClick={clearSelection}
+												>
+													清空选择
+												</Button>
+												<Button
+													type="button"
+													size="sm"
+													variant="destructive"
+													disabled={deleteBusy}
+													onClick={() => setDeleteTargets(selectedProjects)}
+												>
+													<Trash2 className="mr-1 size-3.5" />
+													批量删除 ({selectedProjects.length})
+												</Button>
+											</>
+										)}
+									</div>
+								</div>
 								<div className="divide-y divide-border/60 rounded-lg border border-border/70">
 									{projectsPage.data.map((proj) => {
 										const pct =
 											proj.todoTotal > 0
 												? Math.round((proj.todoDone / proj.todoTotal) * 100)
 												: 0;
+										const deletable = canDeleteProject(proj);
+										const key = projectSelectionKey(proj);
+										const checked = deletable && selectedKeys.has(key);
 										return (
 											<div
-												key={`${proj.clientId}:${proj.projectId}`}
+												key={key}
 												className={`flex flex-col gap-2 p-4 sm:flex-row sm:items-center sm:justify-between ${
 													!proj.clientOnline ? "opacity-75" : ""
 												}`}
 											>
-												<div className="min-w-0 space-y-1">
-													<div className="flex flex-wrap items-center gap-2">
-														<code className="rounded bg-secondary px-1.5 py-0.5 text-xs">
-															{proj.projectId}
-														</code>
-														<span className="truncate font-medium">
-															{proj.name}
-														</span>
-														<StatusChip
-															label={
-																proj.deletedAt
-																	? "已软删"
-																	: STATUS_LABEL[proj.status] ?? proj.status
-															}
-															tone={
-																proj.deletedAt
-																	? "danger"
-																	: STATUS_TONE[proj.status] ?? "neutral"
-															}
-														/>
-														<StatusChip
-															label={`${proj.clientName} · ${proj.clientOnline ? "在线" : "离线只读"}`}
-															tone={proj.clientOnline ? "success" : "neutral"}
-														/>
-													</div>
-													<div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-														<span>
-															工作区：{proj.workspaceAlias ?? "默认"}
-														</span>
-														<span>
-															Todo：{proj.todoDone}/{proj.todoTotal}
-															{proj.todoTotal > 0 ? ` (${pct}%)` : ""}
-														</span>
-														{proj.latestBatchId !== null && (
-															<span>
-																最新批次：b{proj.latestBatchId}
-																{proj.latestReason
-																	? ` · ${proj.latestReason}`
-																	: ""}
+												<div className="flex min-w-0 items-start gap-3">
+													<input
+														type="checkbox"
+														aria-label={`选择工程 ${proj.name}`}
+														className="mt-1 shrink-0"
+														disabled={!deletable || deleteBusy}
+														title={
+															deletable
+																? "勾选以批量删除该已验收工程"
+																: disabledDeleteReason(proj)
+														}
+														checked={checked}
+														onChange={(e) =>
+															toggleSelectProject(proj, e.target.checked)
+														}
+													/>
+													<div className="min-w-0 space-y-1">
+														<div className="flex flex-wrap items-center gap-2">
+															<code className="rounded bg-secondary px-1.5 py-0.5 text-xs">
+																{proj.projectId}
+															</code>
+															<span className="truncate font-medium">
+																{proj.name}
 															</span>
-														)}
-														<span>
-															更新：{new Date(proj.updatedAt).toLocaleString()}
-														</span>
+															<StatusChip
+																label={
+																	proj.deletedAt
+																		? "已软删"
+																		: STATUS_LABEL[proj.status] ?? proj.status
+																}
+																tone={
+																	proj.deletedAt
+																		? "danger"
+																		: STATUS_TONE[proj.status] ?? "neutral"
+																}
+															/>
+															<StatusChip
+																label={`${proj.clientName} · ${proj.clientOnline ? "在线" : "离线只读"}`}
+																tone={proj.clientOnline ? "success" : "neutral"}
+															/>
+														</div>
+														<div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+															<span>
+																工作区：{proj.workspaceAlias ?? "默认"}
+															</span>
+															<span>
+																Todo：{proj.todoDone}/{proj.todoTotal}
+																{proj.todoTotal > 0 ? ` (${pct}%)` : ""}
+															</span>
+															{proj.latestBatchId !== null && (
+																<span>
+																	最新批次：b{proj.latestBatchId}
+																	{proj.latestReason
+																		? ` · ${proj.latestReason}`
+																		: ""}
+																</span>
+															)}
+															<span>
+																更新：{new Date(proj.updatedAt).toLocaleString()}
+															</span>
+														</div>
 													</div>
 												</div>
 												<div className="flex shrink-0 items-center gap-2">
+													{deletable && (
+														<Button
+															type="button"
+															size="sm"
+															variant="outline"
+															aria-label={`删除工程 ${proj.name}`}
+															disabled={deleteBusy}
+															className="border-destructive/40 text-destructive hover:bg-destructive/10"
+															onClick={() => setDeleteTargets([proj])}
+														>
+															<Trash2 className="mr-1 size-3.5" />
+															删除
+														</Button>
+													)}
 													<Link
 														to={`/machines/${encodeURIComponent(proj.clientId)}/projectforge?projectId=${encodeURIComponent(proj.projectId)}`}
 													>
@@ -583,7 +807,10 @@ export function ProjectForgePage() {
 											size="sm"
 											variant="outline"
 											disabled={page <= 1}
-											onClick={() => setPage((p) => Math.max(1, p - 1))}
+											onClick={() => {
+												setPage((p) => Math.max(1, p - 1));
+												clearSelection();
+											}}
 										>
 											上一页
 										</Button>
@@ -594,7 +821,10 @@ export function ProjectForgePage() {
 											size="sm"
 											variant="outline"
 											disabled={page >= projectsPage.totalPages}
-											onClick={() => setPage((p) => p + 1)}
+											onClick={() => {
+												setPage((p) => p + 1);
+												clearSelection();
+											}}
 										>
 											下一页
 										</Button>
@@ -649,6 +879,67 @@ export function ProjectForgePage() {
 					</CardContent>
 				</Card>
 			)}
+
+			<Dialog
+				open={deleteTargets.length > 0}
+				onOpenChange={(open) => {
+					if (!open && !deleteBusy) setDeleteTargets([]);
+				}}
+			>
+				<DialogContent>
+					<DialogTitle>
+						{deleteTargets.length === 1
+							? "确认删除已验收 V工程"
+							: `确认批量删除 ${deleteTargets.length} 个已验收 V工程`}
+					</DialogTitle>
+					<DialogDescription>
+						删除后将从默认列表中移除（软删，可在「含软删」视图下查看或经工具恢复）。
+					</DialogDescription>
+					<ul className="mt-3 max-h-48 space-y-1.5 overflow-y-auto rounded-lg border border-border/60 bg-secondary/20 p-3 text-xs">
+						{deleteTargets.slice(0, 8).map((item) => (
+							<li
+								key={projectSelectionKey(item)}
+								className="flex items-center justify-between gap-2"
+							>
+								<span className="truncate font-medium">
+									<code className="mr-1.5 rounded bg-secondary px-1 py-0.5">
+										{item.projectId}
+									</code>
+									{item.name}
+								</span>
+								<span className="shrink-0 text-muted-foreground">
+									{item.clientName}
+								</span>
+							</li>
+						))}
+						{deleteTargets.length > 8 && (
+							<li className="text-muted-foreground">
+								…等共 {deleteTargets.length} 个已验收工程
+							</li>
+						)}
+					</ul>
+					<div className="mt-5 flex justify-end gap-2">
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							disabled={deleteBusy}
+							onClick={() => setDeleteTargets([])}
+						>
+							取消
+						</Button>
+						<Button
+							type="button"
+							variant="destructive"
+							size="sm"
+							disabled={deleteBusy}
+							onClick={handleConfirmDelete}
+						>
+							{deleteBusy ? "删除中…" : "确认删除"}
+						</Button>
+					</div>
+				</DialogContent>
+			</Dialog>
 		</div>
 	);
 }
