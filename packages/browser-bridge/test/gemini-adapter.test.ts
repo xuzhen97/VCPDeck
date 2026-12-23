@@ -64,4 +64,53 @@ describe("GeminiSiteAdapter", () => {
 		document.body.appendChild(stopBtn);
 		expect(adapter.isGenerating()).toBe(true);
 	});
+
+	it("ignores sidebar conversation actions menu buttons whose aria-label contains send keywords", () => {
+		document.body.innerHTML = `
+			<gem-nav-list-item data-test-id="conversation" data-conversation-id="c_2e78a65dad4c213c">
+				<a href="/app/2e78a65dad4c213c" aria-label="关于发送消息的调试">关于发送消息的调试</a>
+				<div class="hovered-trailing-content">
+					<gem-icon-button data-test-id="actions-menu-button" class="gem-conversation-actions-menu-button">
+						<button id="sidebar-menu-btn" class="mat-mdc-menu-trigger" aria-label="“关于发送消息的调试”的更多选项" aria-haspopup="menu" aria-expanded="false">
+							<mat-icon data-mat-icon-name="more_vert"></mat-icon>
+						</button>
+					</gem-icon-button>
+				</div>
+			</gem-nav-list-item>
+			<main>
+				<div class="composer">
+					<rich-textarea>
+						<div class="ql-editor" contenteditable="true" role="textbox"><p>你好</p></div>
+					</rich-textarea>
+					<button id="real-send-btn" class="send-button" aria-label="发送">发送</button>
+				</div>
+			</main>
+		`;
+		const adapter = new GeminiSiteAdapter(document);
+		const sidebarMenuBtn = document.getElementById("sidebar-menu-btn") as HTMLButtonElement;
+		const realSendBtn = document.getElementById("real-send-btn") as HTMLButtonElement;
+
+		let sidebarClicks = 0;
+		let sendClicks = 0;
+		sidebarMenuBtn.addEventListener("click", () => {
+			sidebarClicks += 1;
+		});
+		realSendBtn.addEventListener("click", () => {
+			sendClicks += 1;
+		});
+
+		expect(adapter.matchesSendButton(sidebarMenuBtn)).toBe(false);
+		expect(adapter.matchesSendButton(realSendBtn)).toBe(true);
+
+		// 即使真实发送按钮暂时被禁用，也不得误点侧边栏菜单按钮
+		realSendBtn.setAttribute("aria-disabled", "true");
+		expect(adapter.triggerNativeSend()).toBe(true);
+		expect(sidebarClicks).toBe(0);
+		expect(sendClicks).toBe(0);
+
+		realSendBtn.removeAttribute("aria-disabled");
+		expect(adapter.triggerNativeSend()).toBe(true);
+		expect(sidebarClicks).toBe(0);
+		expect(sendClicks).toBe(1);
+	});
 });

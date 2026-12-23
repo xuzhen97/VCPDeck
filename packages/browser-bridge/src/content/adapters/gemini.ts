@@ -29,6 +29,30 @@ const ALL_SEND_BUTTON_SELECTORS = [
 	'button[data-test-id="send-button"]',
 ];
 
+/** 发送按钮绝不可能出现的导航/侧边栏/菜单容器，防止会话标题包含关键字时误点“更多选项”菜单。 */
+const NON_SEND_CONTAINER_SELECTOR = [
+	"nav",
+	"aside",
+	'[role="navigation"]',
+	"bard-sidenav",
+	"side-navigation-content",
+	"gem-nav-list-item",
+	'[data-test-id="conversation"]',
+	'[data-test-id="actions-menu-button"]',
+	".gem-conversation-actions-menu-button",
+].join(", ");
+
+/** Gemini 输入区容器候选，优先把发送按钮查找限定在编辑器所在输入区内。 */
+const COMPOSER_CONTAINER_SELECTORS = [
+	"input-area-v2",
+	"input-container",
+	".input-area-container",
+	".input-area",
+	".composer",
+	"fieldset",
+	"form",
+];
+
 const STOP_BUTTON_SELECTORS = [
 	'button[aria-label*="Stop" i]',
 	'button[aria-label*="停止"]',
@@ -198,14 +222,14 @@ export class GeminiSiteAdapter implements SiteAdapter {
 		if (!(target instanceof Element)) return false;
 		for (const sel of ALL_SEND_BUTTON_SELECTORS) {
 			const btn = target.closest(sel);
-			if (btn && !this.isStopButton(btn)) return true;
+			if (btn && !this.isExcludedSendButton(btn)) return true;
 		}
 		return false;
 	}
 
 	triggerNativeSend(): boolean {
-		const btn = queryFirstVisible(this.doc, SEND_BUTTON_SELECTORS);
-		if (btn && !this.isStopButton(btn)) {
+		const btn = this.findVisibleSendButton();
+		if (btn) {
 			btn.click();
 			return true;
 		}
@@ -278,6 +302,38 @@ export class GeminiSiteAdapter implements SiteAdapter {
 	private isStopButton(el: Element): boolean {
 		const label = (el.getAttribute("aria-label") || "").toLowerCase();
 		return label.includes("stop") || label.includes("停止");
+	}
+
+	private isExcludedSendButton(el: Element): boolean {
+		if (this.isStopButton(el)) return true;
+		if (el.getAttribute("aria-haspopup") === "menu") return true;
+		if (el.classList.contains("mat-mdc-menu-trigger")) return true;
+		return el.closest(NON_SEND_CONTAINER_SELECTOR) !== null;
+	}
+
+	private findVisibleSendButton(): HTMLElement | null {
+		const editor = this.getEditor();
+		if (editor) {
+			for (const containerSel of COMPOSER_CONTAINER_SELECTORS) {
+				const scope = editor.closest(containerSel);
+				if (!scope) continue;
+				const scopedBtn = this.queryFirstVisibleSendButton(scope);
+				if (scopedBtn) return scopedBtn;
+			}
+		}
+		return this.queryFirstVisibleSendButton(this.doc);
+	}
+
+	private queryFirstVisibleSendButton(root: ParentNode): HTMLElement | null {
+		for (const sel of SEND_BUTTON_SELECTORS) {
+			const nodes = root.querySelectorAll<HTMLElement>(sel);
+			for (const node of nodes) {
+				if (isVisible(node) && !this.isExcludedSendButton(node)) {
+					return node;
+				}
+			}
+		}
+		return null;
 	}
 
 	private collectTurnRoots(selectors: string[]): HTMLElement[] {

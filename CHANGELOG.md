@@ -6,6 +6,7 @@
 
 ### Fixed
 
+- `@vcpdeck/browser-bridge`（[`gemini.ts`](packages/browser-bridge/src/content/adapters/gemini.ts)、[`gemini-adapter.test.ts`](packages/browser-bridge/test/gemini-adapter.test.ts)）：修复 Gemini Web 左侧边栏展开且会话标题包含「发送」/ `Send` / `Submit` 时，无作用域的发送按钮选择器误命中 `<gem-nav-list-item>` 内「更多选项」菜单按钮（`data-test-id="actions-menu-button"` / `aria-haspopup="menu"`），导致召回后弹出菜单而无法发送消息的问题；改为优先在编辑器所属输入区容器内查找，并显式排除侧边栏导航容器与菜单触发按钮。
 - `@vcpdeck/cli`（[`projectforge-local-mcp.ts`](packages/cli/src/projectforge-local-mcp.ts)、[`projectforge-setup.ts`](packages/cli/src/projectforge-setup.ts)）：修复 ProjectForge 规则与 MCP 描述过度强调“按行切片”导致宿主（agy / DSH 等）将几百行文件拆成 80–150 行连续翻页的问题，改为明确 ≤ 600 行整文件一次读取、多文件优先 `paths` 打包；同时拆分 `alignWorkspaceByPath` 消除只读工具传 `workspacePath` 时多余的 `ListProjects` 往返。
 
 ## [0.45.0] - 2026-12-17
