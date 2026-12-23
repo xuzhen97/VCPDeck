@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `@vcpdeck/agy-plugin`（`0.45.1`，[`src/horon/`](packages/agy-plugin/src/horon/)、[`pre-tool-use-hook.ts`](packages/agy-plugin/src/hooks/pre-tool-use-hook.ts)、[`post-tool-use-hook.ts`](packages/agy-plugin/src/hooks/post-tool-use-hook.ts)、[`server.ts`](packages/agy-plugin/src/mcp/server.ts)、[`app.ts`](packages/agy-plugin/ui/src/app.ts)）：以纯 TypeScript + Node 内置 `node:sqlite`（方案 A，零 Python 依赖）内嵌 Horon 云端约束与门禁电路，实现与上游 Python `rule_sync.py` 逐字节对齐的 `rules.db` WAL 原子同步与审计回传、Kahn 拓扑求值器（`AND`/`OR`/`CHAIN`/`UNLESS`）、零网络 `PreToolUse`/`PostToolUse` 门禁钩子（`hooks.json` 含 `matcher: "*"` 嵌套结构）、VCP 人设主权过滤（`skip-persona-tagged` / `circuit-only` / `full`），并在侧栏新增「Horon 电路」页签与「我的称呼（`defaultUserName`）」配置栏（面板动作复用已启用的 `vcpdeck_studio_get_state` 路由以避免升级后新增 app-only 工具被宿主默认禁用）；同步新增 `horon_cli`、`horon_circuit_status` MCP 工具及插件规则第 5 节（[`plugin/rules/AGENTS.md`](packages/agy-plugin/plugin/rules/AGENTS.md)）。
+
 ### Fixed
 
 - `@vcpdeck/browser-bridge`（[`gemini.ts`](packages/browser-bridge/src/content/adapters/gemini.ts)、[`gemini-adapter.test.ts`](packages/browser-bridge/test/gemini-adapter.test.ts)）：修复 Gemini Web 左侧边栏展开且会话标题包含「发送」/ `Send` / `Submit` 时，无作用域的发送按钮选择器误命中 `<gem-nav-list-item>` 内「更多选项」菜单按钮（`data-test-id="actions-menu-button"` / `aria-haspopup="menu"`），导致召回后弹出菜单而无法发送消息的问题；改为优先在编辑器所属输入区容器内查找，并显式排除侧边栏导航容器与菜单触发按钮。

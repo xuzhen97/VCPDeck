@@ -22,12 +22,25 @@ import {
 import {
 	type AgyHookInput,
 	clampText,
+	extractUserRequestText,
 	isSubagentSession,
 	isTrivialShortInput,
 	readConversationTail,
 	resolveConversationAgentName,
 	sha256Short,
 } from "../core/transcript-parser.js";
+import { resolveHoronRemote } from "../horon/credentials.js";
+import {
+	drainNotifications,
+	HoronEvaluator,
+	sense,
+	syncSession,
+} from "../horon/evaluator.js";
+import {
+	isNodeSqliteAvailable,
+	openRulesDatabase,
+	rulesDatabaseExists,
+} from "../horon/rules-db.js";
 
 const DEFAULT_MAX_CHARS = 6000;
 const DEFAULT_HISTORY_MESSAGES = 6;
@@ -75,7 +88,7 @@ export async function runPreInvocation(
 	).trim();
 	const transcriptPath = (hookInput.transcriptPath || "").trim();
 	const rawLastInput = (hookInput.lastUserInput || "").trim();
-	if (!convId || !rawLastInput) return {};
+	if (!convId) return {};
 	if (
 		isSubagentSession({
 			hookInput,
@@ -87,29 +100,73 @@ export async function runPreInvocation(
 		return {};
 	}
 
+	const prompt = rawLastInput
+		? rawLastInput.startsWith("/")
+			? rawLastInput
+			: extractUserRequestText(rawLastInput)
+		: "";
+
+	// 1. 纯本地 Horon 感知（支持 VCP 会话与中立会话，零网络，提醒永不被截断）
+	const horonBroadcast = (() => {
+		const horonRemote = resolveHoronRemote({ dataDir, processEnv: env });
+		if (
+			!horonRemote ||
+			!isNodeSqliteAvailable() ||
+			!rulesDatabaseExists(horonRemote.rulesDbPath)
+		) {
+			return "";
+		}
+		const db = openRulesDatabase(horonRemote.rulesDbPath);
+		try {
+			const notifications: string[] = [];
+			const initMsg = syncSession(db, convId, "antigravity");
+			if (initMsg) notifications.push(initMsg);
+
+			const isTurnStart =
+				hookInput.invocationNum === 0 || hookInput.invocationNum === undefined;
+			if (isTurnStart && prompt && !isOpeningTemplateText(prompt)) {
+				new HoronEvaluator(db, convId).endTurn();
+				const fired = sense(db, convId, {
+					eventType: "user_message",
+					text: prompt,
+				});
+				notifications.push(...fired);
+			}
+			return drainNotifications(db, convId, notifications);
+		} catch {
+			return "";
+		} finally {
+			db.close();
+		}
+	})();
+
+	const wrapResult = (vcpParts: string[]) => {
+		// Horon 提醒优先排在最前，永不被 RiverMemo 字符预算裁剪
+		const all = [horonBroadcast, ...vcpParts].filter(Boolean);
+		if (all.length === 0) return {};
+		return {
+			injectSteps: [{ systemMessage: { systemMessage: all.join("\n\n") } }],
+		};
+	};
+
+	if (!rawLastInput) return wrapResult([]);
+
 	const ownerAgentName = resolveConversationAgentName({
 		conversationId: convId,
 		lastUserInput: rawLastInput,
 		transcriptPath,
 		dataDir,
 	});
-	if (!ownerAgentName) return {};
+	if (!ownerAgentName) return wrapResult([]);
 
-	const prompt = rawLastInput.startsWith("/")
-		? rawLastInput
-		: clampText(rawLastInput, 2000)
-			? (await import("../core/transcript-parser.js")).extractUserRequestText(
-					rawLastInput,
-				)
-			: "";
 	if (!prompt || prompt.startsWith("/") || isOpeningTemplateText(prompt)) {
-		return {};
+		return wrapResult([]);
 	}
 
 	const sessionState = loadSessionState(convId, dataDir);
 	const inputHash = sha256Short(`${ownerAgentName}::${prompt}`);
 	if (sessionState.lastRecalledInputHash === inputHash) {
-		return {};
+		return wrapResult([]);
 	}
 
 	let resolvedClient: { client: VcpDeckClient; server: string };
@@ -121,7 +178,7 @@ export async function runPreInvocation(
 			resolvedClient = { client: res.client, server: res.summary.server };
 		}
 	} catch {
-		return {};
+		return wrapResult([]);
 	}
 
 	const { client, server } = resolvedClient;
@@ -142,7 +199,7 @@ export async function runPreInvocation(
 			agent = null;
 		}
 	}
-	if (agent && !agent.enabled) return {};
+	if (agent && !agent.enabled) return wrapResult([]);
 
 	const resolvedName = agent?.name ?? ownerAgentName;
 	const settings = loadSettings(dataDir);
@@ -313,12 +370,7 @@ export async function runPreInvocation(
 		dataDir,
 	);
 
-	const parts = [ringRes.text, memRes.text].filter(Boolean);
-	if (parts.length === 0) return {};
-
-	return {
-		injectSteps: [{ systemMessage: { systemMessage: parts.join("\n\n") } }],
-	};
+	return wrapResult([ringRes.text, memRes.text]);
 }
 
 if (!process.env.VITEST) {

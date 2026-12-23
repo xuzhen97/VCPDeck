@@ -13,11 +13,13 @@ mkdirSync(distDir, { recursive: true });
 rmSync(bundleRoot, { recursive: true, force: true });
 mkdirSync(bundleDist, { recursive: true });
 
-// 1. 打包 Stdio MCP Server 与 3 个 Hook 为独立无外部依赖 .cjs
+// 1. 打包 Stdio MCP Server 与 5 个 Hook 为独立无外部依赖 .cjs
 const targets = [
 	{ in: join(pkgRoot, "dist", "mcp", "server.js"), out: join(bundleDist, "server.cjs") },
 	{ in: join(pkgRoot, "dist", "hooks", "session-start-hook.js"), out: join(bundleDist, "session-start-hook.cjs") },
 	{ in: join(pkgRoot, "dist", "hooks", "pre-invocation-hook.js"), out: join(bundleDist, "pre-invocation-hook.cjs") },
+	{ in: join(pkgRoot, "dist", "hooks", "pre-tool-use-hook.js"), out: join(bundleDist, "pre-tool-use-hook.cjs") },
+	{ in: join(pkgRoot, "dist", "hooks", "post-tool-use-hook.js"), out: join(bundleDist, "post-tool-use-hook.cjs") },
 	{ in: join(pkgRoot, "dist", "hooks", "stop-hook.js"), out: join(bundleDist, "stop-hook.cjs") },
 ];
 
@@ -26,8 +28,9 @@ for (const t of targets) {
 		entryPoints: [t.in],
 		bundle: true,
 		platform: "node",
-		target: "node20",
+		target: "node22",
 		format: "cjs",
+		external: ["node:sqlite"],
 		outfile: t.out,
 		banner: { js: "#!/usr/bin/env node" },
 	});

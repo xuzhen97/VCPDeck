@@ -103,9 +103,83 @@ let state: StudioUiState = {
 	topics: [],
 };
 
-let activeTab: "topics" | "profile" | "tcr" = "topics";
+let activeTab: "topics" | "profile" | "horon" | "tcr" = "topics";
 let demoMaskMode = false;
 let caps: Record<string, unknown> = {};
+
+interface HoronUiState {
+	loading: boolean;
+	loadedOnce: boolean;
+	saving: boolean;
+	syncing: boolean;
+	error: string;
+	config: {
+		enabled: boolean;
+		remoteUrl: string;
+		hasRemoteKey: boolean;
+		remoteKeyMasked: string;
+		bootPolicy: "skip-persona-tagged" | "circuit-only" | "full";
+		source: "env" | "file" | "none";
+	};
+	dbExists: boolean;
+	localVersion: string | null;
+	counts: {
+		concepts: number;
+		sensors: number;
+		logics: number;
+		guards: number;
+		sensorHooks: number;
+		toolGuards: number;
+	};
+	guards: Array<{
+		id: number;
+		name: string;
+		tool: string;
+		argsPattern: string | null;
+		active: boolean;
+	}>;
+	activeSensors: Array<{
+		id: number;
+		name: string;
+		lifespan: string | null;
+	}>;
+	recentAudit: Array<{
+		id: number;
+		timestamp: string;
+		command: string;
+		conceptName: string | null;
+		subAction: string | null;
+	}>;
+}
+
+let horonState: HoronUiState = {
+	loading: false,
+	loadedOnce: false,
+	saving: false,
+	syncing: false,
+	error: "",
+	config: {
+		enabled: false,
+		remoteUrl: "https://aisoulkeeper.com",
+		hasRemoteKey: false,
+		remoteKeyMasked: "",
+		bootPolicy: "skip-persona-tagged",
+		source: "none",
+	},
+	dbExists: false,
+	localVersion: null,
+	counts: {
+		concepts: 0,
+		sensors: 0,
+		logics: 0,
+		guards: 0,
+		sensorHooks: 0,
+		toolGuards: 0,
+	},
+	guards: [],
+	activeSensors: [],
+	recentAudit: [],
+};
 let oneRingState = {
 	collapsed: false,
 	loading: false,
@@ -305,6 +379,10 @@ function renderMain() {
 		renderProfileTab(root);
 		return;
 	}
+	if (activeTab === "horon") {
+		renderHoronTab(root);
+		return;
+	}
 	if (activeTab === "tcr") {
 		renderTcrTab(root);
 		return;
@@ -467,13 +545,28 @@ function renderTopicsTab(root: HTMLElement) {
 }
 
 function renderProfileTab(root: HTMLElement) {
+	const userNameCard = `<div class="card">
+    <div class="card-head">
+      <span class="card-title">我的称呼（用于人设称谓与 OneRing）</span>
+    </div>
+    <div style="display:flex;gap:6px;align-items:center;">
+      <input id="defaultUserNameInput" type="text" value="${escapeHtml(state.defaultUserName || "User")}" placeholder="例如：主人 / 你的名字" />
+      <button id="saveUserNameBtn" class="btn-primary" type="button" style="white-space:nowrap;">保存</button>
+    </div>
+    <div style="font-size:11px;color:var(--fg-2);">保存在本机 settings.json，新开对话和 OneRing 同步自动生效。</div>
+  </div>`;
+
 	const ag = state.agents.find((a) => a.name === state.activeAgent);
 	if (!ag) {
 		root.innerHTML =
+			userNameCard +
 			'<div class="card"><div style="color:var(--fg-2);">请先点击上方角色头像查看其在 VCPDeck 托管的配置与人设。</div></div>';
+		bindUserNameSave();
 		return;
 	}
-	root.innerHTML = `<div class="card">
+	root.innerHTML =
+		userNameCard +
+		`<div class="card">
     <div class="card-head">
       <span class="card-title">${escapeHtml(ag.name)} (maid: ${escapeHtml(ag.maid)})</span>
       <button id="editInWebBtn" type="button">去 VCPDeck 修改</button>
@@ -492,9 +585,241 @@ function renderProfileTab(root: HTMLElement) {
     <pre class="persona-box">${escapeHtml(ag.personaText || "尚未导入人设提示词，可前往 VCPDeck /settings/vcp-bridge 导入或编辑。")}</pre>
   </div>`;
 
+	bindUserNameSave();
 	const editBtn = $("editInWebBtn");
 	if (editBtn) {
 		editBtn.onclick = () => openVcpDeckSettings();
+	}
+}
+
+function bindUserNameSave() {
+	const saveBtn = $("saveUserNameBtn");
+	const inputEl = $("defaultUserNameInput") as HTMLInputElement | null;
+	if (!saveBtn || !inputEl) return;
+	saveBtn.onclick = async () => {
+		const nextName = inputEl.value.trim();
+		if (!nextName) {
+			showToast("称呼不能为空", "err");
+			return;
+		}
+		try {
+			const res = await app.callServerTool({
+				name: "vcpdeck_studio_get_state",
+				arguments: { skipHealth: true, setDefaultUserName: nextName },
+			});
+			const sc = res?.structuredContent as StudioUiState | undefined;
+			if (sc && Array.isArray(sc.agents)) {
+				state = sc;
+				renderAll();
+			}
+			showToast(`已将称呼保存为「${nextName}」`, "ok", 2000);
+		} catch (err) {
+			showToast(`保存失败：${String(err)}`, "err");
+		}
+	};
+}
+
+function renderHoronTab(root: HTMLElement) {
+	const cfg = horonState.config;
+	const verShort = horonState.localVersion
+		? horonState.localVersion.slice(0, 12)
+		: "未同步";
+	const sourceLabel =
+		cfg.source === "env"
+			? "环境变量覆盖"
+			: cfg.source === "file"
+				? "本地凭据文件"
+				: "未启用";
+
+	root.innerHTML = `<div class="card">
+    <div class="card-head">
+      <span class="card-title">Horon 云端记忆与门禁电路</span>
+      <div class="actions">
+        <button id="horonSyncBtn" type="button" ${horonState.syncing ? "disabled" : ""}>${horonState.syncing ? "同步中…" : "↻ 同步规则库"}</button>
+        <button id="horonReloadBtn" type="button">刷新</button>
+      </div>
+    </div>
+    <div class="tag-row">
+      <span class="tag ${cfg.source !== "none" ? "ok" : "warn"}">${escapeHtml(sourceLabel)}</span>
+      <span class="tag ${horonState.dbExists ? "ok" : "warn"}">rules.db: ${escapeHtml(verShort)}</span>
+      <span class="tag">概念 ${horonState.counts.concepts}</span>
+      <span class="tag">Sensor ${horonState.counts.sensors}</span>
+      <span class="tag">Guard ${horonState.counts.guards}</span>
+    </div>
+    ${horonState.error ? `<div style="color:var(--err);font-size:11.5px;">${escapeHtml(horonState.error)}</div>` : ""}
+    <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
+      <input id="horonEnabledInput" type="checkbox" style="width:auto;" ${cfg.enabled ? "checked" : ""} />
+      <span>启用内嵌 Horon 云端同步与本地门禁</span>
+    </label>
+    <div style="display:flex;flex-direction:column;gap:5px;">
+      <label style="font-size:11.5px;color:var(--fg-2);">云端地址 (Remote URL)
+        <input id="horonUrlInput" type="text" value="${escapeHtml(maskText(cfg.remoteUrl))}" placeholder="https://aisoulkeeper.com" />
+      </label>
+      <label style="font-size:11.5px;color:var(--fg-2);">Remote Key ${cfg.hasRemoteKey ? `(已配置: ${escapeHtml(cfg.remoteKeyMasked)}，留空保持不变)` : "(未配置)"}
+        <input id="horonKeyInput" type="password" value="" placeholder="${cfg.hasRemoteKey ? "留空保持现有 Key" : "输入 HORON_REMOTE_KEY"}" />
+      </label>
+      <label style="font-size:11.5px;color:var(--fg-2);">VCP 人设冲突策略 (bootPolicy)
+        <select id="horonPolicySelect">
+          <option value="skip-persona-tagged" ${cfg.bootPolicy === "skip-persona-tagged" ? "selected" : ""}>以 VCP 为主：跳过带 persona 标签的 Horon boot（推荐）</option>
+          <option value="circuit-only" ${cfg.bootPolicy === "circuit-only" ? "selected" : ""}>仅电路门禁：激活 VCP 时不注入 Horon boot 正文</option>
+          <option value="full" ${cfg.bootPolicy === "full" ? "selected" : ""}>全量加载 Horon boot</option>
+        </select>
+      </label>
+    </div>
+    <div class="actions" style="justify-content:flex-end;">
+      ${cfg.hasRemoteKey ? '<button id="horonClearKeyBtn" type="button">清空 Key</button>' : ""}
+      <button id="horonSaveBtn" class="btn-primary" type="button" ${horonState.saving ? "disabled" : ""}>${horonState.saving ? "保存中…" : "保存配置"}</button>
+    </div>
+  </div>
+  <div class="card">
+    <div class="card-head">
+      <span class="card-title">门禁守卫实况 (${horonState.guards.length})</span>
+      <span style="font-size:11px;color:var(--fg-2);">活跃传感器: ${horonState.activeSensors.length}</span>
+    </div>
+    ${
+			horonState.guards.length === 0
+				? '<div style="color:var(--fg-2);">本地 rules.db 暂无 tool_guards 规则。</div>'
+				: horonState.guards
+						.map(
+							(g) => `<div class="msg-item" style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <div>
+            <div><strong>${escapeHtml(g.name)}</strong> (#${g.id})</div>
+            <div style="color:var(--fg-2);font-size:11px;">tool: ${escapeHtml(g.tool)}${g.argsPattern ? ` · args: ${escapeHtml(g.argsPattern)}` : ""}</div>
+          </div>
+          <span class="tag ${g.active ? "ok" : "warn"}">${g.active ? "PASS" : "BLOCKED"}</span>
+        </div>`,
+						)
+						.join("")
+		}
+  </div>
+  <div class="card">
+    <div class="card-head">
+      <span class="card-title">本地审计队列 (${horonState.recentAudit.length})</span>
+    </div>
+    ${
+			horonState.recentAudit.length === 0
+				? '<div style="color:var(--fg-2);">暂无本地待上报审计记录。</div>'
+				: horonState.recentAudit
+						.slice(0, 10)
+						.map(
+							(a) => `<div class="msg-item">
+          <div style="display:flex;justify-content:space-between;gap:6px;">
+            <strong>${escapeHtml(a.command)}</strong>
+            <span style="color:var(--fg-2);font-size:11px;">${escapeHtml(a.timestamp)}</span>
+          </div>
+          <div style="color:var(--fg-2);font-size:11px;">${escapeHtml(a.conceptName || "-")}${a.subAction ? ` · ${escapeHtml(a.subAction)}` : ""}</div>
+        </div>`,
+						)
+						.join("")
+		}
+  </div>`;
+
+	const reloadBtn = $("horonReloadBtn");
+	if (reloadBtn) reloadBtn.onclick = () => void loadHoronState();
+	const syncBtn = $("horonSyncBtn");
+	if (syncBtn) syncBtn.onclick = () => void syncHoronRulesFromUi();
+	const saveBtn = $("horonSaveBtn");
+	if (saveBtn) saveBtn.onclick = () => void saveHoronConfigFromUi(false);
+	const clearKeyBtn = $("horonClearKeyBtn");
+	if (clearKeyBtn) clearKeyBtn.onclick = () => void saveHoronConfigFromUi(true);
+}
+
+async function loadHoronState() {
+	horonState.loading = true;
+	horonState.error = "";
+	try {
+		const res = await app.callServerTool({
+			name: "vcpdeck_studio_get_state",
+			arguments: { skipHealth: true, horonAction: "get" },
+		});
+		const sc = (res?.structuredContent ?? {}) as Partial<HoronUiState>;
+		if (sc.config) {
+			horonState = {
+				...horonState,
+				...sc,
+				loading: false,
+				loadedOnce: true,
+				error: "",
+			};
+		}
+	} catch (err) {
+		horonState.error = String(err);
+	} finally {
+		horonState.loading = false;
+	}
+	if (activeTab === "horon") renderMain();
+}
+
+async function saveHoronConfigFromUi(clearKey: boolean) {
+	const enabledEl = $("horonEnabledInput") as HTMLInputElement | null;
+	const urlEl = $("horonUrlInput") as HTMLInputElement | null;
+	const keyEl = $("horonKeyInput") as HTMLInputElement | null;
+	const policyEl = $("horonPolicySelect") as HTMLSelectElement | null;
+
+	horonState.saving = true;
+	renderMain();
+	try {
+		const args: Record<string, unknown> = {
+			enabled: Boolean(enabledEl?.checked),
+			remoteUrl: (urlEl?.value || "").trim(),
+			bootPolicy: policyEl?.value || "skip-persona-tagged",
+		};
+		if (clearKey) {
+			args.clearRemoteKey = true;
+		} else if (keyEl?.value?.trim()) {
+			args.remoteKey = keyEl.value.trim();
+		}
+		const res = await app.callServerTool({
+			name: "vcpdeck_studio_get_state",
+			arguments: {
+				skipHealth: true,
+				horonAction: "save",
+				horonConfig: args,
+			},
+		});
+		const sc = (res?.structuredContent ?? {}) as Partial<HoronUiState>;
+		if (sc.config) {
+			horonState = { ...horonState, ...sc, saving: false, loadedOnce: true };
+		}
+		showToast("Horon 配置已保存", "ok", 2000);
+	} catch (err) {
+		horonState.error = String(err);
+		showToast(`保存失败：${String(err)}`, "err");
+	} finally {
+		horonState.saving = false;
+		if (activeTab === "horon") renderMain();
+	}
+}
+
+async function syncHoronRulesFromUi() {
+	horonState.syncing = true;
+	horonState.error = "";
+	renderMain();
+	try {
+		const res = await app.callServerTool({
+			name: "vcpdeck_studio_get_state",
+			arguments: { skipHealth: true, horonAction: "sync" },
+		});
+		if (res?.isError) {
+			const msg =
+				Array.isArray(res.content) && res.content[0]?.type === "text"
+					? res.content[0].text
+					: "同步失败";
+			horonState.error = msg;
+			showToast(msg, "err");
+		} else {
+			const sc = (res?.structuredContent ?? {}) as Partial<HoronUiState>;
+			if (sc.config) {
+				horonState = { ...horonState, ...sc, syncing: false, loadedOnce: true };
+			}
+			showToast("Horon 规则库同步完成", "ok", 2000);
+		}
+	} catch (err) {
+		horonState.error = String(err);
+		showToast(`同步失败：${String(err)}`, "err");
+	} finally {
+		horonState.syncing = false;
+		if (activeTab === "horon") renderMain();
 	}
 }
 
@@ -695,11 +1020,12 @@ if (tabBar) {
 			"button[data-tab]",
 		);
 		if (!btn?.dataset.tab) return;
-		activeTab = btn.dataset.tab as "topics" | "profile" | "tcr";
+		activeTab = btn.dataset.tab as "topics" | "profile" | "horon" | "tcr";
 		for (const b of Array.from(tabBar.querySelectorAll("button[data-tab]"))) {
 			b.classList.toggle("active", b === btn);
 		}
 		if (activeTab === "tcr") void loadToolCalls();
+		if (activeTab === "horon") void loadHoronState();
 		renderMain();
 	};
 }

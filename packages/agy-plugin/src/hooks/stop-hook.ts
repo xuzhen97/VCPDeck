@@ -31,6 +31,20 @@ import {
 	sha256Short,
 	summarizeForOneRing,
 } from "../core/transcript-parser.js";
+import { resolveHoronRemote } from "../horon/credentials.js";
+import {
+	HoronEvaluator,
+	popPendingNotifications,
+	pushPendingNotifications,
+	sense,
+	syncSession,
+	wrapHarnessMessage,
+} from "../horon/evaluator.js";
+import {
+	isNodeSqliteAvailable,
+	openRulesDatabase,
+	rulesDatabaseExists,
+} from "../horon/rules-db.js";
 
 function normalizeCompareText(text: string): string {
 	return text.replace(/\s+/g, " ").trim();
@@ -92,13 +106,21 @@ export interface StopHookDeps {
 	getClient?: () => Promise<{ client: VcpDeckClient; server: string }>;
 }
 
+/** `Stop` 钩子返回值（Horon 有待发提醒时返回 `continue` 要求宿主续写）。 */
+export interface StopHookOutput {
+	decision?: "allow" | "continue";
+	reason?: string;
+}
+
 /**
  * Antigravity `Stop` 钩子主逻辑：
- * 1. 严禁触碰子代理及中立窗口；
- * 2. 更新本地话题台账并尽力同步左栏 `[AgentName] 标题`；
- * 3. 在干净收敛且模型未手动调用 `vcp_onering_sync` 时，折叠代码块脱水回写 VCPDeck `OneRing`，并用返回值 `inserted[].id` 推进水位。
+ * 1. 严禁触碰子代理；
+ * 2. 对 VCP 会话更新本地话题台账、左栏标题与 OneRing 自动回写；
+ * 3. 对启用 Horon 的会话触发 `model_message` 传感器、排空待发通知并在回合结束时熄灭 `turn` 传感器。
  */
-export async function runStopHook(deps: StopHookDeps = {}): Promise<void> {
+export async function runStopHook(
+	deps: StopHookDeps = {},
+): Promise<StopHookOutput> {
 	const env = deps.processEnv ?? process.env;
 	const dataDir = deps.dataDir;
 	const hookInput = deps.hookInput ?? (await readHookStdin(350));
@@ -107,7 +129,7 @@ export async function runStopHook(deps: StopHookDeps = {}): Promise<void> {
 		env.ANTIGRAVITY_CONVERSATION_ID ||
 		""
 	).trim();
-	if (!convId) return;
+	if (!convId) return {};
 
 	const transcriptPath = (hookInput.transcriptPath || "").trim();
 	const rawLastInput = (hookInput.lastUserInput || "").trim();
@@ -119,8 +141,51 @@ export async function runStopHook(deps: StopHookDeps = {}): Promise<void> {
 			processEnv: env,
 		})
 	) {
-		return;
+		return {};
 	}
+
+	const finishHoronStop = (assistantText?: string): StopHookOutput => {
+		const horonRemote = resolveHoronRemote({ dataDir, processEnv: env });
+		if (
+			!horonRemote ||
+			!isNodeSqliteAvailable() ||
+			!rulesDatabaseExists(horonRemote.rulesDbPath)
+		) {
+			return {};
+		}
+		const db = openRulesDatabase(horonRemote.rulesDbPath);
+		try {
+			syncSession(db, convId, "antigravity");
+			const modelText = (
+				assistantText ??
+				(transcriptPath ? extractLatestTurn(transcriptPath).assistantText : "")
+			).trim();
+			if (modelText) {
+				const fired = sense(db, convId, {
+					eventType: "model_message",
+					text: modelText,
+				});
+				if (fired.length > 0) {
+					pushPendingNotifications(db, convId, fired);
+				}
+			}
+
+			const pending = popPendingNotifications(db, convId);
+			if (pending.length > 0) {
+				return {
+					decision: "continue",
+					reason: wrapHarnessMessage(pending),
+				};
+			}
+
+			new HoronEvaluator(db, convId).endTurn();
+			return { decision: "allow" };
+		} catch {
+			return {};
+		} finally {
+			db.close();
+		}
+	};
 
 	const agentName = resolveConversationAgentName({
 		conversationId: convId,
@@ -128,7 +193,9 @@ export async function runStopHook(deps: StopHookDeps = {}): Promise<void> {
 		transcriptPath,
 		dataDir,
 	});
-	if (!agentName) return;
+	if (!agentName) {
+		return finishHoronStop();
+	}
 
 	const existing = getTopicById(convId, dataDir);
 	const cleanedInput = extractUserRequestText(rawLastInput);
@@ -168,7 +235,7 @@ export async function runStopHook(deps: StopHookDeps = {}): Promise<void> {
 				processEnv: env,
 			})
 		) {
-			return;
+			return {};
 		}
 		const curAnnTitle = String(conv.annotations?.title || "").trim();
 		const curSummary = String(conv.state?.summary || "").trim();
@@ -232,15 +299,15 @@ export async function runStopHook(deps: StopHookDeps = {}): Promise<void> {
 	}
 
 	const reason = (hookInput.terminationReason || "").trim();
-	if (reason && reason !== "NO_TOOL_CALL") return;
-	if (!transcriptPath) return;
+	if (reason && reason !== "NO_TOOL_CALL") return finishHoronStop();
+	if (!transcriptPath) return finishHoronStop();
 
 	const expectedUser = extractUserRequestText(rawLastInput);
 	if (
 		expectedUser &&
 		(isOpeningTemplateText(expectedUser) || isTrivialShortInput(expectedUser))
 	) {
-		return;
+		return finishHoronStop();
 	}
 
 	let resolvedClient: { client: VcpDeckClient; server: string };
@@ -252,7 +319,7 @@ export async function runStopHook(deps: StopHookDeps = {}): Promise<void> {
 			resolvedClient = { client: res.client, server: res.summary.server };
 		}
 	} catch {
-		return;
+		return finishHoronStop();
 	}
 
 	const { client, server } = resolvedClient;
@@ -271,10 +338,12 @@ export async function runStopHook(deps: StopHookDeps = {}): Promise<void> {
 			agent = null;
 		}
 	}
-	if (agent && (!agent.enabled || !agent.oneRingEnabled)) return;
+	if (agent && (!agent.enabled || !agent.oneRingEnabled)) {
+		return finishHoronStop();
+	}
 
 	const cooldownScope = `onering:${server}`;
-	if (inCooldown(cooldownScope, 30_000, dataDir)) return;
+	if (inCooldown(cooldownScope, 30_000, dataDir)) return finishHoronStop();
 
 	const sessionState = loadSessionState(convId, dataDir);
 	const latest = await extractLatestTurnWithRetry({
@@ -284,16 +353,20 @@ export async function runStopHook(deps: StopHookDeps = {}): Promise<void> {
 		lastSyncedTurnHash: sessionState.lastSyncedTurnHash,
 		retryDelayMs: deps.retryDelayMs,
 	});
-	if (latest.hasManualOneRingSync) return;
+	if (latest.hasManualOneRingSync) {
+		return finishHoronStop(latest.assistantText);
+	}
 
 	const rawUser = latest.userText || expectedUser;
 	if (!rawUser || isOpeningTemplateText(rawUser) || isTrivialShortInput(rawUser)) {
-		return;
+		return finishHoronStop(latest.assistantText);
 	}
 
 	const userText = summarizeForOneRing(rawUser, 400);
 	const assistantText = summarizeForOneRing(latest.assistantText, 600);
-	if (!userText || !assistantText) return;
+	if (!userText || !assistantText) {
+		return finishHoronStop(latest.assistantText);
+	}
 
 	const turnHash = buildTurnHash(
 		agentName,
@@ -301,7 +374,9 @@ export async function runStopHook(deps: StopHookDeps = {}): Promise<void> {
 		userText,
 		assistantText,
 	);
-	if (sessionState.lastSyncedTurnHash === turnHash) return;
+	if (sessionState.lastSyncedTurnHash === turnHash) {
+		return finishHoronStop(latest.assistantText);
+	}
 
 	const settings = loadSettings(dataDir);
 	try {
@@ -338,6 +413,7 @@ export async function runStopHook(deps: StopHookDeps = {}): Promise<void> {
 	} catch {
 		markFailure(cooldownScope, dataDir);
 	}
+	return finishHoronStop(latest.assistantText);
 }
 
 if (!process.env.VITEST) {
@@ -348,8 +424,8 @@ if (!process.env.VITEST) {
 	watchdog.unref?.();
 
 	runStopHook()
-		.then(() => {
-			process.stdout.write("{}\n");
+		.then((out) => {
+			process.stdout.write(`${JSON.stringify(out)}\n`);
 		})
 		.catch(() => {
 			process.stdout.write("{}\n");

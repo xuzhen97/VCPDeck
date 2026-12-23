@@ -1,0 +1,1171 @@
+import type { DatabaseSync } from "node:sqlite";
+import { formatHoronUtcNow } from "./rules-db.js";
+
+/** Horon Harness 广播信头（与上游 `backend/harness/core.py` 对齐）。 */
+export const HARNESS_PREFIX = "【Horon Harness】";
+
+/** 审计日志事件名（对齐上游 `backend/hook_hits.py`）。 */
+export const AUDIT_CMD_SENSOR_MATCH = "sensor_match";
+export const AUDIT_CMD_SENSOR_HIT = "sensor_hit";
+export const AUDIT_CMD_GUARD_HIT = "guard_hit";
+
+/** `concepts` 表参与求值的核心元数据行。 */
+export interface ConceptRow {
+	id: number;
+	name: string;
+	role: "plain" | "sensor" | "logic" | "guard";
+	is_active: number;
+	lifespan: "turn" | "session" | "permanent" | null;
+	activation_type: "CHAIN" | "AND" | "OR" | null;
+	on_fire: string | null;
+}
+
+/** 单次拓扑求值产生的发火动作。 */
+export interface FiredAction {
+	concept: string;
+	conceptId: number;
+	action: unknown;
+}
+
+/** 单次拓扑求值返回结果。 */
+export interface EvaluationResult {
+	activeChanged: Record<string, number>;
+	firedActions: FiredAction[];
+}
+
+/** 守卫门禁求值结果。 */
+export interface GuardEvaluationResult {
+	allowed: boolean;
+	denyReason: string | null;
+	firedMessages: string[];
+}
+
+/** 感知事件输入。 */
+export interface SenseEventInput {
+	eventType: "user_message" | "model_message" | "tool_call" | "tool_result";
+	text: string;
+	toolName?: string | null;
+}
+
+/** 节点逆向诊断信息（供侧栏 UI 或 MCP 排查电路状态）。 */
+export interface CompiledNodeState {
+	id: number;
+	name: string;
+	role: ConceptRow["role"];
+	activationType: ConceptRow["activation_type"];
+	lifespan: ConceptRow["lifespan"];
+	active: boolean;
+	members: Array<{
+		id: number;
+		name: string;
+		role: ConceptRow["role"];
+		orderIndex: number;
+		active: boolean;
+	}>;
+	inhibitors: Array<{
+		id: number;
+		name: string;
+		role: ConceptRow["role"];
+		lifespan: ConceptRow["lifespan"];
+		active: boolean;
+	}>;
+	chainSteps: number[];
+}
+
+interface GraphSnapshot {
+	conceptMap: Map<number, ConceptRow>;
+	allIds: number[];
+	parentMembers: Map<number, Array<[number, number]>>;
+	memberParents: Map<number, Array<[number, number]>>;
+	targetInhibitors: Map<number, number[]>;
+	adj: Map<number, number[]>;
+	inDegree: Map<number, number>;
+}
+
+const INHIBITOR_LIFESPAN_TEXT: Record<string, string> = {
+	turn: "turn sensor, stays on until this turn ends",
+	session: "session sensor, stays on until the session resets",
+	permanent: "permanent sensor, does not clear on its own",
+};
+
+/** 解析节点的 `on_fire` 字段（优先 JSON，失败回退原始字符串）。 */
+export function parseOnFireAction(actionStr: string | null): unknown {
+	if (!actionStr) return null;
+	try {
+		return JSON.parse(actionStr);
+	} catch {
+		return actionStr;
+	}
+}
+
+/** 解析 `sensor_hooks.jev_question`（兼容单题纯文本或 JSON 字符串数组）。 */
+export function parseJevQuestions(raw: string | null): string[] {
+	if (!raw || !raw.trim()) return [];
+	const trimmed = raw.trim();
+	if (trimmed.startsWith("[")) {
+		try {
+			const parsed = JSON.parse(trimmed);
+			if (Array.isArray(parsed)) {
+				return parsed
+					.filter((item): item is string => typeof item === "string")
+					.map((s) => s.trim())
+					.filter(Boolean);
+			}
+		} catch {
+			/* 回退为单题 */
+		}
+	}
+	return [trimmed];
+}
+
+/** 将一条或多条提醒统一包装为带 `【Horon Harness】` 信头的广播文本。 */
+export function wrapHarnessMessage(items: string[]): string {
+	if (!items || items.length === 0) return "";
+	const lines: string[] = [];
+	for (const item of items) {
+		for (const rawLine of String(item).split(/\r?\n/)) {
+			const line = rawLine.trim();
+			if (!line) continue;
+			lines.push(line.startsWith("- ") ? line : `- ${line}`);
+		}
+	}
+	if (lines.length === 0) return "";
+	return `${HARNESS_PREFIX}\n${lines.join("\n")}`;
+}
+
+function fullMatchRegex(pattern: string, text: string): boolean {
+	const re = new RegExp(`^(?:${pattern})$`);
+	return re.test(text);
+}
+
+function searchRegexIgnoreCase(pattern: string, text: string): boolean {
+	const re = new RegExp(pattern, "i");
+	return re.test(text);
+}
+
+function logLocalAudit(
+	db: DatabaseSync,
+	sessionId: string,
+	command: string,
+	conceptId: number | null,
+	conceptName: string | null,
+	subAction: string | null,
+	success = 1,
+): void {
+	db.prepare(
+		"INSERT INTO cli_audit_log (session_id, timestamp, command, concept_id, concept_name, sub_action, success) " +
+			"VALUES (?, ?, ?, ?, ?, ?, ?)",
+	).run(
+		sessionId,
+		formatHoronUtcNow(),
+		command,
+		conceptId,
+		conceptName,
+		subAction,
+		success,
+	);
+}
+
+/**
+ * 纯 TypeScript Horon 电路 Kahn 拓扑求值引擎（与上游 `backend/evaluator.py` 语义对齐）。
+ * 只持久化传感器电位与 CHAIN 进度，逻辑节点与守卫电位每次读取时现算。
+ */
+export class HoronEvaluator {
+	readonly sessionId: string;
+
+	constructor(
+		private readonly db: DatabaseSync,
+		sessionId: string,
+	) {
+		const clean = sessionId.trim();
+		if (!clean) {
+			throw new Error("HoronEvaluator requires a non-empty sessionId.");
+		}
+		this.sessionId = clean;
+	}
+
+	private loadGraph(): GraphSnapshot {
+		const conceptRows = this.db
+			.prepare(
+				"SELECT id, name, role, is_active, lifespan, activation_type, on_fire FROM concepts",
+			)
+			.all() as unknown as ConceptRow[];
+
+		const conceptMap = new Map<number, ConceptRow>();
+		const allIds: number[] = [];
+		const adj = new Map<number, number[]>();
+		const inDegree = new Map<number, number>();
+
+		for (const row of conceptRows) {
+			const id = Number(row.id);
+			const normalized: ConceptRow = {
+				id,
+				name: String(row.name),
+				role: row.role,
+				is_active: Number(row.is_active) === 1 ? 1 : 0,
+				lifespan: row.lifespan ?? null,
+				activation_type: row.activation_type ?? null,
+				on_fire: row.on_fire ?? null,
+			};
+			conceptMap.set(id, normalized);
+			allIds.push(id);
+			adj.set(id, []);
+			inDegree.set(id, 0);
+		}
+
+		const parentMembers = new Map<number, Array<[number, number]>>();
+		const memberParents = new Map<number, Array<[number, number]>>();
+		const cmRows = this.db
+			.prepare(
+				"SELECT parent_concept_id, member_concept_id, order_index " +
+					"FROM compose_members ORDER BY parent_concept_id, order_index",
+			)
+			.all() as Array<Record<string, unknown>>;
+
+		for (const row of cmRows) {
+			const pId = Number(row.parent_concept_id);
+			const mId = Number(row.member_concept_id);
+			const idx = Number(row.order_index);
+			const pm = parentMembers.get(pId) ?? [];
+			pm.push([idx, mId]);
+			parentMembers.set(pId, pm);
+
+			const mp = memberParents.get(mId) ?? [];
+			mp.push([pId, idx]);
+			memberParents.set(mId, mp);
+
+			if (adj.has(mId) && inDegree.has(pId)) {
+				adj.get(mId)!.push(pId);
+				inDegree.set(pId, (inDegree.get(pId) ?? 0) + 1);
+			}
+		}
+
+		const targetInhibitors = new Map<number, number[]>();
+		const inhRows = this.db
+			.prepare(
+				"SELECT target_concept_id, inhibitor_concept_id FROM inhibitions",
+			)
+			.all() as Array<Record<string, unknown>>;
+
+		for (const row of inhRows) {
+			const tId = Number(row.target_concept_id);
+			const iId = Number(row.inhibitor_concept_id);
+			const list = targetInhibitors.get(tId) ?? [];
+			list.push(iId);
+			targetInhibitors.set(tId, list);
+
+			if (adj.has(iId) && inDegree.has(tId)) {
+				adj.get(iId)!.push(tId);
+				inDegree.set(tId, (inDegree.get(tId) ?? 0) + 1);
+			}
+		}
+
+		return {
+			conceptMap,
+			allIds,
+			parentMembers,
+			memberParents,
+			targetInhibitors,
+			adj,
+			inDegree,
+		};
+	}
+
+	private loadInputs(conceptMap: Map<number, ConceptRow>): Map<number, number> {
+		const litRows = this.db
+			.prepare(
+				"SELECT concept_id FROM session_active_sensors WHERE session_id = ?",
+			)
+			.all(this.sessionId) as Array<Record<string, unknown>>;
+		const lit = new Set<number>(litRows.map((r) => Number(r.concept_id)));
+
+		const states = new Map<number, number>();
+		for (const [cid, row] of conceptMap.entries()) {
+			if (row.role !== "sensor") {
+				states.set(cid, 0);
+			} else if (row.lifespan === "permanent") {
+				states.set(cid, row.is_active);
+			} else {
+				states.set(cid, lit.has(cid) ? 1 : 0);
+			}
+		}
+		return states;
+	}
+
+	private loadChainSteps(): Map<number, Set<number>> {
+		const rows = this.db
+			.prepare(
+				"SELECT chain_concept_id, current_order FROM active_chain_instances WHERE session_id = ?",
+			)
+			.all(this.sessionId) as Array<Record<string, unknown>>;
+		const steps = new Map<number, Set<number>>();
+		for (const r of rows) {
+			const cid = Number(r.chain_concept_id);
+			const set = steps.get(cid) ?? new Set<number>();
+			set.add(Number(r.current_order));
+			steps.set(cid, set);
+		}
+		return steps;
+	}
+
+	private evalNodePotential(
+		nodeId: number,
+		vRow: ConceptRow,
+		currActive: Map<number, number>,
+		parentMembers: Map<number, Array<[number, number]>>,
+		targetInhibitors: Map<number, number[]>,
+		activeChainSteps: Map<number, Set<number>>,
+	): number {
+		const inhibitors = targetInhibitors.get(nodeId) ?? [];
+		if (inhibitors.some((inhId) => currActive.get(inhId) === 1)) {
+			return 0;
+		}
+
+		const members = parentMembers.get(nodeId) ?? [];
+		if (vRow.activation_type === "AND") {
+			return members.length > 0 &&
+				members.every(([, mId]) => currActive.get(mId) === 1)
+				? 1
+				: 0;
+		}
+		if (vRow.activation_type === "OR") {
+			return members.length > 0 &&
+				members.some(([, mId]) => currActive.get(mId) === 1)
+				? 1
+				: 0;
+		}
+		if (vRow.activation_type === "CHAIN") {
+			const maxStep =
+				members.length > 0 ? Math.max(...members.map(([idx]) => idx)) : 1;
+			return activeChainSteps.get(nodeId)?.has(maxStep) ? 1 : 0;
+		}
+		return 0;
+	}
+
+	private derive(
+		graph: GraphSnapshot,
+		inputs: Map<number, number>,
+		chainSteps: Map<number, Set<number>>,
+	): Map<number, number> {
+		const states = new Map<number, number>(inputs);
+		const inDegree = new Map<number, number>(graph.inDegree);
+		const queue: number[] = [];
+		for (const cid of graph.allIds) {
+			if ((inDegree.get(cid) ?? 0) === 0) queue.push(cid);
+		}
+
+		let head = 0;
+		while (head < queue.length) {
+			const u = queue[head++];
+			for (const v of graph.adj.get(u) ?? []) {
+				const nextDeg = (inDegree.get(v) ?? 0) - 1;
+				inDegree.set(v, nextDeg);
+				if (nextDeg === 0) {
+					const vRow = graph.conceptMap.get(v)!;
+					if (vRow.role === "logic" || vRow.role === "guard") {
+						states.set(
+							v,
+							this.evalNodePotential(
+								v,
+								vRow,
+								states,
+								graph.parentMembers,
+								graph.targetInhibitors,
+								chainSteps,
+							),
+						);
+					}
+					queue.push(v);
+				}
+			}
+		}
+		return states;
+	}
+
+	/** 读取本会话下库内全部节点当前的派生电位（不写库）。 */
+	deriveActiveStates(): Map<number, number> {
+		const graph = this.loadGraph();
+		return this.derive(
+			graph,
+			this.loadInputs(graph.conceptMap),
+			this.loadChainSteps(),
+		);
+	}
+
+	/** 执行一次全图 Kahn 拓扑求值，推进 CHAIN NFA、收集 `on_fire` 并持久化传感器与 CHAIN 变更。 */
+	evaluate(
+		params: {
+			activatedSensors?: number[];
+			deactivatedSensors?: number[];
+		} = {},
+	): EvaluationResult {
+		const now = formatHoronUtcNow();
+		const activatedSensors = params.activatedSensors ?? [];
+		const deactivatedSensors = params.deactivatedSensors ?? [];
+
+		const graph = this.loadGraph();
+		const initialChainSteps = this.loadChainSteps();
+		const oldActive = this.derive(
+			graph,
+			this.loadInputs(graph.conceptMap),
+			initialChainSteps,
+		);
+		const currActive = new Map<number, number>(oldActive);
+
+		for (const sid of activatedSensors) {
+			const row = graph.conceptMap.get(sid);
+			if (row && row.role === "sensor") currActive.set(sid, 1);
+		}
+		for (const sid of deactivatedSensors) {
+			const row = graph.conceptMap.get(sid);
+			if (row && row.role === "sensor") currActive.set(sid, 0);
+		}
+
+		const activeChainSteps = new Map<number, Set<number>>();
+		for (const [cid, steps] of initialChainSteps.entries()) {
+			activeChainSteps.set(cid, new Set(steps));
+		}
+
+		const firedActions: FiredAction[] = [];
+		const terminalTransitionChains = new Set<number>();
+
+		const advanceChainNfa = (nodeId: number): void => {
+			const chainsToProcess = new Map<number, number[]>();
+			for (const [pId, stepIdx] of graph.memberParents.get(nodeId) ?? []) {
+				const pRow = graph.conceptMap.get(pId);
+				if (pRow && pRow.activation_type === "CHAIN") {
+					const list = chainsToProcess.get(pId) ?? [];
+					list.push(stepIdx);
+					chainsToProcess.set(pId, list);
+				}
+			}
+
+			for (const [pId, stepIndices] of chainsToProcess.entries()) {
+				const steps = graph.parentMembers.get(pId) ?? [];
+				if (steps.length === 0) continue;
+				const maxStep = Math.max(...steps.map(([idx]) => idx));
+				const snapshot = new Set<number>(activeChainSteps.get(pId) ?? []);
+				const newSteps = new Set<number>(snapshot);
+
+				for (const stepIdx of stepIndices) {
+					if (stepIdx > 1) {
+						const prevStep = stepIdx - 1;
+						if (snapshot.has(prevStep)) {
+							newSteps.delete(prevStep);
+							newSteps.add(stepIdx);
+							if (stepIdx === maxStep) {
+								terminalTransitionChains.add(pId);
+							}
+						}
+					}
+				}
+
+				if (stepIndices.includes(1)) {
+					newSteps.add(1);
+					if (maxStep === 1) {
+						terminalTransitionChains.add(pId);
+					}
+				}
+
+				activeChainSteps.set(pId, newSteps);
+			}
+		};
+
+		const inDegree = new Map<number, number>(graph.inDegree);
+		const queue: number[] = [];
+		for (const cid of graph.allIds) {
+			if ((inDegree.get(cid) ?? 0) === 0) queue.push(cid);
+		}
+
+		let visitedCount = 0;
+		let head = 0;
+		while (head < queue.length) {
+			const u = queue[head++];
+			visitedCount++;
+			const uRow = graph.conceptMap.get(u)!;
+
+			if (oldActive.get(u) === 0 && currActive.get(u) === 1) {
+				advanceChainNfa(u);
+				if (uRow.role === "sensor" && uRow.on_fire) {
+					firedActions.push({
+						concept: uRow.name,
+						conceptId: u,
+						action: parseOnFireAction(uRow.on_fire),
+					});
+				}
+			}
+
+			for (const v of graph.adj.get(u) ?? []) {
+				const nextDeg = (inDegree.get(v) ?? 0) - 1;
+				inDegree.set(v, nextDeg);
+				if (nextDeg === 0) {
+					const vRow = graph.conceptMap.get(v)!;
+					if (vRow.role === "logic" || vRow.role === "guard") {
+						const newVal = this.evalNodePotential(
+							v,
+							vRow,
+							currActive,
+							graph.parentMembers,
+							graph.targetInhibitors,
+							activeChainSteps,
+						);
+						currActive.set(v, newVal);
+
+						if (
+							(vRow.activation_type === "AND" ||
+								vRow.activation_type === "OR") &&
+							oldActive.get(v) === 0 &&
+							newVal === 1 &&
+							vRow.on_fire
+						) {
+							firedActions.push({
+								concept: vRow.name,
+								conceptId: v,
+								action: parseOnFireAction(vRow.on_fire),
+							});
+						} else if (
+							vRow.activation_type === "CHAIN" &&
+							terminalTransitionChains.has(v) &&
+							newVal === 1 &&
+							vRow.on_fire
+						) {
+							firedActions.push({
+								concept: vRow.name,
+								conceptId: v,
+								action: parseOnFireAction(vRow.on_fire),
+							});
+						}
+					} else if (vRow.role === "plain") {
+						currActive.set(v, 0);
+					}
+					queue.push(v);
+				}
+			}
+		}
+
+		if (visitedCount < graph.allIds.length) {
+			const unresolved: string[] = [];
+			for (const [cid, deg] of inDegree.entries()) {
+				if (deg > 0) unresolved.push(graph.conceptMap.get(cid)?.name ?? String(cid));
+			}
+			throw new Error(
+				`Cycle detected in Horon graph topology involving concepts: ${unresolved.join(", ")}`,
+			);
+		}
+
+		// 持久化 CHAIN 差量与传感器变更
+		const allChainIds = new Set<number>([
+			...initialChainSteps.keys(),
+			...activeChainSteps.keys(),
+		]);
+		const delChainStmt = this.db.prepare(
+			"DELETE FROM active_chain_instances WHERE chain_concept_id = ? AND current_order = ? AND session_id = ?",
+		);
+		const insChainStmt = this.db.prepare(
+			"INSERT OR IGNORE INTO active_chain_instances (chain_concept_id, current_order, session_id) VALUES (?, ?, ?)",
+		);
+
+		for (const chainId of allChainIds) {
+			const oldSteps = initialChainSteps.get(chainId) ?? new Set<number>();
+			const newSteps = activeChainSteps.get(chainId) ?? new Set<number>();
+			for (const s of oldSteps) {
+				if (!newSteps.has(s)) delChainStmt.run(chainId, s, this.sessionId);
+			}
+			for (const s of newSteps) {
+				if (!oldSteps.has(s)) insChainStmt.run(chainId, s, this.sessionId);
+			}
+		}
+
+		const activeChanged: Record<string, number> = {};
+		const updatePermStmt = this.db.prepare(
+			"UPDATE concepts SET is_active = ?, updated_at = ? WHERE id = ?",
+		);
+		const insSessionSensorStmt = this.db.prepare(
+			"INSERT OR IGNORE INTO session_active_sensors (session_id, concept_id, activated_at) VALUES (?, ?, ?)",
+		);
+		const delSessionSensorStmt = this.db.prepare(
+			"DELETE FROM session_active_sensors WHERE session_id = ? AND concept_id = ?",
+		);
+
+		for (const [cid, newVal] of currActive.entries()) {
+			if (newVal === oldActive.get(cid)) continue;
+			const row = graph.conceptMap.get(cid)!;
+			activeChanged[row.name] = newVal;
+			if (row.role !== "sensor") continue;
+
+			if (row.lifespan === "permanent") {
+				updatePermStmt.run(newVal, now, cid);
+			} else if (newVal === 1) {
+				insSessionSensorStmt.run(this.sessionId, cid, now);
+			} else {
+				delSessionSensorStmt.run(this.sessionId, cid);
+			}
+		}
+
+		return { activeChanged, firedActions };
+	}
+
+	/** 重置当前会话的临时传感器、CHAIN 进度、待发通知与消息上文。 */
+	resetSession(): void {
+		this.db
+			.prepare("DELETE FROM active_chain_instances WHERE session_id = ?")
+			.run(this.sessionId);
+		this.db
+			.prepare("DELETE FROM pending_notifications WHERE session_id = ?")
+			.run(this.sessionId);
+		this.db
+			.prepare("DELETE FROM session_active_sensors WHERE session_id = ?")
+			.run(this.sessionId);
+		this.db
+			.prepare(
+				"UPDATE sessions SET last_user_message = NULL, last_model_message = NULL WHERE session_id = ?",
+			)
+			.run(this.sessionId);
+	}
+
+	/** 回合结束：熄灭当前会话内 `lifespan = 'turn'` 的传感器。 */
+	endTurn(): void {
+		this.db
+			.prepare(
+				"DELETE FROM session_active_sensors WHERE session_id = ? AND concept_id IN " +
+					"(SELECT id FROM concepts WHERE role = 'sensor' AND lifespan = 'turn')",
+			)
+			.run(this.sessionId);
+	}
+}
+
+/** 登记或刷新当前会话活跃时间；首次见到或 `reset: true` 时清空本会话临时状态。 */
+export function syncSession(
+	db: DatabaseSync,
+	sessionId: string,
+	adapter = "antigravity",
+	options: { reset?: boolean } = {},
+): string | null {
+	const cleanId = sessionId.trim();
+	if (!cleanId) return null;
+	const now = formatHoronUtcNow();
+	const existing = db
+		.prepare("SELECT session_id FROM sessions WHERE session_id = ?")
+		.get(cleanId) as Record<string, unknown> | undefined;
+
+	db.prepare(
+		"INSERT INTO sessions (session_id, created_at, last_active_at, adapter) VALUES (?, ?, ?, ?) " +
+			"ON CONFLICT(session_id) DO UPDATE SET last_active_at = excluded.last_active_at, " +
+			"adapter = COALESCE(excluded.adapter, adapter)",
+	).run(cleanId, now, now, adapter);
+
+	const ev = new HoronEvaluator(db, cleanId);
+	if (options.reset) {
+		ev.resetSession();
+		return (
+			`This session was just compacted (Session: \`${cleanId}\`), and Horon's temporary session state has been reset.`
+		);
+	}
+	if (!existing) {
+		ev.resetSession();
+		return `Horon is ready (Session: \`${cleanId}\`).`;
+	}
+	return null;
+}
+
+/** 将提醒消息推入本会话的 `pending_notifications` 队列。 */
+export function pushPendingNotifications(
+	db: DatabaseSync,
+	sessionId: string,
+	messages: string[],
+): void {
+	if (messages.length === 0) return;
+	const now = formatHoronUtcNow();
+	const stmt = db.prepare(
+		"INSERT INTO pending_notifications (session_id, message, created_at) VALUES (?, ?, ?)",
+	);
+	for (const msg of messages) {
+		if (msg.trim()) {
+			stmt.run(sessionId, msg, now);
+		}
+	}
+}
+
+/** 弹出并清空本会话所有待消费通知。 */
+export function popPendingNotifications(
+	db: DatabaseSync,
+	sessionId: string,
+): string[] {
+	const rows = db
+		.prepare(
+			"SELECT id, message FROM pending_notifications WHERE session_id = ? ORDER BY id ASC",
+		)
+		.all(sessionId) as Array<Record<string, unknown>>;
+	if (rows.length === 0) return [];
+	db.prepare("DELETE FROM pending_notifications WHERE session_id = ?").run(
+		sessionId,
+	);
+	return rows.map((r) => String(r.message));
+}
+
+/** 排空待消费通知并与额外消息合并为 `【Horon Harness】` 广播块。 */
+export function drainNotifications(
+	db: DatabaseSync,
+	sessionId: string,
+	extraMessages: string[] = [],
+): string {
+	const all = [...extraMessages, ...popPendingNotifications(db, sessionId)];
+	return wrapHarnessMessage(all);
+}
+
+function rememberMessage(
+	db: DatabaseSync,
+	sessionId: string,
+	eventType: SenseEventInput["eventType"],
+	text: string,
+): void {
+	if (!text) return;
+	if (eventType === "user_message") {
+		db.prepare(
+			"UPDATE sessions SET last_user_message = ? WHERE session_id = ?",
+		).run(text, sessionId);
+	} else if (eventType === "model_message") {
+		db.prepare(
+			"UPDATE sessions SET last_model_message = ? WHERE session_id = ?",
+		).run(text, sessionId);
+	}
+}
+
+function falseAlarmHint(db: DatabaseSync, conceptId: number): string {
+	const row = db
+		.prepare("SELECT role FROM concepts WHERE id = ?")
+		.get(conceptId) as { role?: string } | undefined;
+	if (row?.role === "sensor") {
+		return ` (If you think this is a false alarm, run read_hook ${conceptId} to see its rule and consider fixing its hook.)`;
+	}
+	const members = db
+		.prepare(
+			"SELECT c.id, c.name FROM compose_members cm JOIN concepts c ON cm.member_concept_id = c.id " +
+				"WHERE cm.parent_concept_id = ? ORDER BY cm.order_index, c.id",
+		)
+		.all(conceptId) as Array<{ id: number; name: string }>;
+	const inputs =
+		members.map((m) => `${m.name} (${m.id})`).join(", ") || "(no inputs)";
+	return ` (If you think this is a false alarm, consider fixing the hooks of its inputs: ${inputs})`;
+}
+
+/**
+ * 被动感觉传入（纯本地零网络）：匹配 `sensor_hooks`、点火传感器、沿拓扑求值并返回通知文本列表。
+ * Phase 2 阶段对挂了 `jev_question` 的钩子记录 `sensor_match` 后按正则降级点火（Phase 2.5 再接入可选 `askJev`）。
+ */
+export function sense(
+	db: DatabaseSync,
+	sessionId: string,
+	input: SenseEventInput,
+): string[] {
+	const text = input.text ?? "";
+	const toolName = input.toolName ?? "";
+	if (!text && !toolName) return [];
+
+	rememberMessage(db, sessionId, input.eventType, text);
+
+	const rows = db
+		.prepare(
+			"SELECT sh.id AS hook_id, sh.sensor_concept_id, sh.event_type, sh.tool, " +
+				"sh.match_pattern, sh.jev_question, sh.jev_threshold, c.name " +
+				"FROM sensor_hooks sh " +
+				"JOIN concepts c ON sh.sensor_concept_id = c.id " +
+				"WHERE sh.event_type = ? " +
+				"AND (sh.adapter IS NULL OR sh.adapter = (SELECT adapter FROM sessions WHERE session_id = ?))",
+		)
+		.all(input.eventType, sessionId) as Array<Record<string, unknown>>;
+
+	const activated: number[] = [];
+	const jevFallbackRows: Array<{ sensorId: number; name: string }> = [];
+	const names = new Map<number, string>();
+
+	for (const r of rows) {
+		const sensorId = Number(r.sensor_concept_id);
+		const name = String(r.name);
+		names.set(sensorId, name);
+		const toolPattern = r.tool == null ? "" : String(r.tool);
+		const matchPattern = String(r.match_pattern);
+
+		let hit = false;
+		try {
+			if (toolPattern && !fullMatchRegex(toolPattern, toolName)) {
+				continue;
+			}
+			hit = searchRegexIgnoreCase(matchPattern, text);
+		} catch {
+			// 写坏的正则静默跳过，避免在钩子里死循环
+			continue;
+		}
+		if (!hit) continue;
+
+		const questions = parseJevQuestions(
+			r.jev_question == null ? null : String(r.jev_question),
+		);
+		if (questions.length > 0) {
+			logLocalAudit(
+				db,
+				sessionId,
+				AUDIT_CMD_SENSOR_MATCH,
+				sensorId,
+				name,
+				input.eventType,
+			);
+			jevFallbackRows.push({ sensorId, name });
+		} else {
+			activated.push(sensorId);
+		}
+	}
+
+	if (jevFallbackRows.length > 0) {
+		const states = new HoronEvaluator(db, sessionId).deriveActiveStates();
+		for (const item of jevFallbackRows) {
+			if (!states.get(item.sensorId)) {
+				activated.push(item.sensorId);
+			}
+		}
+	}
+
+	const uniqueActivated = [...new Set(activated)];
+	for (const cid of uniqueActivated) {
+		logLocalAudit(
+			db,
+			sessionId,
+			AUDIT_CMD_SENSOR_HIT,
+			cid,
+			names.get(cid) ?? null,
+			input.eventType,
+		);
+	}
+
+	if (uniqueActivated.length === 0) return [];
+
+	const ev = new HoronEvaluator(db, sessionId);
+	const evalRes = ev.evaluate({ activatedSensors: uniqueActivated });
+	const messages: string[] = [];
+
+	for (const fa of evalRes.firedActions) {
+		const actions = Array.isArray(fa.action)
+			? fa.action
+			: fa.action && typeof fa.action === "object"
+				? [fa.action]
+				: [];
+		for (const act of actions) {
+			if (
+				act &&
+				typeof act === "object" &&
+				"notify" in act &&
+				typeof (act as { notify?: unknown }).notify === "string" &&
+				(act as { notify: string }).notify.trim()
+			) {
+				messages.push(
+					`notify from ${fa.conceptId} ${fa.concept}: ${(act as { notify: string }).notify}${falseAlarmHint(db, fa.conceptId)}`,
+				);
+			}
+		}
+	}
+
+	return messages;
+}
+
+function buildDenyReason(
+	db: DatabaseSync,
+	sessionId: string,
+	guardId: number,
+	guardName: string,
+	states: Map<number, number>,
+): string {
+	const target = guardName.replace(/"/g, '\\"');
+	const hint = ` (run \`compile --target "${target}"\` to see why)`;
+
+	const inhRows = db
+		.prepare(
+			"SELECT c.id, c.name, c.role, c.lifespan FROM inhibitions i " +
+				"JOIN concepts c ON i.inhibitor_concept_id = c.id " +
+				"WHERE i.target_concept_id = ?",
+		)
+		.all(guardId) as Array<{
+		id: number;
+		name: string;
+		role: string;
+		lifespan: string | null;
+	}>;
+
+	const activeInhs = inhRows.filter((i) => states.get(Number(i.id)) === 1);
+	if (activeInhs.length > 0) {
+		const desc = activeInhs
+			.map((i) => {
+				const ls = i.lifespan ? INHIBITOR_LIFESPAN_TEXT[i.lifespan] : undefined;
+				return ls ? `${i.name} (${ls})` : i.name;
+			})
+			.join(", ");
+		const needsHint = activeInhs.some((i) => i.role !== "sensor");
+		return `locked by active inhibitor(s): ${desc}${needsHint ? hint : ""}`;
+	}
+
+	const members = db
+		.prepare(
+			"SELECT c.id, c.name, c.role, cm.order_index FROM compose_members cm " +
+				"JOIN concepts c ON cm.member_concept_id = c.id " +
+				"WHERE cm.parent_concept_id = ? ORDER BY cm.order_index ASC, c.id ASC",
+		)
+		.all(guardId) as Array<{
+		id: number;
+		name: string;
+		role: string;
+		order_index: number;
+	}>;
+
+	if (members.length === 0) {
+		return "[config error] this guard has no preconditions, so it can never pass";
+	}
+
+	const guardRow = db
+		.prepare("SELECT activation_type FROM concepts WHERE id = ?")
+		.get(guardId) as { activation_type?: string | null } | undefined;
+	const act = guardRow?.activation_type ?? null;
+
+	if (act === "CHAIN") {
+		const stepRows = db
+			.prepare(
+				"SELECT current_order FROM active_chain_instances WHERE chain_concept_id = ? AND session_id = ?",
+			)
+			.all(guardId, sessionId) as Array<{ current_order: number }>;
+		const total = Math.max(...members.map((m) => Number(m.order_index)));
+		const k =
+			stepRows.length > 0
+				? Math.max(...stepRows.map((r) => Number(r.current_order)))
+				: 0;
+		const waiting = members.find((m) => Number(m.order_index) === k + 1);
+		if (!waiting) {
+			if (k >= total) {
+				return "[internal bug] the sequence is complete but the guard state was not updated (inconsistent evaluation)";
+			}
+			return `[config error] sequence step numbers have a gap: step ${k + 1}/${total} not found`;
+		}
+		if (states.get(Number(waiting.id)) === 1) {
+			return (
+				`sequence at step ${k}/${total}, waiting for '${waiting.name}' to happen again` +
+				" (it is already on; only a 0→1 change advances the sequence)"
+			);
+		}
+		const reason = `sequence at step ${k}/${total}, waiting for: ${waiting.name}`;
+		return waiting.role !== "sensor" ? `${reason}${hint}` : reason;
+	}
+
+	const unlitSensors = members
+		.filter((m) => states.get(Number(m.id)) !== 1 && m.role === "sensor")
+		.map((m) => m.name);
+	const unlitLogic = members
+		.filter((m) => states.get(Number(m.id)) !== 1 && m.role !== "sensor")
+		.map((m) => m.name);
+
+	if (unlitSensors.length === 0 && unlitLogic.length === 0) {
+		return "[internal bug] all preconditions are met but the guard state was not updated (inconsistent evaluation)";
+	}
+
+	if (act === "OR") {
+		const all = [...unlitSensors, ...unlitLogic];
+		return `any one of these preconditions is enough, none is met yet: ${all.join(", ")}${unlitLogic.length > 0 ? hint : ""}`;
+	}
+
+	const parts: string[] = [];
+	if (unlitSensors.length > 0) {
+		parts.push(`sensors not on: ${unlitSensors.join(", ")}`);
+	}
+	if (unlitLogic.length > 0) {
+		parts.push(`preconditions not powered: ${unlitLogic.join(", ")}${hint}`);
+	}
+	return parts.join("; ");
+}
+
+/**
+ * 主动运动门禁（纯本地零网络）：
+ * 1. 先触发匹配本次调用的 `tool_call` 传感器；
+ * 2. 检查 `tool_guards` 守卫规则，任一匹配守卫未通电即物理拦截并返回缺前置/抑制源原因。
+ */
+export function guardTool(
+	db: DatabaseSync,
+	sessionId: string,
+	params: { toolName: string; toolArgs: unknown },
+): GuardEvaluationResult {
+	const toolName = (params.toolName ?? "").trim();
+	if (!toolName) {
+		return { allowed: true, denyReason: null, firedMessages: [] };
+	}
+
+	let argsJson: string;
+	if (typeof params.toolArgs === "string") {
+		argsJson = params.toolArgs;
+	} else if (params.toolArgs !== null && typeof params.toolArgs === "object") {
+		argsJson = JSON.stringify(params.toolArgs);
+	} else {
+		argsJson = "{}";
+	}
+
+	const firedMessages = sense(db, sessionId, {
+		eventType: "tool_call",
+		text: argsJson,
+		toolName,
+	});
+
+	const guards = db
+		.prepare(
+			"SELECT tg.id AS guard_rule_id, tg.guard_concept_id, tg.tool, tg.args_pattern, tg.adapter, c.name " +
+				"FROM tool_guards tg " +
+				"JOIN concepts c ON tg.guard_concept_id = c.id " +
+				"WHERE (tg.adapter IS NULL OR tg.adapter = (SELECT adapter FROM sessions WHERE session_id = ?))",
+		)
+		.all(sessionId) as Array<Record<string, unknown>>;
+
+	const states = new HoronEvaluator(db, sessionId).deriveActiveStates();
+
+	for (const g of guards) {
+		const guardId = Number(g.guard_concept_id);
+		const guardName = String(g.name);
+		const toolPattern = String(g.tool);
+		const argsPattern = g.args_pattern == null ? "" : String(g.args_pattern);
+		const adapter = g.adapter == null ? "" : String(g.adapter);
+
+		try {
+			if (!fullMatchRegex(toolPattern, toolName)) continue;
+			if (argsPattern && !searchRegexIgnoreCase(argsPattern, argsJson)) {
+				continue;
+			}
+		} catch (err) {
+			const argsArg = argsPattern ? " --args-pattern '<regex>'" : "";
+			const adapterArg = adapter ? ` --adapter ${adapter}` : "";
+			const broken =
+				`Guard ${guardId} '${guardName}' has a broken regex (${err instanceof Error ? err.message : String(err)}): ` +
+				`tool ${JSON.stringify(toolPattern)}, args_pattern ${JSON.stringify(argsPattern || null)}. ` +
+				`Calls are blocked until you bind it again: set ${guardId} tool_guard '<tool>'${argsArg}${adapterArg}`;
+			if (/tool[_-]guard/.test(argsJson)) {
+				firedMessages.push(broken);
+				continue;
+			}
+			return { allowed: false, denyReason: broken, firedMessages };
+		}
+
+		const blocked = (states.get(guardId) ?? 0) === 0;
+		logLocalAudit(
+			db,
+			sessionId,
+			AUDIT_CMD_GUARD_HIT,
+			guardId,
+			guardName,
+			blocked ? "blocked" : "pass",
+		);
+		if (blocked) {
+			let reason: string;
+			try {
+				reason = buildDenyReason(db, sessionId, guardId, guardName, states);
+			} catch (err) {
+				reason = `[internal error] guard state check failed: ${err instanceof Error ? err.message : String(err)}`;
+			}
+			return {
+				allowed: false,
+				denyReason: `Tool '${toolName}' call blocked by guard '${guardName}': ${reason}.`,
+				firedMessages,
+			};
+		}
+	}
+
+	return { allowed: true, denyReason: null, firedMessages };
+}
+
+/** 按节点 ID、主名或别名查询该节点的当前局部电路状态。 */
+export function compileTarget(
+	db: DatabaseSync,
+	sessionId: string,
+	nameOrId: string | number,
+): CompiledNodeState | null {
+	let conceptRow: ConceptRow | undefined;
+	if (typeof nameOrId === "number" || /^\d+$/.test(String(nameOrId).trim())) {
+		conceptRow = db
+			.prepare(
+				"SELECT id, name, role, is_active, lifespan, activation_type, on_fire FROM concepts WHERE id = ?",
+			)
+			.get(Number(nameOrId)) as ConceptRow | undefined;
+	}
+	if (!conceptRow) {
+		const key = String(nameOrId).trim();
+		conceptRow = db
+			.prepare(
+				"SELECT id, name, role, is_active, lifespan, activation_type, on_fire FROM concepts WHERE name = ?",
+			)
+			.get(key) as ConceptRow | undefined;
+		if (!conceptRow) {
+			conceptRow = db
+				.prepare(
+					"SELECT c.id, c.name, c.role, c.is_active, c.lifespan, c.activation_type, c.on_fire " +
+						"FROM aliases a JOIN concepts c ON a.concept_id = c.id WHERE a.alias = ?",
+				)
+				.get(key) as ConceptRow | undefined;
+		}
+	}
+	if (!conceptRow) return null;
+
+	const id = Number(conceptRow.id);
+	const states = new HoronEvaluator(db, sessionId).deriveActiveStates();
+
+	const members = (
+		db
+			.prepare(
+				"SELECT c.id, c.name, c.role, cm.order_index FROM compose_members cm " +
+					"JOIN concepts c ON cm.member_concept_id = c.id " +
+					"WHERE cm.parent_concept_id = ? ORDER BY cm.order_index ASC, c.id ASC",
+			)
+			.all(id) as Array<{
+			id: number;
+			name: string;
+			role: ConceptRow["role"];
+			order_index: number;
+		}>
+	).map((m) => ({
+		id: Number(m.id),
+		name: String(m.name),
+		role: m.role,
+		orderIndex: Number(m.order_index),
+		active: states.get(Number(m.id)) === 1,
+	}));
+
+	const inhibitors = (
+		db
+			.prepare(
+				"SELECT c.id, c.name, c.role, c.lifespan FROM inhibitions i " +
+					"JOIN concepts c ON i.inhibitor_concept_id = c.id " +
+					"WHERE i.target_concept_id = ?",
+			)
+			.all(id) as Array<{
+			id: number;
+			name: string;
+			role: ConceptRow["role"];
+			lifespan: ConceptRow["lifespan"];
+		}>
+	).map((i) => ({
+		id: Number(i.id),
+		name: String(i.name),
+		role: i.role,
+		lifespan: i.lifespan ?? null,
+		active: states.get(Number(i.id)) === 1,
+	}));
+
+	const chainSteps = (
+		db
+			.prepare(
+				"SELECT current_order FROM active_chain_instances WHERE chain_concept_id = ? AND session_id = ? ORDER BY current_order ASC",
+			)
+			.all(id, sessionId) as Array<{ current_order: number }>
+	).map((r) => Number(r.current_order));
+
+	return {
+		id,
+		name: String(conceptRow.name),
+		role: conceptRow.role,
+		activationType: conceptRow.activation_type ?? null,
+		lifespan: conceptRow.lifespan ?? null,
+		active: states.get(id) === 1,
+		members,
+		inhibitors,
+		chainSteps,
+	};
+}

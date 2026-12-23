@@ -19,6 +19,7 @@ export interface AgyHookInput {
 	transcriptPath?: string;
 	lastUserInput?: string;
 	terminationReason?: string;
+	invocationNum?: number;
 	isSubagent?: boolean;
 	subagentType?: string;
 	parentConversationId?: string;

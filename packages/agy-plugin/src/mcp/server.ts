@@ -45,6 +45,24 @@ import {
 	upsertTopic,
 } from "../core/studio-store.js";
 import { clampText, matchBinding } from "../core/transcript-parser.js";
+import {
+	type HoronBootPolicy,
+	resolveHoronRemote,
+	saveHoronCredentials,
+	summarizeHoronCredentials,
+} from "../horon/credentials.js";
+import { compileTarget, HoronEvaluator } from "../horon/evaluator.js";
+import {
+	refreshHoronRules,
+	runHoronCli,
+	syncRulesIfNeeded,
+} from "../horon/remote-client.js";
+import {
+	isNodeSqliteAvailable,
+	openRulesDatabase,
+	readLocalRulesVersion,
+	rulesDatabaseExists,
+} from "../horon/rules-db.js";
 
 const SERVER_INFO = { name: "vcpdeck-studio", version: "0.36.4" };
 const PROTOCOL_VERSION = "2024-11-05";
@@ -63,6 +81,7 @@ export interface StudioServerDeps {
 	appHtmlPath?: string;
 	processEnv?: NodeJS.ProcessEnv;
 	resolveClient?: () => Promise<{ client: VcpDeckClient; summary: DeckEnvSummary }>;
+	horonFetch?: typeof fetch;
 }
 
 interface McpToolDef {
@@ -230,13 +249,79 @@ const TOOLS: McpToolDef[] = [
 			additionalProperties: false,
 		},
 	},
+	{
+		name: "horon_cli",
+		description:
+			"向云端 Horon 执行 CLI 命令（如 read_concept、search_keyword、search_semantic、create_concept、update、compile 等），并在规则版本变更时自动同步本地 rules.db。",
+		inputSchema: {
+			type: "object",
+			required: ["args"],
+			properties: {
+				args: {
+					type: "array",
+					items: { type: "string" },
+					minItems: 1,
+					description: "Horon CLI 参数列表，例如 [\"search_keyword\", \"VCPDeck\"] 或 [\"read_concept\", \"15\"]",
+				},
+				batchText: {
+					type: "string",
+					description: "可选：batch 命令的脚本正文",
+				},
+				sessionId: {
+					type: "string",
+					description: "可选：会话 ID（默认取当前 Antigravity 会话 ID 或 devonly）",
+				},
+			},
+			additionalProperties: false,
+		},
+	},
+	{
+		name: "horon_circuit_status",
+		description:
+			"纯本地只读查询 Horon 电路门禁实况（rules.db 同步版本、活跃传感器、守卫 PASS/BLOCKED 状态，或按 target 诊断指定节点）。",
+		inputSchema: {
+			type: "object",
+			properties: {
+				sessionId: { type: "string", description: "可选：指定会话 ID" },
+				target: {
+					type: "string",
+					description: "可选：节点 ID、名称或别名，用于诊断该节点的成员与抑制源状态",
+				},
+			},
+			additionalProperties: false,
+		},
+	},
 	// ── App-Only UI Tools (hidden from model) ──
 	{
 		name: "vcpdeck_studio_get_state",
-		description: "App-only: 读取 VCPDeck 连接摘要、健康探活、角色列表与本地状态。",
+		description:
+			"App-only: 读取 VCPDeck 连接摘要、健康探活、角色列表与本地状态；支持通过 horonAction 读取/保存/同步 Horon 电路状态。",
 		inputSchema: {
 			type: "object",
-			properties: { skipHealth: { type: "boolean" } },
+			properties: {
+				skipHealth: { type: "boolean" },
+				setDefaultUserName: { type: "string" },
+				horonAction: { type: "string", enum: ["get", "save", "sync"] },
+				horonSessionId: { type: "string" },
+				horonConfig: {
+					type: "object",
+					properties: {
+						enabled: { type: "boolean" },
+						remoteUrl: { type: "string" },
+						remoteKey: { type: "string" },
+						clearRemoteKey: { type: "boolean" },
+						bootPolicy: {
+							type: "string",
+							enum: ["skip-persona-tagged", "circuit-only", "full"],
+						},
+						jevBaseUrl: { type: "string" },
+						jevApiKey: { type: "string" },
+						clearJevApiKey: { type: "boolean" },
+						jevModel: { type: "string" },
+					},
+					additionalProperties: false,
+				},
+			},
 			additionalProperties: false,
 		},
 		_meta: APP_ONLY_META,
@@ -366,6 +451,49 @@ const TOOLS: McpToolDef[] = [
 					description: "目标机器 clientId；为空或省略表示解除显式绑定",
 				},
 			},
+			additionalProperties: false,
+		},
+		_meta: APP_ONLY_META,
+	},
+	{
+		name: "vcpdeck_studio_get_horon_state",
+		description: "App-only: 读取脱敏后的 Horon 云端配置、本地 rules.db 同步状态与电路门禁实况。",
+		inputSchema: {
+			type: "object",
+			properties: { sessionId: { type: "string" } },
+			additionalProperties: false,
+		},
+		_meta: APP_ONLY_META,
+	},
+	{
+		name: "vcpdeck_studio_save_horon_config",
+		description: "App-only: 保存 Horon 云端配置与人设过滤策略（返回脱敏摘要，不回传明文 Key）。",
+		inputSchema: {
+			type: "object",
+			properties: {
+				enabled: { type: "boolean" },
+				remoteUrl: { type: "string" },
+				remoteKey: { type: "string" },
+				clearRemoteKey: { type: "boolean" },
+				bootPolicy: {
+					type: "string",
+					enum: ["skip-persona-tagged", "circuit-only", "full"],
+				},
+				jevBaseUrl: { type: "string" },
+				jevApiKey: { type: "string" },
+				clearJevApiKey: { type: "boolean" },
+				jevModel: { type: "string" },
+			},
+			additionalProperties: false,
+		},
+		_meta: APP_ONLY_META,
+	},
+	{
+		name: "vcpdeck_studio_sync_horon_rules",
+		description: "App-only: 立即从云端 Horon 拉取最新规则快照并原子更新本地 rules.db。",
+		inputSchema: {
+			type: "object",
+			properties: {},
 			additionalProperties: false,
 		},
 		_meta: APP_ONLY_META,
@@ -565,6 +693,324 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 			};
 		}
 
+		const buildHoronSnapshot = (sessionIdInput?: string) => {
+			const summary = summarizeHoronCredentials({ dataDir, processEnv });
+			const remote = resolveHoronRemote({ dataDir, processEnv });
+			const sessionId =
+				(sessionIdInput || processEnv.ANTIGRAVITY_CONVERSATION_ID || "").trim() ||
+				"devonly";
+			const sqliteAvailable = isNodeSqliteAvailable();
+			const dbExists = Boolean(
+				remote && sqliteAvailable && rulesDatabaseExists(remote.rulesDbPath),
+			);
+			const localVersion = remote
+				? readLocalRulesVersion(remote.versionPath)
+				: null;
+
+			let counts = {
+				concepts: 0,
+				sensors: 0,
+				logics: 0,
+				guards: 0,
+				sensorHooks: 0,
+				toolGuards: 0,
+			};
+			let guards: Array<{
+				id: number;
+				name: string;
+				tool: string;
+				argsPattern: string | null;
+				active: boolean;
+			}> = [];
+			let activeSensors: Array<{
+				id: number;
+				name: string;
+				lifespan: string | null;
+			}> = [];
+			let recentAudit: Array<{
+				id: number;
+				timestamp: string;
+				command: string;
+				conceptName: string | null;
+				subAction: string | null;
+			}> = [];
+
+			if (remote && dbExists) {
+				const db = openRulesDatabase(remote.rulesDbPath, { readOnly: true });
+				try {
+					const roleCounts = db
+						.prepare("SELECT role, COUNT(*) AS c FROM concepts GROUP BY role")
+						.all() as Array<{ role: string; c: number }>;
+					for (const r of roleCounts) {
+						const c = Number(r.c);
+						counts.concepts += c;
+						if (r.role === "sensor") counts.sensors = c;
+						else if (r.role === "logic") counts.logics = c;
+						else if (r.role === "guard") counts.guards = c;
+					}
+					counts.sensorHooks = Number(
+						(
+							db.prepare("SELECT COUNT(*) AS c FROM sensor_hooks").get() as {
+								c: number;
+							}
+						).c,
+					);
+					counts.toolGuards = Number(
+						(
+							db.prepare("SELECT COUNT(*) AS c FROM tool_guards").get() as {
+								c: number;
+							}
+						).c,
+					);
+
+					const states = new HoronEvaluator(db, sessionId).deriveActiveStates();
+					const guardRows = db
+						.prepare(
+							"SELECT c.id, c.name, tg.tool, tg.args_pattern FROM tool_guards tg " +
+								"JOIN concepts c ON tg.guard_concept_id = c.id ORDER BY c.id ASC",
+						)
+						.all() as Array<{
+						id: number;
+						name: string;
+						tool: string;
+						args_pattern: string | null;
+					}>;
+					guards = guardRows.map((g) => ({
+						id: Number(g.id),
+						name: String(g.name),
+						tool: String(g.tool),
+						argsPattern: g.args_pattern ?? null,
+						active: states.get(Number(g.id)) === 1,
+					}));
+
+					const sensorRows = db
+						.prepare("SELECT id, name, lifespan FROM concepts WHERE role = 'sensor'")
+						.all() as Array<{ id: number; name: string; lifespan: string | null }>;
+					activeSensors = sensorRows
+						.filter((s) => states.get(Number(s.id)) === 1)
+						.map((s) => ({
+							id: Number(s.id),
+							name: String(s.name),
+							lifespan: s.lifespan ?? null,
+						}));
+
+					const auditRows = db
+						.prepare(
+							"SELECT id, timestamp, command, concept_name, sub_action FROM cli_audit_log ORDER BY id DESC LIMIT 20",
+						)
+						.all() as Array<{
+						id: number;
+						timestamp: string;
+						command: string;
+						concept_name: string | null;
+						sub_action: string | null;
+					}>;
+					recentAudit = auditRows.map((a) => ({
+						id: Number(a.id),
+						timestamp: String(a.timestamp),
+						command: String(a.command),
+						conceptName: a.concept_name ?? null,
+						subAction: a.sub_action ?? null,
+					}));
+				} finally {
+					db.close();
+				}
+			}
+
+			return {
+				config: summary,
+				sessionId,
+				sqliteAvailable,
+				dbExists,
+				localVersion,
+				counts,
+				guards,
+				activeSensors,
+				recentAudit,
+			};
+		};
+
+		if (name === "vcpdeck_studio_get_horon_state") {
+			const sid =
+				typeof args.sessionId === "string" ? args.sessionId.trim() : undefined;
+			const snap = buildHoronSnapshot(sid);
+			return {
+				content: [{ type: "text", text: JSON.stringify(snap, null, 2) }],
+				structuredContent: snap as unknown as Record<string, unknown>,
+			};
+		}
+
+		if (name === "vcpdeck_studio_save_horon_config") {
+			const patch: Parameters<typeof saveHoronCredentials>[0] = {};
+			if (typeof args.enabled === "boolean") patch.enabled = args.enabled;
+			if (typeof args.remoteUrl === "string") patch.remoteUrl = args.remoteUrl;
+			if (args.clearRemoteKey === true) {
+				patch.remoteKey = "";
+			} else if (typeof args.remoteKey === "string" && args.remoteKey.trim()) {
+				patch.remoteKey = args.remoteKey.trim();
+			}
+			if (typeof args.bootPolicy === "string") {
+				patch.bootPolicy = args.bootPolicy as HoronBootPolicy;
+			}
+			if (typeof args.jevBaseUrl === "string") patch.jevBaseUrl = args.jevBaseUrl;
+			if (args.clearJevApiKey === true) {
+				patch.jevApiKey = "";
+			} else if (typeof args.jevApiKey === "string" && args.jevApiKey.trim()) {
+				patch.jevApiKey = args.jevApiKey.trim();
+			}
+			if (typeof args.jevModel === "string") patch.jevModel = args.jevModel;
+
+			saveHoronCredentials(patch, dataDir);
+			const snap = buildHoronSnapshot();
+			return {
+				content: [{ type: "text", text: "Horon 配置已保存。" }],
+				structuredContent: snap as unknown as Record<string, unknown>,
+			};
+		}
+
+		if (name === "vcpdeck_studio_sync_horon_rules") {
+			const remote = resolveHoronRemote({ dataDir, processEnv });
+			if (!remote) {
+				return {
+					isError: true,
+					content: [{ type: "text", text: "Horon 未启用或未配置 Remote Key。" }],
+				};
+			}
+			const syncRes = await refreshHoronRules(remote, {
+				fetchImpl: deps.horonFetch,
+			});
+			const snap = buildHoronSnapshot();
+			return {
+				content: [
+					{
+						type: "text",
+						text: `已同步 Horon 规则库（${syncRes.conceptCount ?? 0} 个概念，版本 ${syncRes.version.slice(0, 12)}）。`,
+					},
+				],
+				structuredContent: {
+					...snap,
+					syncResult: syncRes,
+				},
+			};
+		}
+
+		if (name === "horon_circuit_status") {
+			const sid =
+				typeof args.sessionId === "string" ? args.sessionId.trim() : undefined;
+			const target =
+				typeof args.target === "string" ? args.target.trim() : "";
+			const snap = buildHoronSnapshot(sid);
+			let targetDetail: ReturnType<typeof compileTarget> = null;
+			const remote = resolveHoronRemote({ dataDir, processEnv });
+			if (target && remote && snap.dbExists) {
+				const db = openRulesDatabase(remote.rulesDbPath, { readOnly: true });
+				try {
+					targetDetail = compileTarget(db, snap.sessionId, target);
+				} finally {
+					db.close();
+				}
+			}
+			const payload = { ...snap, ...(target ? { targetDetail } : {}) };
+			return {
+				content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+				structuredContent: payload as unknown as Record<string, unknown>,
+			};
+		}
+
+		if (name === "horon_cli") {
+			const remote = resolveHoronRemote({ dataDir, processEnv });
+			if (!remote) {
+				return {
+					isError: true,
+					content: [
+						{
+							type: "text",
+							text: "Horon 云端未启用或未配置 Remote Key（请在 VCP Agents 侧栏「Horon 电路」页签配置，或设置 HORON_REMOTE_KEY）。",
+						},
+					],
+				};
+			}
+			const cliArgs = Array.isArray(args.args)
+				? args.args.map((a) => String(a))
+				: [];
+			if (cliArgs.length === 0) {
+				return {
+					isError: true,
+					content: [{ type: "text", text: "Missing Horon CLI args." }],
+				};
+			}
+			const sessionId =
+				(typeof args.sessionId === "string" ? args.sessionId.trim() : "") ||
+				(processEnv.ANTIGRAVITY_CONVERSATION_ID || "").trim() ||
+				"devonly";
+			const batchText =
+				typeof args.batchText === "string" ? args.batchText : undefined;
+
+			try {
+				const cliRes = await runHoronCli(
+					remote,
+					{ args: cliArgs, batchText, sessionId },
+					{ fetchImpl: deps.horonFetch },
+				);
+				let rulesSynced = false;
+				if (cliRes.rulesVersion && isNodeSqliteAvailable()) {
+					try {
+						const syncRes = await syncRulesIfNeeded(
+							remote,
+							cliRes.rulesVersion,
+							{ fetchImpl: deps.horonFetch },
+						);
+						rulesSynced = syncRes.synced;
+					} catch {
+						/* 规则同步失败不阻断 CLI 结果返回 */
+					}
+				}
+				recordAuditCall({
+					toolName: name,
+					agentName: "Horon",
+					command: cliArgs[0] ?? "cli",
+					summary: clampText(cliArgs.join(" "), 80),
+					args: { args: cliArgs, sessionId },
+					startedAt,
+					status: cliRes.ok ? "success" : "failure",
+					resultPreview: cliRes.ok ? cliRes.output : cliRes.error,
+					errorMessage: cliRes.ok ? undefined : cliRes.error,
+				});
+				return {
+					isError: !cliRes.ok,
+					content: [
+						{
+							type: "text",
+							text: cliRes.ok
+								? cliRes.output || "(ok)"
+								: cliRes.error || "Horon CLI failed.",
+						},
+					],
+					structuredContent: {
+						...cliRes,
+						rulesSynced,
+					},
+				};
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				recordAuditCall({
+					toolName: name,
+					agentName: "Horon",
+					command: cliArgs[0] ?? "cli",
+					summary: clampText(cliArgs.join(" "), 80),
+					args: { args: cliArgs, sessionId },
+					startedAt,
+					status: "failure",
+					resultPreview: "",
+					errorMessage: msg,
+				});
+				return {
+					isError: true,
+					content: [{ type: "text", text: msg }],
+				};
+			}
+		}
+
 		if (name === "vcp_agents") {
 			const { client, summary } = await getClient();
 			const agentName =
@@ -761,6 +1207,86 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 
 		// ── App-Only Tools ──
 		if (name === "vcpdeck_studio_get_state") {
+			if (typeof args.setDefaultUserName === "string") {
+				const nextName = args.setDefaultUserName.trim() || "User";
+				const cur = loadSettings(dataDir);
+				saveSettings({ ...cur, defaultUserName: nextName }, dataDir);
+				const state = await buildFullState(false);
+				return {
+					content: [{ type: "text", text: `已将用户称呼更新为「${nextName}」` }],
+					structuredContent: state,
+				};
+			}
+			const horonAction =
+				typeof args.horonAction === "string" ? args.horonAction.trim() : "";
+			const horonSessionId =
+				typeof args.horonSessionId === "string"
+					? args.horonSessionId.trim()
+					: undefined;
+			if (horonAction === "get") {
+				const snap = buildHoronSnapshot(horonSessionId);
+				return {
+					content: [{ type: "text", text: "ok" }],
+					structuredContent: snap as unknown as Record<string, unknown>,
+				};
+			}
+			if (horonAction === "save") {
+				const cfg =
+					args.horonConfig && typeof args.horonConfig === "object"
+						? (args.horonConfig as Record<string, unknown>)
+						: {};
+				const patch: Parameters<typeof saveHoronCredentials>[0] = {};
+				if (typeof cfg.enabled === "boolean") patch.enabled = cfg.enabled;
+				if (typeof cfg.remoteUrl === "string") patch.remoteUrl = cfg.remoteUrl;
+				if (cfg.clearRemoteKey === true) {
+					patch.remoteKey = "";
+				} else if (typeof cfg.remoteKey === "string" && cfg.remoteKey.trim()) {
+					patch.remoteKey = cfg.remoteKey.trim();
+				}
+				if (typeof cfg.bootPolicy === "string") {
+					patch.bootPolicy = cfg.bootPolicy as HoronBootPolicy;
+				}
+				if (typeof cfg.jevBaseUrl === "string") patch.jevBaseUrl = cfg.jevBaseUrl;
+				if (cfg.clearJevApiKey === true) {
+					patch.jevApiKey = "";
+				} else if (typeof cfg.jevApiKey === "string" && cfg.jevApiKey.trim()) {
+					patch.jevApiKey = cfg.jevApiKey.trim();
+				}
+				if (typeof cfg.jevModel === "string") patch.jevModel = cfg.jevModel;
+				saveHoronCredentials(patch, dataDir);
+				const snap = buildHoronSnapshot(horonSessionId);
+				return {
+					content: [{ type: "text", text: "Horon 配置已保存。" }],
+					structuredContent: snap as unknown as Record<string, unknown>,
+				};
+			}
+			if (horonAction === "sync") {
+				const remote = resolveHoronRemote({ dataDir, processEnv });
+				if (!remote) {
+					return {
+						isError: true,
+						content: [
+							{ type: "text", text: "Horon 未启用或未配置 Remote Key。" },
+						],
+					};
+				}
+				const syncRes = await refreshHoronRules(remote, {
+					fetchImpl: deps.horonFetch,
+				});
+				const snap = buildHoronSnapshot(horonSessionId);
+				return {
+					content: [
+						{
+							type: "text",
+							text: `已同步 Horon 规则库（${syncRes.conceptCount ?? 0} 个概念，版本 ${syncRes.version.slice(0, 12)}）。`,
+						},
+					],
+					structuredContent: {
+						...snap,
+						syncResult: syncRes,
+					},
+				};
+			}
 			const state = await buildFullState(!args.skipHealth);
 			return {
 				content: [{ type: "text", text: "ok" }],

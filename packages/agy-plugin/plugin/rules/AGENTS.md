@@ -31,3 +31,9 @@
   > - `vcp_diary_write` · 成功 · `2026-12-08-...txt`
   ```
   严禁贴入大段原始 JSON 或长日志；完整参数与返回值可在右侧 **VCP Agents (Deck)** 面板的「调用实况」查看。
+
+## 5. Horon 云端记忆与门禁电路规范
+当本插件在侧栏「Horon 电路」页签（或环境变量 `HORON_REMOTE_KEY`）启用了 Horon 云端模式时：
+- **人设主权以 VCP 为准**：身份、称谓、语气与表达风格一律遵循当前激活的 VCP 角色人设；Horon 仅提供规范概念记忆、事件反射（`sensor`）、流程推导（`logic`）与工具前门禁（`guard`），不得覆盖 VCP 人设。
+- **读写概念与电路**：使用 `horon_cli(args=[...])` 访问云端 Horon（如 `["search_keyword", "..."]`、`["search_semantic", "..."]`、`["read_concept", "..."]`、`["create_concept", ...]`、`["update", ...]`），每次调用会自动对齐本地 `rules.db`；使用 `horon_circuit_status` 可纯本地查询当前会话的守卫与传感器状态。
+- **被守卫拦截时**：`PreToolUse` 会在本地零网络校验 `tool_guards`，若返回拦截理由（带 `【Horon Harness】` 信头），请按提示补齐缺失前置、等待抑制源解除，或通过 `horon_cli(args=["compile", "--target", "..."])` 诊断，严禁通过伪造传感器状态绕过门禁。
