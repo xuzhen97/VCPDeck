@@ -29,11 +29,14 @@ import {
 	resolveConversationAgentName,
 	sha256Short,
 } from "../core/transcript-parser.js";
-import { resolveHoronRemote } from "../horon/credentials.js";
+import {
+	resolveHoronJevConfig,
+	resolveHoronRemote,
+} from "../horon/credentials.js";
 import {
 	drainNotifications,
 	HoronEvaluator,
-	sense,
+	senseAsync,
 	syncSession,
 } from "../horon/evaluator.js";
 import {
@@ -65,6 +68,7 @@ export interface PreInvocationDeps {
 	dataDir?: string;
 	processEnv?: NodeJS.ProcessEnv;
 	getClient?: () => Promise<{ client: VcpDeckClient; server: string }>;
+	jevFetch?: typeof fetch;
 }
 
 /**
@@ -83,6 +87,7 @@ export async function runPreInvocation(
 
 	const convId = (
 		hookInput.conversationId ||
+		hookInput.conversation_id ||
 		env.ANTIGRAVITY_CONVERSATION_ID ||
 		""
 	).trim();
@@ -106,8 +111,8 @@ export async function runPreInvocation(
 			: extractUserRequestText(rawLastInput)
 		: "";
 
-	// 1. 纯本地 Horon 感知（支持 VCP 会话与中立会话，零网络，提醒永不被截断）
-	const horonBroadcast = (() => {
+	// 1. 本地 Horon 感知（支持 VCP 会话与中立会话；严格对齐上游仅在 invocationNum === 0 时清 turn 并感知 user_message）
+	const horonBroadcast = await (async (): Promise<string> => {
 		const horonRemote = resolveHoronRemote({ dataDir, processEnv: env });
 		if (
 			!horonRemote ||
@@ -116,21 +121,25 @@ export async function runPreInvocation(
 		) {
 			return "";
 		}
+		const jevConfig = resolveHoronJevConfig({ dataDir, processEnv: env });
 		const db = openRulesDatabase(horonRemote.rulesDbPath);
 		try {
 			const notifications: string[] = [];
 			const initMsg = syncSession(db, convId, "antigravity");
 			if (initMsg) notifications.push(initMsg);
 
-			const isTurnStart =
-				hookInput.invocationNum === 0 || hookInput.invocationNum === undefined;
-			if (isTurnStart && prompt && !isOpeningTemplateText(prompt)) {
+			const isTurnStart = hookInput.invocationNum === 0;
+			if (isTurnStart) {
 				new HoronEvaluator(db, convId).endTurn();
-				const fired = sense(db, convId, {
-					eventType: "user_message",
-					text: prompt,
-				});
-				notifications.push(...fired);
+				if (prompt && !isOpeningTemplateText(prompt)) {
+					const fired = await senseAsync(
+						db,
+						convId,
+						{ eventType: "user_message", text: prompt },
+						{ jevConfig, timeoutMs: 4500, fetchImpl: deps.jevFetch },
+					);
+					notifications.push(...fired);
+				}
 			}
 			return drainNotifications(db, convId, notifications);
 		} catch {

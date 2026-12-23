@@ -3,10 +3,13 @@ import {
 	type AgyHookInput,
 	isSubagentSession,
 } from "../core/transcript-parser.js";
-import { resolveHoronRemote } from "../horon/credentials.js";
+import {
+	resolveHoronJevConfig,
+	resolveHoronRemote,
+} from "../horon/credentials.js";
 import {
 	pushPendingNotifications,
-	sense,
+	senseAsync,
 	syncSession,
 } from "../horon/evaluator.js";
 import {
@@ -33,6 +36,7 @@ export interface PostToolUseDeps {
 	hookInput?: PostToolUseHookInput;
 	dataDir?: string;
 	processEnv?: NodeJS.ProcessEnv;
+	jevFetch?: typeof fetch;
 }
 
 function stringifyPayload(value: unknown): string {
@@ -60,6 +64,7 @@ export async function runPostToolUse(
 
 	const convId = (
 		hookInput.conversationId ||
+		hookInput.conversation_id ||
 		env.ANTIGRAVITY_CONVERSATION_ID ||
 		""
 	).trim();
@@ -99,14 +104,20 @@ export async function runPostToolUse(
 	const errorStr = stringifyPayload(hookInput.error);
 	const combined = errorStr ? `${errorStr}\n${resultStr}` : resultStr;
 
+	const jevConfig = resolveHoronJevConfig({ dataDir, processEnv: env });
 	const db = openRulesDatabase(remote.rulesDbPath);
 	try {
 		syncSession(db, convId, "antigravity");
-		const fired = sense(db, convId, {
-			eventType: "tool_result",
-			text: combined,
-			toolName,
-		});
+		const fired = await senseAsync(
+			db,
+			convId,
+			{
+				eventType: "tool_result",
+				text: combined,
+				toolName,
+			},
+			{ jevConfig, timeoutMs: 4000, fetchImpl: deps.jevFetch },
+		);
 		if (fired.length > 0) {
 			pushPendingNotifications(db, convId, fired);
 		}

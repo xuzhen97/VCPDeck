@@ -35,8 +35,6 @@ import { resolveHoronRemote } from "../horon/credentials.js";
 import {
 	HoronEvaluator,
 	popPendingNotifications,
-	pushPendingNotifications,
-	sense,
 	syncSession,
 	wrapHarnessMessage,
 } from "../horon/evaluator.js";
@@ -126,6 +124,7 @@ export async function runStopHook(
 	const hookInput = deps.hookInput ?? (await readHookStdin(350));
 	const convId = (
 		hookInput.conversationId ||
+		hookInput.conversation_id ||
 		env.ANTIGRAVITY_CONVERSATION_ID ||
 		""
 	).trim();
@@ -144,7 +143,7 @@ export async function runStopHook(
 		return {};
 	}
 
-	const finishHoronStop = (assistantText?: string): StopHookOutput => {
+	const finishHoronStop = (): StopHookOutput => {
 		const horonRemote = resolveHoronRemote({ dataDir, processEnv: env });
 		if (
 			!horonRemote ||
@@ -156,20 +155,6 @@ export async function runStopHook(
 		const db = openRulesDatabase(horonRemote.rulesDbPath);
 		try {
 			syncSession(db, convId, "antigravity");
-			const modelText = (
-				assistantText ??
-				(transcriptPath ? extractLatestTurn(transcriptPath).assistantText : "")
-			).trim();
-			if (modelText) {
-				const fired = sense(db, convId, {
-					eventType: "model_message",
-					text: modelText,
-				});
-				if (fired.length > 0) {
-					pushPendingNotifications(db, convId, fired);
-				}
-			}
-
 			const pending = popPendingNotifications(db, convId);
 			if (pending.length > 0) {
 				return {
@@ -354,18 +339,18 @@ export async function runStopHook(
 		retryDelayMs: deps.retryDelayMs,
 	});
 	if (latest.hasManualOneRingSync) {
-		return finishHoronStop(latest.assistantText);
+		return finishHoronStop();
 	}
 
 	const rawUser = latest.userText || expectedUser;
 	if (!rawUser || isOpeningTemplateText(rawUser) || isTrivialShortInput(rawUser)) {
-		return finishHoronStop(latest.assistantText);
+		return finishHoronStop();
 	}
 
 	const userText = summarizeForOneRing(rawUser, 400);
 	const assistantText = summarizeForOneRing(latest.assistantText, 600);
 	if (!userText || !assistantText) {
-		return finishHoronStop(latest.assistantText);
+		return finishHoronStop();
 	}
 
 	const turnHash = buildTurnHash(
@@ -375,7 +360,7 @@ export async function runStopHook(
 		assistantText,
 	);
 	if (sessionState.lastSyncedTurnHash === turnHash) {
-		return finishHoronStop(latest.assistantText);
+		return finishHoronStop();
 	}
 
 	const settings = loadSettings(dataDir);
@@ -413,7 +398,7 @@ export async function runStopHook(
 	} catch {
 		markFailure(cooldownScope, dataDir);
 	}
-	return finishHoronStop(latest.assistantText);
+	return finishHoronStop();
 }
 
 if (!process.env.VITEST) {

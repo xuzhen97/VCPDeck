@@ -78,6 +78,7 @@ export async function runSessionStart(
 
 	const convId = (
 		hookInput.conversationId ||
+		hookInput.conversation_id ||
 		env.ANTIGRAVITY_CONVERSATION_ID ||
 		""
 	).trim();

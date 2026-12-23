@@ -79,6 +79,7 @@ export async function runPreToolUse(
 
 	const convId = (
 		hookInput.conversationId ||
+		hookInput.conversation_id ||
 		env.ANTIGRAVITY_CONVERSATION_ID ||
 		""
 	).trim();

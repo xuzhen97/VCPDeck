@@ -38,6 +38,13 @@
         ]
       }
     ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "node ./dist/post-invocation-hook.cjs",
+        "timeout": 8
+      }
+    ],
     "Stop": [
       {
         "type": "command",

@@ -16,6 +16,7 @@ export { clampText, extractAgentTag, isTrivialShortInput, summarizeForOneRing };
 /** Hook 入参载荷（Antigravity Stdio JSON）。 */
 export interface AgyHookInput {
 	conversationId?: string;
+	conversation_id?: string;
 	transcriptPath?: string;
 	lastUserInput?: string;
 	terminationReason?: string;

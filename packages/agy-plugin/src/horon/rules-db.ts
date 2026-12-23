@@ -216,10 +216,23 @@ export function formatHoronUtcNow(date = new Date()): string {
 	return date.toISOString().replace(/\.\d{3}Z$/, "+00:00");
 }
 
+/** 清理超过指定天数未活跃的本地会话（保留 `devonly`，级联清理关联状态）。 */
+export function cleanupExpiredSessions(db: DatabaseSync, days = 7): number {
+	const cutoff = formatHoronUtcNow(
+		new Date(Date.now() - days * 24 * 60 * 60 * 1000),
+	);
+	const res = db
+		.prepare(
+			"DELETE FROM sessions WHERE session_id != 'devonly' AND last_active_at < ?",
+		)
+		.run(cutoff);
+	return Number(res.changes ?? 0);
+}
+
 /** 打开并幂等初始化本地 `rules.db`（启用 WAL、3s busy_timeout 与外键约束）。 */
 export function openRulesDatabase(
 	dbPath: string,
-	options: { readOnly?: boolean } = {},
+	options: { readOnly?: boolean; skipCleanup?: boolean } = {},
 ): DatabaseSync {
 	if (!options.readOnly) {
 		mkdirSync(dirname(dbPath), { recursive: true });
@@ -232,6 +245,13 @@ export function openRulesDatabase(
 	if (!options.readOnly) {
 		db.exec("PRAGMA journal_mode = WAL;");
 		db.exec(RULES_DB_SCHEMA_SQL);
+		if (!options.skipCleanup) {
+			try {
+				cleanupExpiredSessions(db, 7);
+			} catch {
+				/* 非阻塞清理 */
+			}
+		}
 	}
 	return db;
 }

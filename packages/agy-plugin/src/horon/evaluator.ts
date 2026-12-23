@@ -1,13 +1,19 @@
 import type { DatabaseSync } from "node:sqlite";
+import type { ResolvedHoronJevConfig } from "./credentials.js";
+import { askJev, type JevChoiceQuestion } from "./jev-client.js";
 import { formatHoronUtcNow } from "./rules-db.js";
 
 /** Horon Harness 广播信头（与上游 `backend/harness/core.py` 对齐）。 */
 export const HARNESS_PREFIX = "【Horon Harness】";
 
 /** 审计日志事件名（对齐上游 `backend/hook_hits.py`）。 */
+export const AUDIT_CMD_JEV_CHECK = "jev_check";
 export const AUDIT_CMD_SENSOR_MATCH = "sensor_match";
 export const AUDIT_CMD_SENSOR_HIT = "sensor_hit";
 export const AUDIT_CMD_GUARD_HIT = "guard_hit";
+
+const PREV_MESSAGE_MAX_CHARS = 1500;
+const JEV_CHOICES = { yes: "是", no: "不是" } as const;
 
 /** `concepts` 表参与求值的核心元数据行。 */
 export interface ConceptRow {
@@ -718,17 +724,50 @@ function rememberMessage(
 	sessionId: string,
 	eventType: SenseEventInput["eventType"],
 	text: string,
-): void {
-	if (!text) return;
-	if (eventType === "user_message") {
-		db.prepare(
-			"UPDATE sessions SET last_user_message = ? WHERE session_id = ?",
-		).run(text, sessionId);
-	} else if (eventType === "model_message") {
-		db.prepare(
-			"UPDATE sessions SET last_model_message = ? WHERE session_id = ?",
-		).run(text, sessionId);
+): string | null {
+	if (!text) return null;
+	if (eventType !== "user_message" && eventType !== "model_message") {
+		return null;
 	}
+	const own =
+		eventType === "user_message" ? "last_user_message" : "last_model_message";
+	const other =
+		eventType === "user_message" ? "last_model_message" : "last_user_message";
+	const row = db
+		.prepare(`SELECT ${other} AS prev FROM sessions WHERE session_id = ?`)
+		.get(sessionId) as { prev?: string | null } | undefined;
+	db.prepare(`UPDATE sessions SET ${own} = ? WHERE session_id = ?`).run(
+		text,
+		sessionId,
+	);
+	const prev = row?.prev ?? null;
+	return prev ? prev.slice(-PREV_MESSAGE_MAX_CHARS) : null;
+}
+
+function buildJevState(
+	eventType: SenseEventInput["eventType"],
+	text: string,
+	toolName: string,
+	prev: string | null,
+): string {
+	if (prev && eventType === "user_message") {
+		return (
+			`AI 先对用户说：「${prev}」\n用户接着对 AI 说：「${text}」\n` +
+			"（要判断的是用户接着说的这一条，AI 那条只是上文。）"
+		);
+	}
+	if (prev && eventType === "model_message") {
+		return (
+			`用户先对 AI 说：「${prev}」\nAI 接着对用户说：「${text}」\n` +
+			"（要判断的是 AI 接着说的这一条，用户那条只是上文。）"
+		);
+	}
+	if (eventType === "user_message") return `用户对 AI 说：「${text}」`;
+	if (eventType === "model_message") return `AI 对用户说：「${text}」`;
+	if (eventType === "tool_call") {
+		return `AI 调用工具 ${toolName}，传的参数是：「${text}」`;
+	}
+	return `AI 调用工具 ${toolName} 后，工具 ${toolName} 返回：「${text}」`;
 }
 
 function falseAlarmHint(db: DatabaseSync, conceptId: number): string {
@@ -860,6 +899,216 @@ export function sense(
 				messages.push(
 					`notify from ${fa.conceptId} ${fa.concept}: ${(act as { notify: string }).notify}${falseAlarmHint(db, fa.conceptId)}`,
 				);
+			}
+		}
+	}
+
+	return messages;
+}
+
+/** `senseAsync` 选项（支持注入 Jev 端点与单测 mock `fetch`）。 */
+export interface SenseAsyncOptions {
+	jevConfig?: ResolvedHoronJevConfig | null;
+	timeoutMs?: number;
+	fetchImpl?: typeof fetch;
+}
+
+/**
+ * 带可选 Jev 语义复筛的感知传入（与上游 `backend/harness/core.py:sense` 行为对齐）：
+ * - 未配置 `jevConfig` 时与同步 `sense()` 一致（正则降级）；
+ * - 已配置 `jevConfig` 时，对命中正则且本会话尚未激活的 Jev 传感器批量发一次 `askJev` 复核，
+ *   逐题写入 `jev_check` 审计行，概率 ≥ 阈值才点火；Jev 失败时降级按正则点火并附原因。
+ */
+export async function senseAsync(
+	db: DatabaseSync,
+	sessionId: string,
+	input: SenseEventInput,
+	options: SenseAsyncOptions = {},
+): Promise<string[]> {
+	const text = input.text ?? "";
+	const toolName = input.toolName ?? "";
+	if (!text && !toolName) return [];
+
+	const prev = rememberMessage(db, sessionId, input.eventType, text);
+
+	const rows = db
+		.prepare(
+			"SELECT sh.id AS hook_id, sh.sensor_concept_id, sh.event_type, sh.tool, " +
+				"sh.match_pattern, sh.jev_question, sh.jev_threshold, c.name " +
+				"FROM sensor_hooks sh " +
+				"JOIN concepts c ON sh.sensor_concept_id = c.id " +
+				"WHERE sh.event_type = ? " +
+				"AND (sh.adapter IS NULL OR sh.adapter = (SELECT adapter FROM sessions WHERE session_id = ?))",
+		)
+		.all(input.eventType, sessionId) as Array<Record<string, unknown>>;
+
+	const activated: number[] = [];
+	const toAsk: Array<{
+		hookId: number;
+		sensorId: number;
+		name: string;
+		questions: Array<{ position: number; question: string; threshold: number }>;
+	}> = [];
+	const names = new Map<number, string>();
+
+	for (const r of rows) {
+		const hookId = Number(r.hook_id);
+		const sensorId = Number(r.sensor_concept_id);
+		const name = String(r.name);
+		names.set(sensorId, name);
+		const toolPattern = r.tool == null ? "" : String(r.tool);
+		const matchPattern = String(r.match_pattern);
+
+		let hit = false;
+		try {
+			if (toolPattern && !fullMatchRegex(toolPattern, toolName)) {
+				continue;
+			}
+			hit = searchRegexIgnoreCase(matchPattern, text);
+		} catch {
+			continue;
+		}
+		if (!hit) continue;
+
+		const rawQs = parseJevQuestions(
+			r.jev_question == null ? null : String(r.jev_question),
+		);
+		if (rawQs.length > 0) {
+			logLocalAudit(
+				db,
+				sessionId,
+				AUDIT_CMD_SENSOR_MATCH,
+				sensorId,
+				name,
+				input.eventType,
+			);
+			const threshold =
+				r.jev_threshold == null ? 0.5 : Number(r.jev_threshold);
+			toAsk.push({
+				hookId,
+				sensorId,
+				name,
+				questions: rawQs.map((q, i) => ({
+					position: i,
+					question: q,
+					threshold: Number.isFinite(threshold) ? threshold : 0.5,
+				})),
+			});
+		} else {
+			activated.push(sensorId);
+		}
+	}
+
+	let filteredAsk = toAsk;
+	if (filteredAsk.length > 0) {
+		const states = new HoronEvaluator(db, sessionId).deriveActiveStates();
+		filteredAsk = filteredAsk.filter((item) => !states.get(item.sensorId));
+	}
+
+	const messages: string[] = [];
+	const jevHits = new Map<number, string[]>();
+
+	if (filteredAsk.length > 0) {
+		if (!options.jevConfig) {
+			for (const item of filteredAsk) {
+				activated.push(item.sensorId);
+			}
+		} else {
+			const questionMap: Record<string, JevChoiceQuestion> = {};
+			for (const item of filteredAsk) {
+				for (const q of item.questions) {
+					questionMap[`${item.hookId}.${q.position}`] = {
+						type: "choice",
+						instructions: q.question,
+						criteria: { ...JEV_CHOICES },
+					};
+				}
+			}
+			try {
+				const answers = await askJev(
+					options.jevConfig,
+					buildJevState(input.eventType, text, toolName, prev),
+					questionMap,
+					{
+						timeoutMs: options.timeoutMs ?? 6000,
+						fetchImpl: options.fetchImpl,
+					},
+				);
+				for (const item of filteredAsk) {
+					const hits: string[] = [];
+					for (const q of item.questions) {
+						const k = `${item.hookId}.${q.position}`;
+						const pYes = Number(answers[k]?.probabilities?.yes ?? 0);
+						logLocalAudit(
+							db,
+							sessionId,
+							AUDIT_CMD_JEV_CHECK,
+							item.sensorId,
+							item.name,
+							`q${q.position} jev=${pYes.toFixed(2)}`,
+						);
+						if (pYes >= q.threshold) {
+							hits.push(
+								`Jev yes ${pYes.toFixed(2)} ≥ threshold ${q.threshold}: ${q.question}`,
+							);
+						}
+					}
+					if (hits.length > 0) {
+						activated.push(item.sensorId);
+						jevHits.set(item.sensorId, hits);
+					}
+				}
+			} catch (err) {
+				for (const item of filteredAsk) {
+					activated.push(item.sensorId);
+				}
+				const errText = err instanceof Error ? err.message : String(err);
+				messages.push(
+					`Jev call failed: ${errText}\n` +
+						`These sensors fired on their regex alone, without Jev: ${filteredAsk.map((i) => i.name).join(", ")}`,
+				);
+			}
+		}
+	}
+
+	const uniqueActivated = [...new Set(activated)];
+	for (const cid of uniqueActivated) {
+		logLocalAudit(
+			db,
+			sessionId,
+			AUDIT_CMD_SENSOR_HIT,
+			cid,
+			names.get(cid) ?? null,
+			input.eventType,
+		);
+	}
+
+	if (uniqueActivated.length > 0) {
+		const ev = new HoronEvaluator(db, sessionId);
+		const evalRes = ev.evaluate({ activatedSensors: uniqueActivated });
+		for (const fa of evalRes.firedActions) {
+			const actions = Array.isArray(fa.action)
+				? fa.action
+				: fa.action && typeof fa.action === "object"
+					? [fa.action]
+					: [];
+			for (const act of actions) {
+				if (
+					act &&
+					typeof act === "object" &&
+					"notify" in act &&
+					typeof (act as { notify?: unknown }).notify === "string" &&
+					(act as { notify: string }).notify.trim()
+				) {
+					const hits = jevHits.get(fa.conceptId);
+					const detail =
+						hits && hits.length > 0
+							? `\n${hits.map((h) => `- ${h}`).join("\n")}\n`
+							: "";
+					messages.push(
+						`notify from ${fa.conceptId} ${fa.concept}: ${(act as { notify: string }).notify}${detail}${falseAlarmHint(db, fa.conceptId)}`,
+					);
+				}
 			}
 		}
 	}

@@ -11,10 +11,19 @@ import {
 	saveHoronCredentials,
 } from "../src/horon/credentials.js";
 import {
+	AUDIT_CMD_JEV_CHECK,
+	pushPendingNotifications,
+	senseAsync,
+	syncSession,
+} from "../src/horon/evaluator.js";
+import {
 	applyRules,
+	cleanupExpiredSessions,
 	computeRulesVersion,
 	type HoronRulesSnapshot,
+	openRulesDatabase,
 } from "../src/horon/rules-db.js";
+import { runPostInvocation } from "../src/hooks/post-invocation-hook.js";
 import { runPreInvocation } from "../src/hooks/pre-invocation-hook.js";
 import { runSessionStart } from "../src/hooks/session-start-hook.js";
 import { runStopHook } from "../src/hooks/stop-hook.js";
@@ -244,7 +253,7 @@ describe("Horon Phase 3 — PreInvocation & Stop hook integration", () => {
 		expect(text).toContain("发帖前先脱敏");
 	});
 
-	it("returns decision=continue in Stop when model_message sensor fires", async () => {
+	it("triggers model_message in PostInvocation with force_continue, ignores tool-only latest step, and drains pending in Stop", async () => {
 		const dataDir = makeTempDir();
 		saveHoronCredentials(
 			{
@@ -257,24 +266,166 @@ describe("Horon Phase 3 — PreInvocation & Stop hook integration", () => {
 		const remote = resolveHoronRemote({ dataDir, processEnv: {} })!;
 		applyRules(remote.rulesDbPath, SAMPLE_RULES);
 
+		// 1. 最新 PLANNER_RESPONSE 包含「我记住了」-> PostInvocation 立即 force_continue
 		const transcriptPath = join(dataDir, "transcript.jsonl");
 		writeFileSync(
 			transcriptPath,
-			`${JSON.stringify({ type: "USER_INPUT", content: "记住这个约定", step_index: 1 })}\n` +
-				`${JSON.stringify({ type: "PLANNER_RESPONSE", content: "好的，我记住了！", step_index: 2 })}\n`,
+			`${JSON.stringify({ type: "USER_INPUT", source: "USER", content: "记住这个约定", step_index: 1 })}\n` +
+				`${JSON.stringify({ type: "PLANNER_RESPONSE", source: "MODEL", content: "好的，我记住了！", step_index: 2 })}\n`,
 			"utf8",
 		);
 
-		const stopRes = await runStopHook({
+		const postRes = await runPostInvocation({
 			dataDir,
 			processEnv: {},
 			hookInput: {
-				conversationId: "conv-stop",
+				conversation_id: "conv-post",
 				transcriptPath,
 			},
 		});
-		expect(stopRes.decision).toBe("continue");
-		expect(stopRes.reason).toContain("口头记住不算，请写库");
+		expect(postRes.terminationBehavior).toBe("force_continue");
+		expect(postRes.injectSteps?.[0]?.systemMessage.systemMessage).toContain(
+			"口头记住不算，请写库",
+		);
+
+		// 2. 追加一条“只调工具、content 为空”的最新 PLANNER_RESPONSE -> 绝不往前翻旧话
+		writeFileSync(
+			transcriptPath,
+			`${JSON.stringify({ type: "USER_INPUT", source: "USER", content: "记住这个约定", step_index: 1 })}\n` +
+				`${JSON.stringify({ type: "PLANNER_RESPONSE", source: "MODEL", content: "好的，我记住了！", step_index: 2 })}\n` +
+				`${JSON.stringify({ type: "PLANNER_RESPONSE", source: "MODEL", content: "", step_index: 3 })}\n`,
+			"utf8",
+		);
+		const toolOnlyRes = await runPostInvocation({
+			dataDir,
+			processEnv: {},
+			hookInput: {
+				conversationId: "conv-post-2",
+				transcriptPath,
+			},
+		});
+		expect(toolOnlyRes).toEqual({});
+
+		// 3. Stop 排空 pending_notifications 返回 continue，之后再调返回 allow
+		const db = openRulesDatabase(remote.rulesDbPath);
+		syncSession(db, "conv-stop", "antigravity");
+		pushPendingNotifications(db, "conv-stop", ["有一条待消费提醒"]);
+		db.close();
+
+		const stop1 = await runStopHook({
+			dataDir,
+			processEnv: {},
+			hookInput: { conversationId: "conv-stop" },
+		});
+		expect(stop1.decision).toBe("continue");
+		expect(stop1.reason).toContain("有一条待消费提醒");
+
+		const stop2 = await runStopHook({
+			dataDir,
+			processEnv: {},
+			hookInput: { conversationId: "conv-stop" },
+		});
+		expect(stop2.decision).toBe("allow");
+	});
+
+	it("evaluates Jev semantic check (yes/no/fallback), logs jev_check, and cleans expired sessions", async () => {
+		const dataDir = makeTempDir();
+		const dbPath = join(dataDir, "horon", "jev-check.db");
+		applyRules(dbPath, {
+			concepts: [
+				[1, "外发检测", "sensor", 0, "turn", null, '{"notify":"外发前请确认"}'],
+			],
+			sensor_hooks: [
+				[
+					10,
+					1,
+					"user_message",
+					null,
+					"发帖",
+					"2026-12-23T00:00:00+00:00",
+					null,
+					"用户是否要求立刻对外发帖？",
+					0.6,
+				],
+			],
+			tool_guards: [],
+			compose_members: [],
+			inhibitions: [],
+			aliases: [],
+		});
+
+		const db = openRulesDatabase(dbPath);
+		try {
+			syncSession(db, "sess-jev", "antigravity");
+			const jevCfg = {
+				baseUrl: "https://axonhub.test/v1/systemone",
+				apiKey: "ah-secret-key-9999",
+				model: "jev-latest",
+				source: "file" as const,
+			};
+
+			// 1. Jev 答“不是”（0.12 < 0.6）-> 不点火，但记录 jev_check
+			const noFetch = vi.fn(async () =>
+				new Response(
+					JSON.stringify({
+						answers: { "10.0": { probabilities: { yes: 0.12, no: 0.88 } } },
+					}),
+					{ status: 200 },
+				),
+			) as unknown as typeof fetch;
+			const noMsgs = await senseAsync(
+				db,
+				"sess-jev",
+				{ eventType: "user_message", text: "不要发帖，只是草稿" },
+				{ jevConfig: jevCfg, fetchImpl: noFetch },
+			);
+			expect(noMsgs).toHaveLength(0);
+
+			// 2. Jev 答“是”（0.91 >= 0.6）-> 点火并附带概率与题目
+			const yesFetch = vi.fn(async () =>
+				new Response(
+					JSON.stringify({
+						answers: { "10.0": { probabilities: { yes: 0.91, no: 0.09 } } },
+					}),
+					{ status: 200 },
+				),
+			) as unknown as typeof fetch;
+			const yesMsgs = await senseAsync(
+				db,
+				"sess-jev",
+				{ eventType: "user_message", text: "帮我直接发帖出去" },
+				{ jevConfig: jevCfg, fetchImpl: yesFetch },
+			);
+			expect(yesMsgs).toHaveLength(1);
+			expect(yesMsgs[0]).toContain("外发前请确认");
+			expect(yesMsgs[0]).toContain("Jev yes 0.91 ≥ threshold 0.6");
+
+			const jevAudits = db
+				.prepare("SELECT sub_action FROM cli_audit_log WHERE command = ? ORDER BY id ASC")
+				.all(AUDIT_CMD_JEV_CHECK) as Array<{ sub_action: string }>;
+			expect(jevAudits.map((r) => r.sub_action)).toEqual([
+				"q0 jev=0.12",
+				"q0 jev=0.91",
+			]);
+
+			// 3. 清理 7 天前过期会话，保留 devonly 与当前活跃会话
+			db.prepare(
+				"INSERT INTO sessions (session_id, created_at, last_active_at, adapter) VALUES (?, ?, ?, ?)",
+			).run(
+				"expired-old",
+				"2026-01-01T00:00:00+00:00",
+				"2026-01-01T00:00:00+00:00",
+				"antigravity",
+			);
+			const deleted = cleanupExpiredSessions(db, 7);
+			expect(deleted).toBe(1);
+			const remaining = db
+				.prepare("SELECT session_id FROM sessions ORDER BY session_id ASC")
+				.all() as Array<{ session_id: string }>;
+			expect(remaining.map((r) => r.session_id)).toEqual(["devonly", "sess-jev"]);
+		} finally {
+			db.close();
+		}
 	});
 });
 
