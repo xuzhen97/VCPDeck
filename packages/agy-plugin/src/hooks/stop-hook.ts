@@ -112,9 +112,9 @@ export interface StopHookOutput {
 
 /**
  * Antigravity `Stop` 钩子主逻辑：
- * 1. 严禁触碰子代理；
- * 2. 对 VCP 会话更新本地话题台账、左栏标题与 OneRing 自动回写；
- * 3. 对启用 Horon 的会话触发 `model_message` 传感器、排空待发通知并在回合结束时熄灭 `turn` 传感器。
+ * 1. 严禁触碰子代理（含 GetConversation 二次校验）；
+ * 2. 对启用 Horon 的会话优先排空待发通知（有待发则返回 `continue` 要求宿主续写，不提前回写 OneRing），否则立即熄灭 `turn` 传感器；
+ * 3. 对 VCP 会话更新本地话题台账、左栏标题与 OneRing 自动回写。
  */
 export async function runStopHook(
 	deps: StopHookDeps = {},
@@ -143,17 +143,58 @@ export async function runStopHook(
 		return {};
 	}
 
-	const finishHoronStop = (): StopHookOutput => {
-		const horonRemote = resolveHoronRemote({ dataDir, processEnv: env });
-		if (
-			!horonRemote ||
-			!isNodeSqliteAvailable() ||
-			!rulesDatabaseExists(horonRemote.rulesDbPath)
-		) {
-			return {};
-		}
-		const db = openRulesDatabase(horonRemote.rulesDbPath);
+	const agentName = resolveConversationAgentName({
+		conversationId: convId,
+		lastUserInput: rawLastInput,
+		transcriptPath,
+		dataDir,
+	});
+
+	// 若可查询宿主会话元数据，先做子代理二次校验，避免对隐藏子代理误触 Horon endTurn / continue
+	const conv = agentName
+		? await callConversationService<{
+				id?: string;
+				annotations?: {
+					title?: string;
+					tags?: unknown[];
+					pinned?: boolean;
+					archived?: boolean;
+				};
+				state?: { summary?: string };
+				metadata?: Record<string, unknown>;
+			}>(
+				"GetConversation",
+				{ conversationId: convId },
+				{ timeoutMs: 1500, processEnv: env },
+			)
+		: null;
+
+	if (
+		conv?.id &&
+		isSubagentSession({
+			hookInput,
+			transcriptPath,
+			conversationMeta: conv as unknown as Record<string, unknown>,
+			isSessionStart: false,
+			processEnv: env,
+		})
+	) {
+		return {};
+	}
+
+	// 优先处理 Horon Stop 语义（纯本地 <5ms，不受后续 VCP 网络慢或 watchdog 影响）：
+	// 1. 有待发通知 → 立即返回 decision: "continue" 要求宿主续写，不提前回写 OneRing；
+	// 2. 无待发通知 → 立即熄灭本回合 turn 传感器，再继续 VCP 台账与 OneRing 同步。
+	let horonDecision: StopHookOutput = {};
+	const horonRemote = resolveHoronRemote({ dataDir, processEnv: env });
+	if (
+		horonRemote &&
+		isNodeSqliteAvailable() &&
+		rulesDatabaseExists(horonRemote.rulesDbPath)
+	) {
+		let db: ReturnType<typeof openRulesDatabase> | null = null;
 		try {
+			db = openRulesDatabase(horonRemote.rulesDbPath);
 			syncSession(db, convId, "antigravity");
 			const pending = popPendingNotifications(db, convId);
 			if (pending.length > 0) {
@@ -162,22 +203,17 @@ export async function runStopHook(
 					reason: wrapHarnessMessage(pending),
 				};
 			}
-
 			new HoronEvaluator(db, convId).endTurn();
-			return { decision: "allow" };
+			horonDecision = { decision: "allow" };
 		} catch {
-			return {};
+			horonDecision = {};
 		} finally {
-			db.close();
+			db?.close();
 		}
-	};
+	}
 
-	const agentName = resolveConversationAgentName({
-		conversationId: convId,
-		lastUserInput: rawLastInput,
-		transcriptPath,
-		dataDir,
-	});
+	const finishHoronStop = (): StopHookOutput => horonDecision;
+
 	if (!agentName) {
 		return finishHoronStop();
 	}
@@ -195,33 +231,7 @@ export async function runStopHook(
 	let pinned = existing?.pinned;
 	let archived = existing?.archived;
 
-	const conv = await callConversationService<{
-		id?: string;
-		annotations?: {
-			title?: string;
-			tags?: unknown[];
-			pinned?: boolean;
-			archived?: boolean;
-		};
-		state?: { summary?: string };
-		metadata?: Record<string, unknown>;
-	}>(
-		"GetConversation",
-		{ conversationId: convId },
-		{ timeoutMs: 1500, processEnv: env },
-	);
 	if (conv?.id) {
-		if (
-			isSubagentSession({
-				hookInput,
-				transcriptPath,
-				conversationMeta: conv as unknown as Record<string, unknown>,
-				isSessionStart: false,
-				processEnv: env,
-			})
-		) {
-			return {};
-		}
 		const curAnnTitle = String(conv.annotations?.title || "").trim();
 		const curSummary = String(conv.state?.summary || "").trim();
 		if (typeof conv.annotations?.pinned === "boolean")

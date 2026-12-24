@@ -240,20 +240,29 @@ export function openRulesDatabase(
 	const db = new DatabaseSync(dbPath, {
 		readOnly: Boolean(options.readOnly),
 	});
-	db.exec("PRAGMA busy_timeout = 3000;");
-	db.exec("PRAGMA foreign_keys = ON;");
-	if (!options.readOnly) {
-		db.exec("PRAGMA journal_mode = WAL;");
-		db.exec(RULES_DB_SCHEMA_SQL);
-		if (!options.skipCleanup) {
-			try {
-				cleanupExpiredSessions(db, 7);
-			} catch {
-				/* 非阻塞清理 */
+	try {
+		db.exec("PRAGMA busy_timeout = 3000;");
+		db.exec("PRAGMA foreign_keys = ON;");
+		if (!options.readOnly) {
+			db.exec("PRAGMA journal_mode = WAL;");
+			db.exec(RULES_DB_SCHEMA_SQL);
+			if (!options.skipCleanup) {
+				try {
+					cleanupExpiredSessions(db, 7);
+				} catch {
+					/* 非阻塞清理 */
+				}
 			}
 		}
+		return db;
+	} catch (err) {
+		try {
+			db.close();
+		} catch {
+			/* ignore close failure */
+		}
+		throw err;
 	}
-	return db;
 }
 
 /** 确保本地 `rules.db` 已创建并初始化表结构。 */
@@ -265,31 +274,54 @@ export function ensureRulesDatabase(dbPath: string): string {
 	return dbPath;
 }
 
-function canonicalizeJsonValue(value: unknown): unknown {
-	if (Array.isArray(value)) {
-		return value.map(canonicalizeJsonValue);
-	}
-	if (value !== null && typeof value === "object") {
-		const entries = Object.entries(value as Record<string, unknown>).sort(
-			([a], [b]) => (a < b ? -1 : a > b ? 1 : 0),
-		);
-		const sorted: Record<string, unknown> = {};
-		for (const [k, v] of entries) {
-			if (v !== undefined) {
-				sorted[k] = canonicalizeJsonValue(v);
-			}
+function serializeCanonicalJson(
+	value: unknown,
+	forcePythonFloat = false,
+): string {
+	if (value === null || value === undefined) return "null";
+	if (typeof value === "number") {
+		if (!Number.isFinite(value)) return "null";
+		if (forcePythonFloat && Number.isInteger(value)) {
+			return `${value}.0`;
 		}
-		return sorted;
+		return JSON.stringify(value);
 	}
-	return value;
+	if (typeof value === "string" || typeof value === "boolean") {
+		return JSON.stringify(value);
+	}
+	if (Array.isArray(value)) {
+		return `[${value.map((item) => serializeCanonicalJson(item)).join(",")}]`;
+	}
+	if (typeof value === "object") {
+		const entries = Object.entries(value as Record<string, unknown>)
+			.filter(([, v]) => v !== undefined)
+			.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+		return `{${entries
+			.map(([k, v]) => {
+				if (k === "sensor_hooks" && Array.isArray(v)) {
+					// 对齐 SQLite REAL 列 jev_threshold（索引 8）：Python float(0/1) 序列化为 0.0 / 1.0
+					const rows = v.map((row) => {
+						if (!Array.isArray(row)) return serializeCanonicalJson(row);
+						return `[${row
+							.map((cell, idx) => serializeCanonicalJson(cell, idx === 8))
+							.join(",")}]`;
+					});
+					return `${JSON.stringify(k)}:[${rows.join(",")}]`;
+				}
+				return `${JSON.stringify(k)}:${serializeCanonicalJson(v)}`;
+			})
+			.join(",")}}`;
+	}
+	return JSON.stringify(value);
 }
 
 /**
  * 计算规则快照的 SHA-256 十六进制摘要。
- * 与上游 Python `backend/rule_sync.py:rules_version`（`sort_keys=True, ensure_ascii=False, separators=(",", ":")`）逐字节对齐。
+ * 与上游 Python `backend/rule_sync.py:rules_version`（`sort_keys=True, ensure_ascii=False, separators=(",", ":")`）逐字节对齐，
+ * 包括 `sensor_hooks.jev_threshold`（REAL 列）整数值浮点 `0.0` / `1.0` 的序列化格式。
  */
 export function computeRulesVersion(rules: unknown): string {
-	const canonical = JSON.stringify(canonicalizeJsonValue(rules));
+	const canonical = serializeCanonicalJson(rules);
 	return createHash("sha256").update(canonical, "utf8").digest("hex");
 }
 
@@ -360,7 +392,7 @@ export function applyRules(dbPath: string, rules: HoronRulesSnapshot): void {
 				.join(", ");
 			const upsertConceptStmt = db.prepare(
 				`INSERT INTO concepts (${conceptCols}, created_at, updated_at) VALUES (${conceptMarks}, ?, ?) ` +
-					`ON CONFLICT(id) DO UPDATE SET ${conceptUpdates}, updated_at = excluded.updated_at`,
+					`ON CONFLICT(id) DO UPDATE SET ${conceptUpdates}`,
 			);
 			for (const row of rules.concepts) {
 				upsertConceptStmt.run(

@@ -270,14 +270,15 @@ export async function runSessionStart(
 
 		let readyNotice = "";
 		if (convId && rulesDatabaseExists(horonRemote.rulesDbPath)) {
-			const db = openRulesDatabase(horonRemote.rulesDbPath);
+			let db: ReturnType<typeof openRulesDatabase> | null = null;
 			try {
+				db = openRulesDatabase(horonRemote.rulesDbPath);
 				const msg = syncSession(db, convId, "antigravity");
 				if (msg) readyNotice = wrapHarnessMessage([msg]);
 			} catch {
-				/* ignore */
+				/* rules.db 损坏或锁死时降级，绝不拖垮 VCP 人设注入 */
 			} finally {
-				db.close();
+				db?.close();
 			}
 		}
 

@@ -700,9 +700,10 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 				(sessionIdInput || processEnv.ANTIGRAVITY_CONVERSATION_ID || "").trim() ||
 				"devonly";
 			const sqliteAvailable = isNodeSqliteAvailable();
-			const dbExists = Boolean(
+			let dbExists = Boolean(
 				remote && sqliteAvailable && rulesDatabaseExists(remote.rulesDbPath),
 			);
+			let dbError: string | null = null;
 			const localVersion = remote
 				? readLocalRulesVersion(remote.versionPath)
 				: null;
@@ -736,8 +737,9 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 			}> = [];
 
 			if (remote && dbExists) {
-				const db = openRulesDatabase(remote.rulesDbPath, { readOnly: true });
+				let db: ReturnType<typeof openRulesDatabase> | null = null;
 				try {
+					db = openRulesDatabase(remote.rulesDbPath, { readOnly: true });
 					const roleCounts = db
 						.prepare("SELECT role, COUNT(*) AS c FROM concepts GROUP BY role")
 						.all() as Array<{ role: string; c: number }>;
@@ -812,8 +814,11 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 						conceptName: a.concept_name ?? null,
 						subAction: a.sub_action ?? null,
 					}));
+				} catch (err) {
+					dbExists = false;
+					dbError = err instanceof Error ? err.message : String(err);
 				} finally {
-					db.close();
+					db?.close();
 				}
 			}
 
@@ -822,11 +827,71 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 				sessionId,
 				sqliteAvailable,
 				dbExists,
+				...(dbError ? { dbError } : {}),
 				localVersion,
 				counts,
 				guards,
 				activeSensors,
 				recentAudit,
+			};
+		};
+
+		const applyHoronConfigPatch = (
+			cfg: Record<string, unknown>,
+			sessionIdInput?: string,
+		): McpToolResult => {
+			const patch: Parameters<typeof saveHoronCredentials>[0] = {};
+			if (typeof cfg.enabled === "boolean") patch.enabled = cfg.enabled;
+			if (typeof cfg.remoteUrl === "string") patch.remoteUrl = cfg.remoteUrl;
+			if (cfg.clearRemoteKey === true) {
+				patch.remoteKey = "";
+			} else if (typeof cfg.remoteKey === "string" && cfg.remoteKey.trim()) {
+				patch.remoteKey = cfg.remoteKey.trim();
+			}
+			if (typeof cfg.bootPolicy === "string") {
+				patch.bootPolicy = cfg.bootPolicy as HoronBootPolicy;
+			}
+			if (typeof cfg.jevBaseUrl === "string") patch.jevBaseUrl = cfg.jevBaseUrl;
+			if (cfg.clearJevApiKey === true) {
+				patch.jevApiKey = "";
+			} else if (typeof cfg.jevApiKey === "string" && cfg.jevApiKey.trim()) {
+				patch.jevApiKey = cfg.jevApiKey.trim();
+			}
+			if (typeof cfg.jevModel === "string") patch.jevModel = cfg.jevModel;
+
+			saveHoronCredentials(patch, dataDir);
+			const snap = buildHoronSnapshot(sessionIdInput);
+			return {
+				content: [{ type: "text", text: "Horon 配置已保存。" }],
+				structuredContent: snap as unknown as Record<string, unknown>,
+			};
+		};
+
+		const executeHoronRulesSync = async (
+			sessionIdInput?: string,
+		): Promise<McpToolResult> => {
+			const remote = resolveHoronRemote({ dataDir, processEnv });
+			if (!remote) {
+				return {
+					isError: true,
+					content: [{ type: "text", text: "Horon 未启用或未配置 Remote Key。" }],
+				};
+			}
+			const syncRes = await refreshHoronRules(remote, {
+				fetchImpl: deps.horonFetch,
+			});
+			const snap = buildHoronSnapshot(sessionIdInput);
+			return {
+				content: [
+					{
+						type: "text",
+						text: `已同步 Horon 规则库（${syncRes.conceptCount ?? 0} 个概念，版本 ${syncRes.version.slice(0, 12)}）。`,
+					},
+				],
+				structuredContent: {
+					...snap,
+					syncResult: syncRes,
+				},
 			};
 		};
 
@@ -841,57 +906,11 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 		}
 
 		if (name === "vcpdeck_studio_save_horon_config") {
-			const patch: Parameters<typeof saveHoronCredentials>[0] = {};
-			if (typeof args.enabled === "boolean") patch.enabled = args.enabled;
-			if (typeof args.remoteUrl === "string") patch.remoteUrl = args.remoteUrl;
-			if (args.clearRemoteKey === true) {
-				patch.remoteKey = "";
-			} else if (typeof args.remoteKey === "string" && args.remoteKey.trim()) {
-				patch.remoteKey = args.remoteKey.trim();
-			}
-			if (typeof args.bootPolicy === "string") {
-				patch.bootPolicy = args.bootPolicy as HoronBootPolicy;
-			}
-			if (typeof args.jevBaseUrl === "string") patch.jevBaseUrl = args.jevBaseUrl;
-			if (args.clearJevApiKey === true) {
-				patch.jevApiKey = "";
-			} else if (typeof args.jevApiKey === "string" && args.jevApiKey.trim()) {
-				patch.jevApiKey = args.jevApiKey.trim();
-			}
-			if (typeof args.jevModel === "string") patch.jevModel = args.jevModel;
-
-			saveHoronCredentials(patch, dataDir);
-			const snap = buildHoronSnapshot();
-			return {
-				content: [{ type: "text", text: "Horon 配置已保存。" }],
-				structuredContent: snap as unknown as Record<string, unknown>,
-			};
+			return applyHoronConfigPatch(args);
 		}
 
 		if (name === "vcpdeck_studio_sync_horon_rules") {
-			const remote = resolveHoronRemote({ dataDir, processEnv });
-			if (!remote) {
-				return {
-					isError: true,
-					content: [{ type: "text", text: "Horon 未启用或未配置 Remote Key。" }],
-				};
-			}
-			const syncRes = await refreshHoronRules(remote, {
-				fetchImpl: deps.horonFetch,
-			});
-			const snap = buildHoronSnapshot();
-			return {
-				content: [
-					{
-						type: "text",
-						text: `已同步 Horon 规则库（${syncRes.conceptCount ?? 0} 个概念，版本 ${syncRes.version.slice(0, 12)}）。`,
-					},
-				],
-				structuredContent: {
-					...snap,
-					syncResult: syncRes,
-				},
-			};
+			return await executeHoronRulesSync();
 		}
 
 		if (name === "horon_circuit_status") {
@@ -903,11 +922,14 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 			let targetDetail: ReturnType<typeof compileTarget> = null;
 			const remote = resolveHoronRemote({ dataDir, processEnv });
 			if (target && remote && snap.dbExists) {
-				const db = openRulesDatabase(remote.rulesDbPath, { readOnly: true });
+				let db: ReturnType<typeof openRulesDatabase> | null = null;
 				try {
+					db = openRulesDatabase(remote.rulesDbPath, { readOnly: true });
 					targetDetail = compileTarget(db, snap.sessionId, target);
+				} catch {
+					targetDetail = null;
 				} finally {
-					db.close();
+					db?.close();
 				}
 			}
 			const payload = { ...snap, ...(target ? { targetDetail } : {}) };
@@ -1235,57 +1257,10 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 					args.horonConfig && typeof args.horonConfig === "object"
 						? (args.horonConfig as Record<string, unknown>)
 						: {};
-				const patch: Parameters<typeof saveHoronCredentials>[0] = {};
-				if (typeof cfg.enabled === "boolean") patch.enabled = cfg.enabled;
-				if (typeof cfg.remoteUrl === "string") patch.remoteUrl = cfg.remoteUrl;
-				if (cfg.clearRemoteKey === true) {
-					patch.remoteKey = "";
-				} else if (typeof cfg.remoteKey === "string" && cfg.remoteKey.trim()) {
-					patch.remoteKey = cfg.remoteKey.trim();
-				}
-				if (typeof cfg.bootPolicy === "string") {
-					patch.bootPolicy = cfg.bootPolicy as HoronBootPolicy;
-				}
-				if (typeof cfg.jevBaseUrl === "string") patch.jevBaseUrl = cfg.jevBaseUrl;
-				if (cfg.clearJevApiKey === true) {
-					patch.jevApiKey = "";
-				} else if (typeof cfg.jevApiKey === "string" && cfg.jevApiKey.trim()) {
-					patch.jevApiKey = cfg.jevApiKey.trim();
-				}
-				if (typeof cfg.jevModel === "string") patch.jevModel = cfg.jevModel;
-				saveHoronCredentials(patch, dataDir);
-				const snap = buildHoronSnapshot(horonSessionId);
-				return {
-					content: [{ type: "text", text: "Horon 配置已保存。" }],
-					structuredContent: snap as unknown as Record<string, unknown>,
-				};
+				return applyHoronConfigPatch(cfg, horonSessionId);
 			}
 			if (horonAction === "sync") {
-				const remote = resolveHoronRemote({ dataDir, processEnv });
-				if (!remote) {
-					return {
-						isError: true,
-						content: [
-							{ type: "text", text: "Horon 未启用或未配置 Remote Key。" },
-						],
-					};
-				}
-				const syncRes = await refreshHoronRules(remote, {
-					fetchImpl: deps.horonFetch,
-				});
-				const snap = buildHoronSnapshot(horonSessionId);
-				return {
-					content: [
-						{
-							type: "text",
-							text: `已同步 Horon 规则库（${syncRes.conceptCount ?? 0} 个概念，版本 ${syncRes.version.slice(0, 12)}）。`,
-						},
-					],
-					structuredContent: {
-						...snap,
-						syncResult: syncRes,
-					},
-				};
+				return await executeHoronRulesSync(horonSessionId);
 			}
 			const state = await buildFullState(!args.skipHealth);
 			return {

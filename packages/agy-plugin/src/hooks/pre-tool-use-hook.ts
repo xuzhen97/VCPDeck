@@ -111,8 +111,9 @@ export async function runPreToolUse(
 		return { decision: "allow" };
 	}
 
-	const db = openRulesDatabase(remote.rulesDbPath);
+	let db: ReturnType<typeof openRulesDatabase> | null = null;
 	try {
+		db = openRulesDatabase(remote.rulesDbPath);
 		syncSession(db, convId, "antigravity");
 		const res = guardTool(db, convId, { toolName, toolArgs });
 		if (!res.allowed) {
@@ -132,7 +133,7 @@ export async function runPreToolUse(
 	} catch {
 		return { decision: "allow" };
 	} finally {
-		db.close();
+		db?.close();
 	}
 }
 

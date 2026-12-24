@@ -236,10 +236,7 @@ export function resolveHoronRemote(
 	const envUrl = (env.HORON_REMOTE_URL ?? "").trim();
 
 	if (envKey) {
-		const url = normalizeUrl(
-			envUrl || file.remoteUrl,
-			DEFAULT_HORON_REMOTE_URL,
-		);
+		const url = normalizeUrl(envUrl, DEFAULT_HORON_REMOTE_URL);
 		const paths = resolveHoronRulesPaths(url, envKey, options.dataDir);
 		return {
 			url,
@@ -275,14 +272,11 @@ export function resolveHoronJevConfig(
 	if (envKey) {
 		return {
 			baseUrl: normalizeUrl(
-				env.HORON_JEV_BASE_URL || file.jevBaseUrl,
+				env.HORON_JEV_BASE_URL,
 				DEFAULT_HORON_JEV_BASE_URL,
 			),
 			apiKey: envKey,
-			model:
-				(env.HORON_JEV_MODEL ?? "").trim() ||
-				file.jevModel ||
-				DEFAULT_HORON_JEV_MODEL,
+			model: (env.HORON_JEV_MODEL ?? "").trim() || DEFAULT_HORON_JEV_MODEL,
 			source: "env",
 		};
 	}

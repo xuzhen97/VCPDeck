@@ -105,8 +105,9 @@ export async function runPostToolUse(
 	const combined = errorStr ? `${errorStr}\n${resultStr}` : resultStr;
 
 	const jevConfig = resolveHoronJevConfig({ dataDir, processEnv: env });
-	const db = openRulesDatabase(remote.rulesDbPath);
+	let db: ReturnType<typeof openRulesDatabase> | null = null;
 	try {
+		db = openRulesDatabase(remote.rulesDbPath);
 		syncSession(db, convId, "antigravity");
 		const fired = await senseAsync(
 			db,
@@ -116,7 +117,7 @@ export async function runPostToolUse(
 				text: combined,
 				toolName,
 			},
-			{ jevConfig, timeoutMs: 4000, fetchImpl: deps.jevFetch },
+			{ jevConfig, timeoutMs: 2500, fetchImpl: deps.jevFetch },
 		);
 		if (fired.length > 0) {
 			pushPendingNotifications(db, convId, fired);
@@ -125,7 +126,7 @@ export async function runPostToolUse(
 	} catch {
 		return {};
 	} finally {
-		db.close();
+		db?.close();
 	}
 }
 

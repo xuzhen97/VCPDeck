@@ -44,6 +44,10 @@ import {
 	openRulesDatabase,
 	rulesDatabaseExists,
 } from "../horon/rules-db.js";
+import {
+	extractTextContent,
+	readLatestTranscriptEntries,
+} from "./post-invocation-hook.js";
 
 const DEFAULT_MAX_CHARS = 6000;
 const DEFAULT_HISTORY_MESSAGES = 6;
@@ -111,8 +115,31 @@ export async function runPreInvocation(
 			: extractUserRequestText(rawLastInput)
 		: "";
 
-	// 1. 本地 Horon 感知（支持 VCP 会话与中立会话；严格对齐上游仅在 invocationNum === 0 时清 turn 并感知 user_message）
-	const horonBroadcast = await (async (): Promise<string> => {
+	// 对齐上游 antigravity.py：优先从 transcriptPath 倒序读取最新真实用户发言并跳过 USER_SETTINGS_CHANGE
+	const resolveHoronUserMessage = (): string => {
+		if (transcriptPath) {
+			const entries = readLatestTranscriptEntries(transcriptPath, 5);
+			for (const entry of entries) {
+				if (entry.type === "USER_SETTINGS_CHANGE") continue;
+				const isUserSource =
+					entry.source === "USER_EXPLICIT" || entry.source === "USER";
+				const isUserInput = entry.type === "USER_INPUT";
+				if (isUserSource || isUserInput) {
+					const rawText = extractTextContent(entry.content).trim();
+					if (!rawText) continue;
+					const cleaned = rawText.startsWith("/")
+						? rawText
+						: extractUserRequestText(rawText);
+					if (cleaned) return cleaned;
+					return rawText;
+				}
+			}
+		}
+		return prompt && !isOpeningTemplateText(prompt) ? prompt : "";
+	};
+
+	// 1. 启动本地 Horon 感知（与后续 VCP RiverMemo / OneRing 并发执行，避免串行超时）
+	const horonPromise = (async (): Promise<string> => {
 		const horonRemote = resolveHoronRemote({ dataDir, processEnv: env });
 		if (
 			!horonRemote ||
@@ -122,8 +149,9 @@ export async function runPreInvocation(
 			return "";
 		}
 		const jevConfig = resolveHoronJevConfig({ dataDir, processEnv: env });
-		const db = openRulesDatabase(horonRemote.rulesDbPath);
+		let db: ReturnType<typeof openRulesDatabase> | null = null;
 		try {
+			db = openRulesDatabase(horonRemote.rulesDbPath);
 			const notifications: string[] = [];
 			const initMsg = syncSession(db, convId, "antigravity");
 			if (initMsg) notifications.push(initMsg);
@@ -131,11 +159,12 @@ export async function runPreInvocation(
 			const isTurnStart = hookInput.invocationNum === 0;
 			if (isTurnStart) {
 				new HoronEvaluator(db, convId).endTurn();
-				if (prompt && !isOpeningTemplateText(prompt)) {
+				const horonUserText = resolveHoronUserMessage();
+				if (horonUserText) {
 					const fired = await senseAsync(
 						db,
 						convId,
-						{ eventType: "user_message", text: prompt },
+						{ eventType: "user_message", text: horonUserText },
 						{ jevConfig, timeoutMs: 4500, fetchImpl: deps.jevFetch },
 					);
 					notifications.push(...fired);
@@ -145,11 +174,12 @@ export async function runPreInvocation(
 		} catch {
 			return "";
 		} finally {
-			db.close();
+			db?.close();
 		}
 	})();
 
-	const wrapResult = (vcpParts: string[]) => {
+	const wrapResult = async (vcpParts: string[]) => {
+		const horonBroadcast = await horonPromise.catch(() => "");
 		// Horon 提醒优先排在最前，永不被 RiverMemo 字符预算裁剪
 		const all = [horonBroadcast, ...vcpParts].filter(Boolean);
 		if (all.length === 0) return {};
@@ -158,7 +188,7 @@ export async function runPreInvocation(
 		};
 	};
 
-	if (!rawLastInput) return wrapResult([]);
+	if (!rawLastInput) return await wrapResult([]);
 
 	const ownerAgentName = resolveConversationAgentName({
 		conversationId: convId,
@@ -166,16 +196,16 @@ export async function runPreInvocation(
 		transcriptPath,
 		dataDir,
 	});
-	if (!ownerAgentName) return wrapResult([]);
+	if (!ownerAgentName) return await wrapResult([]);
 
 	if (!prompt || prompt.startsWith("/") || isOpeningTemplateText(prompt)) {
-		return wrapResult([]);
+		return await wrapResult([]);
 	}
 
 	const sessionState = loadSessionState(convId, dataDir);
 	const inputHash = sha256Short(`${ownerAgentName}::${prompt}`);
 	if (sessionState.lastRecalledInputHash === inputHash) {
-		return wrapResult([]);
+		return await wrapResult([]);
 	}
 
 	let resolvedClient: { client: VcpDeckClient; server: string };
@@ -187,7 +217,7 @@ export async function runPreInvocation(
 			resolvedClient = { client: res.client, server: res.summary.server };
 		}
 	} catch {
-		return wrapResult([]);
+		return await wrapResult([]);
 	}
 
 	const { client, server } = resolvedClient;
@@ -208,7 +238,7 @@ export async function runPreInvocation(
 			agent = null;
 		}
 	}
-	if (agent && !agent.enabled) return wrapResult([]);
+	if (agent && !agent.enabled) return await wrapResult([]);
 
 	const resolvedName = agent?.name ?? ownerAgentName;
 	const settings = loadSettings(dataDir);
@@ -379,7 +409,7 @@ export async function runPreInvocation(
 		dataDir,
 	);
 
-	return wrapResult([ringRes.text, memRes.text]);
+	return await wrapResult([ringRes.text, memRes.text]);
 }
 
 if (!process.env.VITEST) {

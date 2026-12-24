@@ -139,13 +139,148 @@ export function wrapHarnessMessage(items: string[]): string {
 	return `${HARNESS_PREFIX}\n${lines.join("\n")}`;
 }
 
+/**
+ * 扫描正则文本（跳过转义对与 `[...]` 字符类）：
+ * - 仅在字符类外部将 Python 整串锚点 `\A` / `\Z` 替换为 `^` / `$`；
+ * - 若字符类内部出现 `\A` / `\Z`（Python `re.error: bad escape`），立即抛 `SyntaxError` 以触发 Fail-Closed；
+ * - 若同时启用多行标志 `m` 且外部出现 `\A` / `\Z`，抛 `SyntaxError` 防止静默退化为行首/行尾匹配。
+ */
+function rewritePythonAnchors(
+	body: string,
+	hasMultilineFlag: boolean,
+	isFullMatch: boolean,
+): { pattern: string; hasLineAnchor: boolean } {
+	let out = "";
+	let inCharClass = false;
+	let hasLineAnchor = false;
+
+	for (let i = 0; i < body.length; i++) {
+		const ch = body[i];
+		if (ch === "\\") {
+			if (i + 1 >= body.length) {
+				out += ch;
+				break;
+			}
+			const next = body[i + 1];
+			if (next === "A" || next === "Z") {
+				if (inCharClass) {
+					throw new SyntaxError(`bad escape \\${next} inside character class`);
+				}
+				if (hasMultilineFlag) {
+					throw new SyntaxError(
+						`\\${next} anchor combined with (?m) is not representable without line-anchor ambiguity`,
+					);
+				}
+				out += next === "A" ? "^" : "$";
+				i++;
+				continue;
+			}
+			out += ch + next;
+			i++;
+			continue;
+		}
+		if (ch === "[" && !inCharClass) {
+			inCharClass = true;
+			out += ch;
+			// 处理字符类开头的 `[^...]` 或 `[]...]`：Python 视紧跟 `[` / `[^` 的 `]` 为字面字符，
+			// 必须转义为 `\]`，否则 JS RegExp 会把它当作立即闭合的空字符类 `[]` / `[^]`。
+			if (i + 1 < body.length && body[i + 1] === "^") {
+				out += "^";
+				i++;
+			}
+			if (i + 1 < body.length && body[i + 1] === "]") {
+				out += "\\]";
+				i++;
+			}
+			continue;
+		}
+		if (ch === "]" && inCharClass) {
+			inCharClass = false;
+			out += ch;
+			continue;
+		}
+		if (!inCharClass && (ch === "^" || ch === "$")) {
+			hasLineAnchor = true;
+			// Python re.search（非 (?m) 模式）的 `$` 既匹配串尾也匹配串尾单个 `\n` 之前，
+			// 而 JS RegExp 非 `m` 模式的 `$` 等同 Python `\Z`；非 fullMatch 时转译为 `(?=\n?$)` 对齐。
+			if (ch === "$" && !hasMultilineFlag && !isFullMatch) {
+				out += "(?=\\n?$)";
+				continue;
+			}
+		}
+		out += ch;
+	}
+
+	if (inCharClass) {
+		throw new SyntaxError("unterminated character set");
+	}
+
+	return { pattern: out, hasLineAnchor };
+}
+
+/**
+ * 将 Python `re` 风格的正则（支持前置内联标志 `(?i)` / `(?m)` / `(?s)` 及 `\A` / `\Z` 锚点）
+ * 编译为等价的 JavaScript `RegExp`。
+ */
+export function compilePythonRegex(
+	pattern: string,
+	options: { fullMatch?: boolean; ignoreCase?: boolean } = {},
+): RegExp {
+	let body = pattern;
+	const flagSet = new Set<string>();
+	if (options.ignoreCase) flagSet.add("i");
+
+	// 剥离前置 Python 全局内联标志，如 (?i)、(?s)、(?im)、(?i)(?s)
+	let inlineMatch = /^\(\?([aiLmsux]+)\)/.exec(body);
+	while (inlineMatch) {
+		const rawFlags = inlineMatch[1];
+		if (rawFlags.includes("i")) flagSet.add("i");
+		if (rawFlags.includes("m")) flagSet.add("m");
+		if (rawFlags.includes("s")) flagSet.add("s");
+		// Python 'a' / 'u' 在 JS 默认 Unicode 匹配下无独立标志；'x' 暂不支持（若含 x 仍交由 RegExp 报语法错或保持原样）
+		if (rawFlags.includes("x")) {
+			break;
+		}
+		body = body.slice(inlineMatch[0].length);
+		inlineMatch = /^\(\?([aiLmsux]+)\)/.exec(body);
+	}
+
+	const rewritten = rewritePythonAnchors(
+		body,
+		flagSet.has("m"),
+		Boolean(options.fullMatch),
+	);
+	body = rewritten.pattern;
+
+	if (options.fullMatch && flagSet.has("m")) {
+		// Python re.fullmatch 始终锚定整个字符串起止，不受 (?m) 影响：
+		// 若正则体本身不含行锚点 ^/$，直接去掉 m 标志即可用 ^...$ 精确整串匹配；
+		// 若含行锚点 ^/$，用 sticky (y) 锁死起点为 0，并用 (?![\s\S]) 作为不受 m 影响的整串尾锚，
+		// 强制引擎对多分支（如 (?m)(?:^a|^ab)）与惰性量词（如 (?m)^a+?）完整回溯到串尾。
+		if (!rewritten.hasLineAnchor) {
+			flagSet.delete("m");
+			return new RegExp(`^(?:${body})$`, [...flagSet].join(""));
+		}
+		flagSet.add("y");
+		return new RegExp(`(?:${body})(?![\\s\\S])`, [...flagSet].join(""));
+	}
+
+	const finalPattern = options.fullMatch ? `^(?:${body})$` : body;
+	return new RegExp(finalPattern, [...flagSet].join(""));
+}
+
 function fullMatchRegex(pattern: string, text: string): boolean {
-	const re = new RegExp(`^(?:${pattern})$`);
+	const re = compilePythonRegex(pattern, { fullMatch: true });
+	if (re.sticky) {
+		re.lastIndex = 0;
+		const m = re.exec(text);
+		return m !== null && m[0].length === text.length;
+	}
 	return re.test(text);
 }
 
 function searchRegexIgnoreCase(pattern: string, text: string): boolean {
-	const re = new RegExp(pattern, "i");
+	const re = compilePythonRegex(pattern, { ignoreCase: true });
 	return re.test(text);
 }
 
@@ -409,206 +544,217 @@ export class HoronEvaluator {
 		const activatedSensors = params.activatedSensors ?? [];
 		const deactivatedSensors = params.deactivatedSensors ?? [];
 
-		const graph = this.loadGraph();
-		const initialChainSteps = this.loadChainSteps();
-		const oldActive = this.derive(
-			graph,
-			this.loadInputs(graph.conceptMap),
-			initialChainSteps,
-		);
-		const currActive = new Map<number, number>(oldActive);
+		// 在单一 BEGIN IMMEDIATE 事务内完成读图、求值与持久化，避免并发工具调用下的 TOCTOU 快照覆盖
+		this.db.exec("BEGIN IMMEDIATE");
+		try {
+			const graph = this.loadGraph();
+			const initialChainSteps = this.loadChainSteps();
+			const oldActive = this.derive(
+				graph,
+				this.loadInputs(graph.conceptMap),
+				initialChainSteps,
+			);
+			const currActive = new Map<number, number>(oldActive);
 
-		for (const sid of activatedSensors) {
-			const row = graph.conceptMap.get(sid);
-			if (row && row.role === "sensor") currActive.set(sid, 1);
-		}
-		for (const sid of deactivatedSensors) {
-			const row = graph.conceptMap.get(sid);
-			if (row && row.role === "sensor") currActive.set(sid, 0);
-		}
-
-		const activeChainSteps = new Map<number, Set<number>>();
-		for (const [cid, steps] of initialChainSteps.entries()) {
-			activeChainSteps.set(cid, new Set(steps));
-		}
-
-		const firedActions: FiredAction[] = [];
-		const terminalTransitionChains = new Set<number>();
-
-		const advanceChainNfa = (nodeId: number): void => {
-			const chainsToProcess = new Map<number, number[]>();
-			for (const [pId, stepIdx] of graph.memberParents.get(nodeId) ?? []) {
-				const pRow = graph.conceptMap.get(pId);
-				if (pRow && pRow.activation_type === "CHAIN") {
-					const list = chainsToProcess.get(pId) ?? [];
-					list.push(stepIdx);
-					chainsToProcess.set(pId, list);
-				}
+			for (const sid of activatedSensors) {
+				const row = graph.conceptMap.get(sid);
+				if (row && row.role === "sensor") currActive.set(sid, 1);
+			}
+			for (const sid of deactivatedSensors) {
+				const row = graph.conceptMap.get(sid);
+				if (row && row.role === "sensor") currActive.set(sid, 0);
 			}
 
-			for (const [pId, stepIndices] of chainsToProcess.entries()) {
-				const steps = graph.parentMembers.get(pId) ?? [];
-				if (steps.length === 0) continue;
-				const maxStep = Math.max(...steps.map(([idx]) => idx));
-				const snapshot = new Set<number>(activeChainSteps.get(pId) ?? []);
-				const newSteps = new Set<number>(snapshot);
+			const activeChainSteps = new Map<number, Set<number>>();
+			for (const [cid, steps] of initialChainSteps.entries()) {
+				activeChainSteps.set(cid, new Set(steps));
+			}
 
-				for (const stepIdx of stepIndices) {
-					if (stepIdx > 1) {
-						const prevStep = stepIdx - 1;
-						if (snapshot.has(prevStep)) {
-							newSteps.delete(prevStep);
-							newSteps.add(stepIdx);
-							if (stepIdx === maxStep) {
-								terminalTransitionChains.add(pId);
+			const firedActions: FiredAction[] = [];
+			const terminalTransitionChains = new Set<number>();
+
+			const advanceChainNfa = (nodeId: number): void => {
+				const chainsToProcess = new Map<number, number[]>();
+				for (const [pId, stepIdx] of graph.memberParents.get(nodeId) ?? []) {
+					const pRow = graph.conceptMap.get(pId);
+					if (pRow && pRow.activation_type === "CHAIN") {
+						const list = chainsToProcess.get(pId) ?? [];
+						list.push(stepIdx);
+						chainsToProcess.set(pId, list);
+					}
+				}
+
+				for (const [pId, stepIndices] of chainsToProcess.entries()) {
+					const steps = graph.parentMembers.get(pId) ?? [];
+					if (steps.length === 0) continue;
+					const maxStep = Math.max(...steps.map(([idx]) => idx));
+					const snapshot = new Set<number>(activeChainSteps.get(pId) ?? []);
+					const newSteps = new Set<number>(snapshot);
+
+					for (const stepIdx of stepIndices) {
+						if (stepIdx > 1) {
+							const prevStep = stepIdx - 1;
+							if (snapshot.has(prevStep)) {
+								newSteps.delete(prevStep);
+								newSteps.add(stepIdx);
+								if (stepIdx === maxStep) {
+									terminalTransitionChains.add(pId);
+								}
 							}
 						}
 					}
-				}
 
-				if (stepIndices.includes(1)) {
-					newSteps.add(1);
-					if (maxStep === 1) {
-						terminalTransitionChains.add(pId);
-					}
-				}
-
-				activeChainSteps.set(pId, newSteps);
-			}
-		};
-
-		const inDegree = new Map<number, number>(graph.inDegree);
-		const queue: number[] = [];
-		for (const cid of graph.allIds) {
-			if ((inDegree.get(cid) ?? 0) === 0) queue.push(cid);
-		}
-
-		let visitedCount = 0;
-		let head = 0;
-		while (head < queue.length) {
-			const u = queue[head++];
-			visitedCount++;
-			const uRow = graph.conceptMap.get(u)!;
-
-			if (oldActive.get(u) === 0 && currActive.get(u) === 1) {
-				advanceChainNfa(u);
-				if (uRow.role === "sensor" && uRow.on_fire) {
-					firedActions.push({
-						concept: uRow.name,
-						conceptId: u,
-						action: parseOnFireAction(uRow.on_fire),
-					});
-				}
-			}
-
-			for (const v of graph.adj.get(u) ?? []) {
-				const nextDeg = (inDegree.get(v) ?? 0) - 1;
-				inDegree.set(v, nextDeg);
-				if (nextDeg === 0) {
-					const vRow = graph.conceptMap.get(v)!;
-					if (vRow.role === "logic" || vRow.role === "guard") {
-						const newVal = this.evalNodePotential(
-							v,
-							vRow,
-							currActive,
-							graph.parentMembers,
-							graph.targetInhibitors,
-							activeChainSteps,
-						);
-						currActive.set(v, newVal);
-
-						if (
-							(vRow.activation_type === "AND" ||
-								vRow.activation_type === "OR") &&
-							oldActive.get(v) === 0 &&
-							newVal === 1 &&
-							vRow.on_fire
-						) {
-							firedActions.push({
-								concept: vRow.name,
-								conceptId: v,
-								action: parseOnFireAction(vRow.on_fire),
-							});
-						} else if (
-							vRow.activation_type === "CHAIN" &&
-							terminalTransitionChains.has(v) &&
-							newVal === 1 &&
-							vRow.on_fire
-						) {
-							firedActions.push({
-								concept: vRow.name,
-								conceptId: v,
-								action: parseOnFireAction(vRow.on_fire),
-							});
+					if (stepIndices.includes(1)) {
+						newSteps.add(1);
+						if (maxStep === 1) {
+							terminalTransitionChains.add(pId);
 						}
-					} else if (vRow.role === "plain") {
-						currActive.set(v, 0);
 					}
-					queue.push(v);
+
+					activeChainSteps.set(pId, newSteps);
+				}
+			};
+
+			const inDegree = new Map<number, number>(graph.inDegree);
+			const queue: number[] = [];
+			for (const cid of graph.allIds) {
+				if ((inDegree.get(cid) ?? 0) === 0) queue.push(cid);
+			}
+
+			let visitedCount = 0;
+			let head = 0;
+			while (head < queue.length) {
+				const u = queue[head++];
+				visitedCount++;
+				const uRow = graph.conceptMap.get(u)!;
+
+				if (oldActive.get(u) === 0 && currActive.get(u) === 1) {
+					advanceChainNfa(u);
+					if (uRow.role === "sensor" && uRow.on_fire) {
+						firedActions.push({
+							concept: uRow.name,
+							conceptId: u,
+							action: parseOnFireAction(uRow.on_fire),
+						});
+					}
+				}
+
+				for (const v of graph.adj.get(u) ?? []) {
+					const nextDeg = (inDegree.get(v) ?? 0) - 1;
+					inDegree.set(v, nextDeg);
+					if (nextDeg === 0) {
+						const vRow = graph.conceptMap.get(v)!;
+						if (vRow.role === "logic" || vRow.role === "guard") {
+							const newVal = this.evalNodePotential(
+								v,
+								vRow,
+								currActive,
+								graph.parentMembers,
+								graph.targetInhibitors,
+								activeChainSteps,
+							);
+							currActive.set(v, newVal);
+
+							if (
+								(vRow.activation_type === "AND" ||
+									vRow.activation_type === "OR") &&
+								oldActive.get(v) === 0 &&
+								newVal === 1 &&
+								vRow.on_fire
+							) {
+								firedActions.push({
+									concept: vRow.name,
+									conceptId: v,
+									action: parseOnFireAction(vRow.on_fire),
+								});
+							} else if (
+								vRow.activation_type === "CHAIN" &&
+								terminalTransitionChains.has(v) &&
+								newVal === 1 &&
+								vRow.on_fire
+							) {
+								firedActions.push({
+									concept: vRow.name,
+									conceptId: v,
+									action: parseOnFireAction(vRow.on_fire),
+								});
+							}
+						} else if (vRow.role === "plain") {
+							currActive.set(v, 0);
+						}
+						queue.push(v);
+					}
 				}
 			}
-		}
 
-		if (visitedCount < graph.allIds.length) {
-			const unresolved: string[] = [];
-			for (const [cid, deg] of inDegree.entries()) {
-				if (deg > 0) unresolved.push(graph.conceptMap.get(cid)?.name ?? String(cid));
+			if (visitedCount < graph.allIds.length) {
+				const unresolved: string[] = [];
+				for (const [cid, deg] of inDegree.entries()) {
+					if (deg > 0)
+						unresolved.push(graph.conceptMap.get(cid)?.name ?? String(cid));
+				}
+				throw new Error(
+					`Cycle detected in Horon graph topology involving concepts: ${unresolved.join(", ")}`,
+				);
 			}
-			throw new Error(
-				`Cycle detected in Horon graph topology involving concepts: ${unresolved.join(", ")}`,
+
+			const allChainIds = new Set<number>([
+				...initialChainSteps.keys(),
+				...activeChainSteps.keys(),
+			]);
+			const delChainStmt = this.db.prepare(
+				"DELETE FROM active_chain_instances WHERE chain_concept_id = ? AND current_order = ? AND session_id = ?",
 			);
-		}
+			const insChainStmt = this.db.prepare(
+				"INSERT OR IGNORE INTO active_chain_instances (chain_concept_id, current_order, session_id) VALUES (?, ?, ?)",
+			);
 
-		// 持久化 CHAIN 差量与传感器变更
-		const allChainIds = new Set<number>([
-			...initialChainSteps.keys(),
-			...activeChainSteps.keys(),
-		]);
-		const delChainStmt = this.db.prepare(
-			"DELETE FROM active_chain_instances WHERE chain_concept_id = ? AND current_order = ? AND session_id = ?",
-		);
-		const insChainStmt = this.db.prepare(
-			"INSERT OR IGNORE INTO active_chain_instances (chain_concept_id, current_order, session_id) VALUES (?, ?, ?)",
-		);
+			const activeChanged: Record<string, number> = {};
+			const updatePermStmt = this.db.prepare(
+				"UPDATE concepts SET is_active = ?, updated_at = ? WHERE id = ?",
+			);
+			const insSessionSensorStmt = this.db.prepare(
+				"INSERT OR IGNORE INTO session_active_sensors (session_id, concept_id, activated_at) VALUES (?, ?, ?)",
+			);
+			const delSessionSensorStmt = this.db.prepare(
+				"DELETE FROM session_active_sensors WHERE session_id = ? AND concept_id = ?",
+			);
 
-		for (const chainId of allChainIds) {
-			const oldSteps = initialChainSteps.get(chainId) ?? new Set<number>();
-			const newSteps = activeChainSteps.get(chainId) ?? new Set<number>();
-			for (const s of oldSteps) {
-				if (!newSteps.has(s)) delChainStmt.run(chainId, s, this.sessionId);
+			for (const chainId of allChainIds) {
+				const oldSteps = initialChainSteps.get(chainId) ?? new Set<number>();
+				const newSteps = activeChainSteps.get(chainId) ?? new Set<number>();
+				for (const s of oldSteps) {
+					if (!newSteps.has(s)) delChainStmt.run(chainId, s, this.sessionId);
+				}
+				for (const s of newSteps) {
+					if (!oldSteps.has(s)) insChainStmt.run(chainId, s, this.sessionId);
+				}
 			}
-			for (const s of newSteps) {
-				if (!oldSteps.has(s)) insChainStmt.run(chainId, s, this.sessionId);
+
+			for (const [cid, newVal] of currActive.entries()) {
+				if (newVal === oldActive.get(cid)) continue;
+				const row = graph.conceptMap.get(cid)!;
+				activeChanged[row.name] = newVal;
+				if (row.role !== "sensor") continue;
+
+				if (row.lifespan === "permanent") {
+					updatePermStmt.run(newVal, now, cid);
+				} else if (newVal === 1) {
+					insSessionSensorStmt.run(this.sessionId, cid, now);
+				} else {
+					delSessionSensorStmt.run(this.sessionId, cid);
+				}
 			}
-		}
-
-		const activeChanged: Record<string, number> = {};
-		const updatePermStmt = this.db.prepare(
-			"UPDATE concepts SET is_active = ?, updated_at = ? WHERE id = ?",
-		);
-		const insSessionSensorStmt = this.db.prepare(
-			"INSERT OR IGNORE INTO session_active_sensors (session_id, concept_id, activated_at) VALUES (?, ?, ?)",
-		);
-		const delSessionSensorStmt = this.db.prepare(
-			"DELETE FROM session_active_sensors WHERE session_id = ? AND concept_id = ?",
-		);
-
-		for (const [cid, newVal] of currActive.entries()) {
-			if (newVal === oldActive.get(cid)) continue;
-			const row = graph.conceptMap.get(cid)!;
-			activeChanged[row.name] = newVal;
-			if (row.role !== "sensor") continue;
-
-			if (row.lifespan === "permanent") {
-				updatePermStmt.run(newVal, now, cid);
-			} else if (newVal === 1) {
-				insSessionSensorStmt.run(this.sessionId, cid, now);
-			} else {
-				delSessionSensorStmt.run(this.sessionId, cid);
+			this.db.exec("COMMIT");
+			return { activeChanged, firedActions };
+		} catch (err) {
+			try {
+				this.db.exec("ROLLBACK");
+			} catch {
+				/* ignore rollback failure */
 			}
+			throw err;
 		}
-
-		return { activeChanged, firedActions };
 	}
 
 	/** 重置当前会话的临时传感器、CHAIN 进度、待发通知与消息上文。 */
@@ -692,21 +838,37 @@ export function pushPendingNotifications(
 	}
 }
 
-/** 弹出并清空本会话所有待消费通知。 */
+/** 弹出并清空本会话所有待消费通知（BEGIN IMMEDIATE 事务内按查出的 ID 精确删除，避免并发重复消费与 TOCTOU）。 */
 export function popPendingNotifications(
 	db: DatabaseSync,
 	sessionId: string,
 ): string[] {
-	const rows = db
-		.prepare(
-			"SELECT id, message FROM pending_notifications WHERE session_id = ? ORDER BY id ASC",
-		)
-		.all(sessionId) as Array<Record<string, unknown>>;
-	if (rows.length === 0) return [];
-	db.prepare("DELETE FROM pending_notifications WHERE session_id = ?").run(
-		sessionId,
-	);
-	return rows.map((r) => String(r.message));
+	db.exec("BEGIN IMMEDIATE");
+	try {
+		const rows = db
+			.prepare(
+				"SELECT id, message FROM pending_notifications WHERE session_id = ? ORDER BY id ASC",
+			)
+			.all(sessionId) as Array<Record<string, unknown>>;
+		if (rows.length === 0) {
+			db.exec("COMMIT");
+			return [];
+		}
+		const ids = rows.map((r) => Number(r.id));
+		const placeholders = ids.map(() => "?").join(", ");
+		db.prepare(
+			`DELETE FROM pending_notifications WHERE id IN (${placeholders})`,
+		).run(...ids);
+		db.exec("COMMIT");
+		return rows.map((r) => String(r.message));
+	} catch (err) {
+		try {
+			db.exec("ROLLBACK");
+		} catch {
+			/* ignore rollback failure */
+		}
+		throw err;
+	}
 }
 
 /** 排空待消费通知并与额外消息合并为 `【Horon Harness】` 广播块。 */

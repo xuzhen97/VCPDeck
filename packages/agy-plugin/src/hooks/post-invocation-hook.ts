@@ -33,7 +33,7 @@ export interface PostInvocationDeps {
 	jevFetch?: typeof fetch;
 }
 
-function extractTextContent(content: unknown): string {
+export function extractTextContent(content: unknown): string {
 	if (typeof content === "string") return content;
 	if (Array.isArray(content)) {
 		const parts: string[] = [];
@@ -57,54 +57,118 @@ function extractTextContent(content: unknown): string {
 }
 
 /**
+ * 倒序分块读取 `transcript.jsonl` 最新的若干条 JSON 记录（64KB 步进，对齐上游 `get_latest_transcript_entries`），
+ * 避免单条超长回复超过 128KB 时被尾部固定窗口截断丢弃。
+ */
+export function readLatestTranscriptEntries(
+	transcriptPath: string,
+	maxEntries = 5,
+	maxTotalBytes = 4 * 1024 * 1024,
+): Array<Record<string, unknown>> {
+	if (!transcriptPath || maxEntries <= 0) return [];
+	try {
+		const st = statSync(transcriptPath);
+		if (!st.isFile() || st.size === 0) return [];
+		const chunkSize = 64 * 1024;
+		const entries: Array<Record<string, unknown>> = [];
+		const fd = openSync(transcriptPath, "r");
+		try {
+			let cursor = st.size;
+			let totalRead = 0;
+			let carry: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+
+			while (
+				cursor > 0 &&
+				entries.length < maxEntries &&
+				totalRead < maxTotalBytes
+			) {
+				const readSize = Math.min(
+					chunkSize,
+					cursor,
+					maxTotalBytes - totalRead,
+				);
+				cursor -= readSize;
+				totalRead += readSize;
+				const chunk = Buffer.alloc(readSize);
+				readSync(fd, chunk, 0, readSize, cursor);
+				const combined =
+					carry.length > 0 ? Buffer.concat([chunk, carry]) : chunk;
+
+				const rawLines: Buffer<ArrayBufferLike>[] = [];
+				let lineStart = 0;
+				for (let i = 0; i < combined.length; i++) {
+					if (combined[i] === 0x0a) {
+						rawLines.push(combined.subarray(lineStart, i));
+						lineStart = i + 1;
+					}
+				}
+				rawLines.push(combined.subarray(lineStart));
+
+				let completeLines: Buffer<ArrayBufferLike>[];
+				if (cursor > 0) {
+					carry = rawLines[0] ?? Buffer.alloc(0);
+					completeLines = rawLines.slice(1);
+				} else {
+					carry = Buffer.alloc(0);
+					completeLines = rawLines;
+				}
+
+				for (let i = completeLines.length - 1; i >= 0; i--) {
+					const lineStr = completeLines[i].toString("utf8").trim();
+					if (!lineStr) continue;
+					try {
+						const parsed = JSON.parse(lineStr);
+						if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+							entries.push(parsed as Record<string, unknown>);
+							if (entries.length >= maxEntries) break;
+						}
+					} catch {
+						continue;
+					}
+				}
+			}
+
+			if (carry.length > 0 && entries.length < maxEntries && cursor === 0) {
+				const lineStr = carry.toString("utf8").trim();
+				if (lineStr) {
+					try {
+						const parsed = JSON.parse(lineStr);
+						if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+							entries.push(parsed as Record<string, unknown>);
+						}
+					} catch {
+						/* ignore */
+					}
+				}
+			}
+		} finally {
+			closeSync(fd);
+		}
+		return entries;
+	} catch {
+		return [];
+	}
+}
+
+/**
  * 倒序读取 `transcript.jsonl` 尾部最新步骤，**只检查最新一条 `PLANNER_RESPONSE`**。
  * 若最新一条 `PLANNER_RESPONSE` 仅调工具没有说话（content 为空），返回 `""`，绝不往前翻旧回合回复。
  */
 export function extractLatestModelResponseStrict(
 	transcriptPath: string,
-	maxTailBytes = 128 * 1024,
+	maxTotalBytes = 4 * 1024 * 1024,
 ): string {
-	if (!transcriptPath) return "";
-	try {
-		const st = statSync(transcriptPath);
-		if (!st.isFile() || st.size === 0) return "";
-		const slice = Math.min(st.size, maxTailBytes);
-		const offset = st.size - slice;
-		const fd = openSync(transcriptPath, "r");
-		let raw = "";
-		try {
-			const buf = Buffer.alloc(slice);
-			readSync(fd, buf, 0, slice, offset);
-			raw = buf.toString("utf8");
-		} finally {
-			closeSync(fd);
+	const entries = readLatestTranscriptEntries(transcriptPath, 5, maxTotalBytes);
+	for (const entry of entries) {
+		const isPlanner = entry.type === "PLANNER_RESPONSE";
+		const isModelSource =
+			entry.source === undefined || entry.source === "MODEL";
+		if (isPlanner && isModelSource) {
+			// 命中最新一条 PLANNER_RESPONSE 即刻停止（即使内容为空也绝不往前翻）
+			return extractTextContent(entry.content).trim();
 		}
-		let lines = raw.split("\n");
-		if (offset > 0 && lines.length > 1) lines = lines.slice(1);
-
-		let checked = 0;
-		for (let i = lines.length - 1; i >= 0 && checked < 5; i--) {
-			const line = lines[i].trim();
-			if (!line) continue;
-			let entry: Record<string, unknown>;
-			try {
-				entry = JSON.parse(line) as Record<string, unknown>;
-			} catch {
-				continue;
-			}
-			checked++;
-			const isPlanner = entry.type === "PLANNER_RESPONSE";
-			const isModelSource =
-				entry.source === undefined || entry.source === "MODEL";
-			if (isPlanner && isModelSource) {
-				// 命中最新一条 PLANNER_RESPONSE 即刻停止（即使内容为空也绝不往前翻）
-				return extractTextContent(entry.content).trim();
-			}
-		}
-		return "";
-	} catch {
-		return "";
 	}
+	return "";
 }
 
 /**
@@ -147,8 +211,9 @@ export async function runPostInvocation(
 	const modelText = extractLatestModelResponseStrict(transcriptPath);
 	const jevConfig = resolveHoronJevConfig({ dataDir, processEnv: env });
 
-	const db = openRulesDatabase(remote.rulesDbPath);
+	let db: ReturnType<typeof openRulesDatabase> | null = null;
 	try {
+		db = openRulesDatabase(remote.rulesDbPath);
 		syncSession(db, convId, "antigravity");
 		if (!modelText) return {};
 		const fired = await senseAsync(
@@ -170,7 +235,7 @@ export async function runPostInvocation(
 	} catch {
 		return {};
 	} finally {
-		db.close();
+		db?.close();
 	}
 }
 

@@ -120,6 +120,10 @@ interface HoronUiState {
 		remoteKeyMasked: string;
 		bootPolicy: "skip-persona-tagged" | "circuit-only" | "full";
 		source: "env" | "file" | "none";
+		hasJevApiKey?: boolean;
+		jevApiKeyMasked?: string;
+		jevBaseUrl?: string;
+		jevModel?: string;
 	};
 	dbExists: boolean;
 	localVersion: string | null;
@@ -652,19 +656,34 @@ function renderHoronTab(root: HTMLElement) {
       <span>启用内嵌 Horon 云端同步与本地门禁</span>
     </label>
     <div style="display:flex;flex-direction:column;gap:5px;">
-      <label style="font-size:11.5px;color:var(--fg-2);">云端地址 (Remote URL)
-        <input id="horonUrlInput" type="text" value="${escapeHtml(maskText(cfg.remoteUrl))}" placeholder="https://aisoulkeeper.com" />
+      <label style="font-size:11.5px;color:var(--fg-2);">云端地址 (Remote URL)${demoMaskMode ? " (脱敏模式下锁定)" : ""}
+        <input id="horonUrlInput" type="text" value="${escapeHtml(maskText(cfg.remoteUrl))}" placeholder="https://aisoulkeeper.com" ${demoMaskMode ? "disabled" : ""} />
       </label>
       <label style="font-size:11.5px;color:var(--fg-2);">Remote Key ${cfg.hasRemoteKey ? `(已配置: ${escapeHtml(cfg.remoteKeyMasked)}，留空保持不变)` : "(未配置)"}
         <input id="horonKeyInput" type="password" value="" placeholder="${cfg.hasRemoteKey ? "留空保持现有 Key" : "输入 HORON_REMOTE_KEY"}" />
       </label>
       <label style="font-size:11.5px;color:var(--fg-2);">VCP 人设冲突策略 (bootPolicy)
         <select id="horonPolicySelect">
-          <option value="skip-persona-tagged" ${cfg.bootPolicy === "skip-persona-tagged" ? "selected" : ""}>以 VCP 为主：跳过带 persona 标签的 Horon boot（推荐）</option>
-          <option value="circuit-only" ${cfg.bootPolicy === "circuit-only" ? "selected" : ""}>仅电路门禁：激活 VCP 时不注入 Horon boot 正文</option>
+          <option value="skip-persona-tagged" ${cfg.bootPolicy === "skip-persona-tagged" ? "selected" : ""}>以 VCP 为主：仅跳过含 persona 标签的 Horon boot</option>
+          <option value="circuit-only" ${cfg.bootPolicy === "circuit-only" ? "selected" : ""}>仅电路门禁：激活 VCP 时跳过全部 Horon boot 正文（防人设串台推荐）</option>
           <option value="full" ${cfg.bootPolicy === "full" ? "selected" : ""}>全量加载 Horon boot</option>
         </select>
       </label>
+      <details style="margin-top:4px;font-size:11.5px;color:var(--fg-2);">
+        <summary style="cursor:pointer;">可选：Jev 语义复筛配置 ${cfg.hasJevApiKey ? `(已配置: ${escapeHtml(cfg.jevApiKeyMasked || "***")})` : "(未配置，按正则降级)"}</summary>
+        <div style="display:flex;flex-direction:column;gap:5px;margin-top:6px;">
+          <label>Jev Base URL${demoMaskMode ? " (脱敏模式下锁定)" : ""}
+            <input id="horonJevUrlInput" type="text" value="${escapeHtml(maskText(cfg.jevBaseUrl || "https://openrouter.ai/api/alpha"))}" placeholder="https://openrouter.ai/api/alpha" ${demoMaskMode ? "disabled" : ""} />
+          </label>
+          <label>Jev Model
+            <input id="horonJevModelInput" type="text" value="${escapeHtml(cfg.jevModel || "perplexity/pplx-decider-v1.2")}" placeholder="perplexity/pplx-decider-v1.2" />
+          </label>
+          <label>Jev API Key ${cfg.hasJevApiKey ? `(已配置: ${escapeHtml(cfg.jevApiKeyMasked || "***")})` : "(未配置)"}
+            <input id="horonJevKeyInput" type="password" value="" placeholder="${cfg.hasJevApiKey ? "留空保持现有 Key" : "输入 OpenRouter / Jev API Key"}" />
+          </label>
+          ${cfg.hasJevApiKey ? '<div style="display:flex;justify-content:flex-end;"><button id="horonClearJevKeyBtn" type="button">清空 Jev Key</button></div>' : ""}
+        </div>
+      </details>
     </div>
     <div class="actions" style="justify-content:flex-end;">
       ${cfg.hasRemoteKey ? '<button id="horonClearKeyBtn" type="button">清空 Key</button>' : ""}
@@ -719,9 +738,13 @@ function renderHoronTab(root: HTMLElement) {
 	const syncBtn = $("horonSyncBtn");
 	if (syncBtn) syncBtn.onclick = () => void syncHoronRulesFromUi();
 	const saveBtn = $("horonSaveBtn");
-	if (saveBtn) saveBtn.onclick = () => void saveHoronConfigFromUi(false);
+	if (saveBtn) saveBtn.onclick = () => void saveHoronConfigFromUi({});
 	const clearKeyBtn = $("horonClearKeyBtn");
-	if (clearKeyBtn) clearKeyBtn.onclick = () => void saveHoronConfigFromUi(true);
+	if (clearKeyBtn)
+		clearKeyBtn.onclick = () => void saveHoronConfigFromUi({ clearRemoteKey: true });
+	const clearJevKeyBtn = $("horonClearJevKeyBtn");
+	if (clearJevKeyBtn)
+		clearJevKeyBtn.onclick = () => void saveHoronConfigFromUi({ clearJevKey: true });
 }
 
 async function loadHoronState() {
@@ -750,25 +773,48 @@ async function loadHoronState() {
 	if (activeTab === "horon") renderMain();
 }
 
-async function saveHoronConfigFromUi(clearKey: boolean) {
+async function saveHoronConfigFromUi(opts: {
+	clearRemoteKey?: boolean;
+	clearJevKey?: boolean;
+}) {
 	const enabledEl = $("horonEnabledInput") as HTMLInputElement | null;
 	const urlEl = $("horonUrlInput") as HTMLInputElement | null;
 	const keyEl = $("horonKeyInput") as HTMLInputElement | null;
 	const policyEl = $("horonPolicySelect") as HTMLSelectElement | null;
+	const jevUrlEl = $("horonJevUrlInput") as HTMLInputElement | null;
+	const jevModelEl = $("horonJevModelInput") as HTMLInputElement | null;
+	const jevKeyEl = $("horonJevKeyInput") as HTMLInputElement | null;
 
 	horonState.saving = true;
 	renderMain();
 	try {
 		const args: Record<string, unknown> = {
 			enabled: Boolean(enabledEl?.checked),
-			remoteUrl: (urlEl?.value || "").trim(),
 			bootPolicy: policyEl?.value || "skip-persona-tagged",
 		};
-		if (clearKey) {
+		// 脱敏模式下绝不把占位符写入真实配置
+		const rawUrl = (urlEl?.value || "").trim();
+		if (!demoMaskMode && rawUrl && !rawUrl.includes("<vcpdeck-host>")) {
+			args.remoteUrl = rawUrl;
+		}
+		if (opts.clearRemoteKey) {
 			args.clearRemoteKey = true;
 		} else if (keyEl?.value?.trim()) {
 			args.remoteKey = keyEl.value.trim();
 		}
+
+		const rawJevUrl = (jevUrlEl?.value || "").trim();
+		if (!demoMaskMode && !rawJevUrl.includes("<vcpdeck-host>")) {
+			args.jevBaseUrl = rawJevUrl;
+		}
+		const rawJevModel = (jevModelEl?.value || "").trim();
+		args.jevModel = rawJevModel;
+		if (opts.clearJevKey) {
+			args.clearJevApiKey = true;
+		} else if (jevKeyEl?.value?.trim()) {
+			args.jevApiKey = jevKeyEl.value.trim();
+		}
+
 		const res = await app.callServerTool({
 			name: "vcpdeck_studio_get_state",
 			arguments: {
@@ -907,14 +953,19 @@ async function loadToolCalls() {
 		const res = await app.callServerTool({
 			name: "vcpdeck_studio_list_tool_calls",
 			arguments: {
-				limit: 30,
-				...(state.activeAgent ? { agentName: state.activeAgent } : {}),
+				limit: 60,
 			},
 		});
 		const sc = (res?.structuredContent ?? {}) as Record<string, unknown>;
-		tcrState.records = Array.isArray(sc.records)
+		const allRecords = Array.isArray(sc.records)
 			? (sc.records as ToolCallItem[])
 			: [];
+		tcrState.records = state.activeAgent
+			? allRecords.filter(
+					(r) =>
+						r.agentName === state.activeAgent || r.agentName === "Horon",
+				)
+			: allRecords;
 		tcrState.loadedOnce = true;
 	} finally {
 		tcrState.loading = false;
