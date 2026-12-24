@@ -73,6 +73,12 @@
     .btn-primary {
       background: var(--active-accent); border-color: var(--active-accent); color: #fff; font-weight: 600;
     }
+    .btn-active {
+      background: color-mix(in srgb, var(--ok) 18%, var(--bg-3));
+      border-color: var(--ok);
+      color: var(--ok);
+      font-weight: 600;
+    }
     .btn-icon { padding: 4px 7px; min-width: 26px; text-align: center; }
 
     .status-strip {
@@ -114,6 +120,14 @@
       background: color-mix(in srgb, var(--active-accent) 18%, var(--bg));
       border-color: var(--active-accent); color: var(--fg);
       box-shadow: 0 0 0 1px color-mix(in srgb, var(--active-accent) 40%, transparent);
+    }
+    .agent-chip.horon-chip.active {
+      background: color-mix(in srgb, var(--ok) 18%, var(--bg));
+      border-color: var(--ok); color: var(--fg);
+      box-shadow: 0 0 0 1px color-mix(in srgb, var(--ok) 40%, transparent);
+    }
+    .avatar-circle.horon-avatar {
+      background: linear-gradient(135deg, #10b981, #3b82f6);
     }
     .avatar-circle {
       width: 18px; height: 18px; border-radius: 50%;
@@ -197,7 +211,7 @@
         <div class="actions">
           <button id="demoMaskBtn" type="button" title="演示脱敏">👁 脱敏</button>
           <button id="openWebBtn" type="button" title="打开 VCPDeck Web 桥接设置">⚙ Web</button>
-          <button id="neutralBtn" type="button" title="切回中性 Antigravity">中性</button>
+          <button id="neutralBtn" type="button" title="不使用 VCP 人设，仅使用 Horon 记忆与门禁电路">⚡ 仅 Horon</button>
           <button id="refreshBtn" class="btn-icon" type="button" title="刷新 VCPDeck 状态">↻</button>
         </div>
       </div>

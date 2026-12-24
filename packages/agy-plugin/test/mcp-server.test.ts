@@ -4,6 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { VcpDeckClient } from "@vcpdeck/sdk";
 import { afterEach, describe, expect, it } from "vitest";
+import { runSessionStart } from "../src/hooks/session-start-hook.js";
+import { saveHoronCredentials } from "../src/horon/credentials.js";
+import { computeRulesVersion } from "../src/horon/rules-db.js";
 import { createStudioMcpHandler } from "../src/mcp/server.js";
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -230,5 +233,84 @@ describe("VCPDeck Studio MCP Server", () => {
 				expect.objectContaining({ clientId: "c-wujie14", name: "wujie14" }),
 			],
 		});
+	});
+
+	it("switches to Horon-only (no VCP persona) mode via activate_agent('') and keeps full Horon boot on next SessionStart", async () => {
+		const dataDir = makeTempDir("vcp-agy-horon-only-");
+		saveHoronCredentials(
+			{
+				enabled: true,
+				remoteUrl: "https://horon.test",
+				remoteKey: "hk_test_horon_only_9999",
+				bootPolicy: "skip-persona-tagged",
+			},
+			dataDir,
+		);
+
+		const studio = createStudioMcpHandler({
+			dataDir,
+			processEnv: {},
+			resolveClient: async () => {
+				throw new Error("VCPDeck offline");
+			},
+		});
+
+		const res = await studio.handleToolCall("vcpdeck_studio_activate_agent", {
+			agentName: "",
+		});
+		expect(res.isError).toBeUndefined();
+		expect(res.structuredContent?.activeAgent).toBe("");
+		expect(res.structuredContent?.contextBlock).toBe("");
+		expect(res.structuredContent?.horon).toMatchObject({
+			config: {
+				enabled: true,
+				source: "file",
+				hasRemoteKey: true,
+			},
+		});
+
+		const emptyRules = {
+			concepts: [],
+			sensor_hooks: [],
+			tool_guards: [],
+			compose_members: [],
+			inhibitions: [],
+			aliases: [],
+		};
+		const ver = computeRulesVersion(emptyRules);
+		const bootOutput = [
+			"════════ [1/2] Startup nodes (Tag boot, 2 total) ════════",
+			"CONCEPT: HoronSelf (ID: 1)",
+			"Tags: boot, persona",
+			"Horon 自带人设内容",
+			"CONCEPT: WorkRule (ID: 2)",
+			"Tags: boot, rule",
+			"Horon 工作规范",
+		].join("\n");
+
+		const startOut = await runSessionStart({
+			dataDir,
+			processEnv: {},
+			hookInput: {
+				conversationId: "conv-horon-only-1",
+				lastUserInput: "你好，开始排查问题",
+			},
+			getConvMeta: async () => null,
+			horonFetch: async (url) =>
+				new Response(
+					JSON.stringify(
+						String(url).endsWith("/v1/cli")
+							? { ok: true, output: bootOutput, error: "", rules_version: ver }
+							: { version: ver, rules: emptyRules },
+					),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				),
+		});
+
+		const injected = startOut.injectSteps?.[0]?.systemMessage?.systemMessage ?? "";
+		expect(injected).not.toContain("[VCP_AGENT_ACTIVE:");
+		expect(injected).not.toContain("[人设主权裁决]");
+		expect(injected).toContain("Horon 自带人设内容");
+		expect(injected).toContain("Horon 工作规范");
 	});
 });

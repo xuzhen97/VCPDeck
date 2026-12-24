@@ -742,7 +742,7 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 			const state = await buildFullState(true);
 			const active = state.activeAgent
 				? `当前激活 VCP Agent：**${state.activeAgent}**`
-				: "当前处于中性 Antigravity 模式（未绑定默认 VCP Agent）";
+				: "当前处于仅 Horon 模式（未启用 VCP 人设）";
 			return {
 				content: [
 					{
@@ -1592,9 +1592,15 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 				settings.activeAgent = "";
 				saveSettings(settings, dataDir);
 				const state = await buildFullState(false);
+				const horon = buildHoronSnapshot();
 				return {
-					content: [{ type: "text", text: "已切换回中性 Antigravity 模式" }],
-					structuredContent: { ...state, contextBlock: "" },
+					content: [
+						{
+							type: "text",
+							text: "已切换为仅 Horon 模式（不使用 VCP 人设，Horon 保持全量加载）",
+						},
+					],
+					structuredContent: { ...state, horon, contextBlock: "" },
 				};
 			}
 

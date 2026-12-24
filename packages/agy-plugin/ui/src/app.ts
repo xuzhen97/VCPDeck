@@ -266,7 +266,18 @@ function applyAccent() {
 function renderStatus() {
 	const el = $("statusStrip");
 	if (!el) return;
+	const neutralBtnEl = $("neutralBtn");
+	if (neutralBtnEl) {
+		neutralBtnEl.classList.toggle("btn-active", !state.activeAgent);
+	}
 	if (state.envError && state.agents.length === 0) {
+		if (!state.activeAgent && horonState.config.source !== "none") {
+			const ver = horonState.localVersion
+				? horonState.localVersion.slice(0, 10)
+				: "待同步";
+			el.innerHTML = `<span class="dot ok"></span><span>⚡ 仅 Horon 模式就绪（rules.db: ${escapeHtml(ver)} · 未连接 VCPDeck）</span>`;
+			return;
+		}
 		el.innerHTML = `<span class="dot err"></span><span>未连上 VCPDeck：${escapeHtml(state.envError)}</span>`;
 		return;
 	}
@@ -362,27 +373,38 @@ async function applySelfClientBinding(clientId: string | null) {
 function renderAgentStrip() {
 	const el = $("agentStrip");
 	if (!el) return;
-	if (state.agents.length === 0) {
-		el.innerHTML =
-			'<span style="color:var(--fg-2);font-size:12px;">暂无已启用 VCP Agent 绑定（点击右上角 Web 前往配置）</span>';
-		return;
-	}
-	el.innerHTML = state.agents
-		.map((ag) => {
-			const isActive = ag.name === state.activeAgent;
-			const count = state.topicCounts[ag.name]?.active ?? 0;
-			const initial = ag.name.slice(0, 1).toUpperCase();
-			return `<button type="button" class="agent-chip ${isActive ? "active" : ""}" data-agent="${escapeHtml(ag.name)}">
+	const isHoronOnly = !state.activeAgent;
+	const horonReady = horonState.config.source !== "none";
+	const horonDot = horonState.loadedOnce
+		? `<span class="dot ${horonReady ? "ok" : ""}" title="${horonReady ? "Horon 已启用" : "Horon 未配置 Key"}"></span>`
+		: "";
+	const horonChip = `<button type="button" class="agent-chip horon-chip ${isHoronOnly ? "active" : ""}" data-agent="" title="不使用任何 VCP 人设，仅启用 Horon 记忆与门禁电路">
+        <span class="avatar-circle horon-avatar">⚡</span>
+        <span>仅 Horon（无人设）</span>
+        ${horonDot}
+      </button>`;
+
+	const agentChips =
+		state.agents.length === 0
+			? '<span style="color:var(--fg-2);font-size:11.5px;white-space:nowrap;">未配置 VCP 角色（可纯用 Horon）</span>'
+			: state.agents
+					.map((ag) => {
+						const isActive = ag.name === state.activeAgent;
+						const count = state.topicCounts[ag.name]?.active ?? 0;
+						const initial = ag.name.slice(0, 1).toUpperCase();
+						return `<button type="button" class="agent-chip ${isActive ? "active" : ""}" data-agent="${escapeHtml(ag.name)}">
         <span class="avatar-circle">${escapeHtml(initial)}</span>
         <span>${escapeHtml(ag.name)}</span>
         ${count > 0 ? `<span style="color:var(--fg-2);font-size:11px;">(${count})</span>` : ""}
       </button>`;
-		})
-		.join("");
+					})
+					.join("");
+
+	el.innerHTML = horonChip + agentChips;
 
 	for (const btn of Array.from(el.querySelectorAll<HTMLElement>("[data-agent]"))) {
 		btn.onclick = () => {
-			const target = btn.dataset.agent || "";
+			const target = btn.dataset.agent ?? "";
 			void activateAgent(target);
 		};
 	}
@@ -410,8 +432,24 @@ function renderTopicsTab(root: HTMLElement) {
 	const cats = state.topicCategories;
 	const catMap = new Map(cats.map((c) => [c.id, c]));
 
+	const horonEnabled = horonState.config.source !== "none";
+	const horonVer = horonState.localVersion
+		? horonState.localVersion.slice(0, 12)
+		: "未同步";
 	const oneRingHtml = !state.activeAgent
-		? '<div class="card"><div style="color:var(--fg-2);">当前为中性 Antigravity 模式，点击上方角色头像即可切换 VCP 人设与流水。</div></div>'
+		? `<div class="card">
+        <div class="card-head">
+          <span class="card-title">⚡ 仅 Horon 模式（不使用 VCP 人设）</span>
+          <button id="gotoHoronTabBtn" type="button" class="btn-primary">管理 Horon 电路</button>
+        </div>
+        <div class="tag-row">
+          <span class="tag ${horonEnabled ? "ok" : "warn"}">${horonEnabled ? "Horon 已启用" : "Horon 未配置 Key"}</span>
+          <span class="tag ${horonState.dbExists ? "ok" : ""}">rules.db: ${escapeHtml(horonVer)}</span>
+          <span class="tag">概念 ${horonState.counts.concepts}</span>
+          <span class="tag">Guard ${horonState.counts.guards}</span>
+        </div>
+        <div style="color:var(--fg-2);font-size:11.5px;">新对话不注入任何 VCP 角色人设与 OneRing，Horon 记忆（含自身 boot）与门禁电路全量生效；点击上方头像可随时切回 VCP 角色。</div>
+      </div>`
 		: `<div class="card">
         <div class="card-head">
           <span class="card-title">OneRing 跨端流水 · ${escapeHtml(state.activeAgent)}</span>
@@ -491,6 +529,10 @@ function renderTopicsTab(root: HTMLElement) {
 
 	root.innerHTML = oneRingHtml + topicsHtml;
 
+	const gotoHoronBtn = $("gotoHoronTabBtn");
+	if (gotoHoronBtn) {
+		gotoHoronBtn.onclick = () => switchTab("horon");
+	}
 	const reloadRing = $("reloadRingBtn");
 	if (reloadRing) reloadRing.onclick = () => void loadOneRing(true);
 	const toggleRing = $("toggleRingBtn");
@@ -576,7 +618,7 @@ function renderProfileTab(root: HTMLElement) {
 	if (!ag) {
 		root.innerHTML =
 			userNameCard +
-			'<div class="card"><div style="color:var(--fg-2);">请先点击上方角色头像查看其在 VCPDeck 托管的配置与人设。</div></div>';
+			'<div class="card"><div style="color:var(--fg-2);">当前为「仅 Horon（无人设）」模式，未使用任何 VCP 角色人设；点击上方角色头像即可查看或启用对应 VCP 角色。</div></div>';
 		bindUserNameSave();
 		return;
 	}
@@ -787,6 +829,11 @@ async function loadHoronState() {
 		horonState.loading = false;
 	}
 	if (activeTab === "horon") renderMain();
+	else {
+		renderStatus();
+		renderAgentStrip();
+		if (!state.activeAgent && activeTab === "topics") renderMain();
+	}
 }
 
 async function saveHoronConfigFromUi(opts: {
@@ -1028,7 +1075,9 @@ async function loadToolCalls() {
 
 async function activateAgent(agentName: string) {
 	showToast(
-		agentName ? `正在从 VCPDeck 激活 ${agentName}…` : "正在切回中性模式…",
+		agentName
+			? `正在从 VCPDeck 激活 ${agentName}…`
+			: "正在切换为仅 Horon 模式（无 VCP 人设）…",
 		"",
 		0,
 	);
@@ -1040,6 +1089,20 @@ async function activateAgent(agentName: string) {
 		const sc = (res?.structuredContent ?? {}) as Record<string, unknown>;
 		if (Array.isArray(sc.agents)) {
 			state = { ...state, ...(sc as unknown as StudioUiState) };
+		} else {
+			state = { ...state, activeAgent: agentName };
+		}
+		const embeddedHoron = sc.horon as Partial<HoronUiState> | undefined;
+		if (embeddedHoron?.config) {
+			horonState = {
+				...horonState,
+				...embeddedHoron,
+				loading: false,
+				loadedOnce: true,
+				error: "",
+			};
+		} else if (!agentName && !horonState.loadedOnce) {
+			void loadHoronState();
 		}
 		if (caps.updateModelContext) {
 			const ctxBlock = typeof sc.contextBlock === "string" ? sc.contextBlock : "";
@@ -1048,15 +1111,38 @@ async function activateAgent(agentName: string) {
 			});
 		}
 		oneRingState.loadedFor = "";
+		if (!agentName) {
+			switchTab("horon", { skipReload: Boolean(embeddedHoron?.config) });
+		}
 		renderAll();
 		if (state.activeAgent) void loadOneRing(true);
 		showToast(
-			agentName ? `已激活「${agentName}」` : "已切回中性 Antigravity 模式",
+			agentName
+				? `已激活「${agentName}」`
+				: "已切换为仅 Horon 模式（不使用 VCP 人设）",
 			"ok",
 		);
 	} catch (err) {
 		showToast(`切换失败：${String(err)}`, "err");
 	}
+}
+
+function switchTab(
+	tab: "topics" | "profile" | "horon" | "tcr",
+	options: { skipReload?: boolean } = {},
+) {
+	activeTab = tab;
+	const bar = $("tabBar");
+	if (bar) {
+		for (const b of Array.from(bar.querySelectorAll<HTMLElement>("button[data-tab]"))) {
+			b.classList.toggle("active", b.dataset.tab === tab);
+		}
+	}
+	if (!options.skipReload) {
+		if (activeTab === "tcr") void loadToolCalls();
+		if (activeTab === "horon") void loadHoronState();
+	}
+	renderMain();
 }
 
 async function refreshState() {
@@ -1124,13 +1210,7 @@ if (tabBar) {
 			"button[data-tab]",
 		);
 		if (!btn?.dataset.tab) return;
-		activeTab = btn.dataset.tab as "topics" | "profile" | "horon" | "tcr";
-		for (const b of Array.from(tabBar.querySelectorAll("button[data-tab]"))) {
-			b.classList.toggle("active", b === btn);
-		}
-		if (activeTab === "tcr") void loadToolCalls();
-		if (activeTab === "horon") void loadHoronState();
-		renderMain();
+		switchTab(btn.dataset.tab as "topics" | "profile" | "horon" | "tcr");
 	};
 }
 
@@ -1165,6 +1245,7 @@ if (refreshBtn) refreshBtn.onclick = () => void refreshState();
 		if (state.activeAgent) void loadOneRing(true);
 		void loadToolCalls();
 	}
+	void loadHoronState();
 })().catch((err) => {
 	showToast(`初始化失败：${String(err)}`, "err");
 });
