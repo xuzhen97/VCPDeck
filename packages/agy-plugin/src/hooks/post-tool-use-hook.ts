@@ -22,9 +22,15 @@ import {
 export interface PostToolUseHookInput extends AgyHookInput {
 	toolCall?: {
 		name?: string;
+		args?: unknown;
+		arguments?: unknown;
+		parameters?: unknown;
+		input?: unknown;
 	};
 	toolName?: string;
 	tool?: string;
+	toolInput?: unknown;
+	args?: unknown;
 	error?: unknown;
 	result?: unknown;
 	output?: unknown;
@@ -94,6 +100,13 @@ export async function runPostToolUse(
 	const toolName = String(
 		hookInput.toolCall?.name || hookInput.toolName || hookInput.tool || "",
 	).trim();
+	const toolArgs =
+		hookInput.toolCall?.args ??
+		hookInput.toolCall?.arguments ??
+		hookInput.toolCall?.parameters ??
+		hookInput.toolCall?.input ??
+		hookInput.toolInput ??
+		hookInput.args;
 	const rawResult =
 		hookInput.result !== undefined
 			? hookInput.result
@@ -107,7 +120,10 @@ export async function runPostToolUse(
 	const jevConfig = resolveHoronJevConfig({ dataDir, processEnv: env });
 	let db: ReturnType<typeof openRulesDatabase> | null = null;
 	try {
-		db = openRulesDatabase(remote.rulesDbPath);
+		db = openRulesDatabase(remote.rulesDbPath, {
+			fastOpen: true,
+			skipCleanup: true,
+		});
 		syncSession(db, convId, "antigravity");
 		const fired = await senseAsync(
 			db,
@@ -116,6 +132,7 @@ export async function runPostToolUse(
 				eventType: "tool_result",
 				text: combined,
 				toolName,
+				toolArgs,
 			},
 			{ jevConfig, timeoutMs: 2500, fetchImpl: deps.jevFetch },
 		);

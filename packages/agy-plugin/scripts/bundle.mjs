@@ -13,6 +13,12 @@ mkdirSync(distDir, { recursive: true });
 rmSync(bundleRoot, { recursive: true, force: true });
 mkdirSync(bundleDist, { recursive: true });
 
+const pkgJson = JSON.parse(readFileSync(join(pkgRoot, "package.json"), "utf8"));
+const studioVersion = String(pkgJson.version || "0.45.1");
+const versionDefine = {
+	__VCPDECK_STUDIO_VERSION__: JSON.stringify(studioVersion),
+};
+
 // 1. 打包 Stdio MCP Server 与 6 个 Hook 为独立无外部依赖 .cjs
 const targets = [
 	{ in: join(pkgRoot, "dist", "mcp", "server.js"), out: join(bundleDist, "server.cjs") },
@@ -32,6 +38,7 @@ for (const t of targets) {
 		target: "node22",
 		format: "cjs",
 		external: ["node:sqlite"],
+		define: versionDefine,
 		outfile: t.out,
 		banner: { js: "#!/usr/bin/env node" },
 	});
@@ -44,6 +51,7 @@ const uiBundled = esbuild.buildSync({
 	format: "iife",
 	platform: "browser",
 	target: ["es2020"],
+	define: versionDefine,
 	minify: true,
 	write: false,
 });
@@ -54,7 +62,11 @@ const template = readFileSync(tplPath, "utf8");
 if (!template.includes("<!--APP_SCRIPT-->")) {
 	throw new Error("ui/index.template.html missing <!--APP_SCRIPT-->");
 }
-const finalHtml = template.replace("<!--APP_SCRIPT-->", () => `<script>\n${jsText}\n</script>`);
+const versionedTemplate = template.replace(
+	/(<span class="ver-pill">)[^<]*(<\/span>)/,
+	`$1${studioVersion}$2`,
+);
+const finalHtml = versionedTemplate.replace("<!--APP_SCRIPT-->", () => `<script>\n${jsText}\n</script>`);
 writeFileSync(join(bundleDist, "app.html"), finalHtml, "utf8");
 writeFileSync(join(distDir, "app.html"), finalHtml, "utf8");
 
@@ -63,11 +75,10 @@ const staticDir = join(pkgRoot, "plugin");
 cpSync(staticDir, bundleRoot, { recursive: true });
 
 // 同步版本号到 bundle/plugin.json
-const pkgJson = JSON.parse(readFileSync(join(pkgRoot, "package.json"), "utf8"));
 const pluginJsonPath = join(bundleRoot, "plugin.json");
 if (existsSync(pluginJsonPath)) {
 	const pluginManifest = JSON.parse(readFileSync(pluginJsonPath, "utf8"));
-	pluginManifest.version = pkgJson.version;
+	pluginManifest.version = studioVersion;
 	writeFileSync(pluginJsonPath, `${JSON.stringify(pluginManifest, null, 2)}\n`, "utf8");
 }
 

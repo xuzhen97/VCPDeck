@@ -229,10 +229,15 @@ export function cleanupExpiredSessions(db: DatabaseSync, days = 7): number {
 	return Number(res.changes ?? 0);
 }
 
-/** 打开并幂等初始化本地 `rules.db`（启用 WAL、3s busy_timeout 与外键约束）。 */
+/** 打开并幂等初始化本地 `rules.db`（启用 WAL、可配 busy_timeout 与外键约束）。 */
 export function openRulesDatabase(
 	dbPath: string,
-	options: { readOnly?: boolean; skipCleanup?: boolean } = {},
+	options: {
+		readOnly?: boolean;
+		skipCleanup?: boolean;
+		fastOpen?: boolean;
+		busyTimeoutMs?: number;
+	} = {},
 ): DatabaseSync {
 	if (!options.readOnly) {
 		mkdirSync(dirname(dbPath), { recursive: true });
@@ -241,11 +246,30 @@ export function openRulesDatabase(
 		readOnly: Boolean(options.readOnly),
 	});
 	try {
-		db.exec("PRAGMA busy_timeout = 3000;");
+		const busyTimeout =
+			typeof options.busyTimeoutMs === "number" &&
+			Number.isFinite(options.busyTimeoutMs) &&
+			options.busyTimeoutMs >= 0
+				? Math.trunc(options.busyTimeoutMs)
+				: 3000;
+		db.exec(`PRAGMA busy_timeout = ${busyTimeout};`);
 		db.exec("PRAGMA foreign_keys = ON;");
 		if (!options.readOnly) {
-			db.exec("PRAGMA journal_mode = WAL;");
-			db.exec(RULES_DB_SCHEMA_SQL);
+			let needSchemaInit = !options.fastOpen;
+			if (!needSchemaInit) {
+				const tbl = db
+					.prepare(
+						"SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'concepts'",
+					)
+					.get() as { name?: string } | undefined;
+				if (!tbl?.name) {
+					needSchemaInit = true;
+				}
+			}
+			if (needSchemaInit) {
+				db.exec("PRAGMA journal_mode = WAL;");
+				db.exec(RULES_DB_SCHEMA_SQL);
+			}
 			if (!options.skipCleanup) {
 				try {
 					cleanupExpiredSessions(db, 7);
@@ -438,7 +462,7 @@ export function applyRules(dbPath: string, rules: HoronRulesSnapshot): void {
 
 /** 向本地 `rules.db` 的 `cli_audit_log` 追加一条待上报审计行。 */
 export function appendAuditRow(dbPath: string, entry: HoronAuditEntry): number {
-	const db = openRulesDatabase(dbPath);
+	const db = openRulesDatabase(dbPath, { fastOpen: true, skipCleanup: true });
 	try {
 		const res = db
 			.prepare(
@@ -512,7 +536,7 @@ export function dropSentAuditRows(dbPath: string, lastId: number): void {
 	if (lastId <= 0 || !rulesDatabaseExists(dbPath)) return;
 	let db: DatabaseSync | null = null;
 	try {
-		db = openRulesDatabase(dbPath);
+		db = openRulesDatabase(dbPath, { fastOpen: true, skipCleanup: true });
 		db.prepare("DELETE FROM cli_audit_log WHERE id <= ?").run(lastId);
 	} catch {
 		/* 删除失败下次会重传，云端按去重策略跳过 */

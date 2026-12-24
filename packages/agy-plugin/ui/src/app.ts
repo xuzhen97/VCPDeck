@@ -86,7 +86,13 @@ interface StudioUiState {
 	topics: TopicItem[];
 }
 
-const app = new App({ name: "VCP Agents (Deck)", version: "0.36.4" }, {});
+declare const __VCPDECK_STUDIO_VERSION__: string | undefined;
+const STUDIO_VERSION =
+	typeof __VCPDECK_STUDIO_VERSION__ === "string"
+		? __VCPDECK_STUDIO_VERSION__
+		: "0.45.1";
+
+const app = new App({ name: "VCP Agents (Deck)", version: STUDIO_VERSION }, {});
 const $ = (id: string) => document.getElementById(id);
 
 let state: StudioUiState = {
@@ -112,7 +118,9 @@ interface HoronUiState {
 	loadedOnce: boolean;
 	saving: boolean;
 	syncing: boolean;
+	installingStarter: boolean;
 	error: string;
+	sessionId?: string;
 	config: {
 		enabled: boolean;
 		remoteUrl: string;
@@ -127,6 +135,9 @@ interface HoronUiState {
 	};
 	dbExists: boolean;
 	localVersion: string | null;
+	loginCached?: boolean;
+	loginCacheSavedAt?: string | null;
+	loginCacheStale?: boolean;
 	counts: {
 		concepts: number;
 		sensors: number;
@@ -161,6 +172,7 @@ let horonState: HoronUiState = {
 	loadedOnce: false,
 	saving: false,
 	syncing: false,
+	installingStarter: false,
 	error: "",
 	config: {
 		enabled: false,
@@ -639,13 +651,15 @@ function renderHoronTab(root: HTMLElement) {
     <div class="card-head">
       <span class="card-title">Horon 云端记忆与门禁电路</span>
       <div class="actions">
-        <button id="horonSyncBtn" type="button" ${horonState.syncing ? "disabled" : ""}>${horonState.syncing ? "同步中…" : "↻ 同步规则库"}</button>
+        <button id="horonStarterBtn" type="button" ${cfg.source === "none" || !cfg.hasRemoteKey || horonState.installingStarter ? "disabled" : ""} title="幂等装配「说了记住但没调用写入工具」自检反射电路">${horonState.installingStarter ? "装配中…" : "⚡ 种子电路"}</button>
+        <button id="horonSyncBtn" type="button" ${cfg.source === "none" || horonState.syncing ? "disabled" : ""}>${horonState.syncing ? "同步中…" : "↻ 同步规则库"}</button>
         <button id="horonReloadBtn" type="button">刷新</button>
       </div>
     </div>
     <div class="tag-row">
       <span class="tag ${cfg.source !== "none" ? "ok" : "warn"}">${escapeHtml(sourceLabel)}</span>
       <span class="tag ${horonState.dbExists ? "ok" : "warn"}">rules.db: ${escapeHtml(verShort)}</span>
+      <span class="tag ${horonState.loginCached ? (horonState.loginCacheStale ? "warn" : "ok") : ""}">开局缓存: ${horonState.loginCached ? (horonState.loginCacheStale ? "待刷新" : "就绪") : "暂无"}</span>
       <span class="tag">概念 ${horonState.counts.concepts}</span>
       <span class="tag">Sensor ${horonState.counts.sensors}</span>
       <span class="tag">Guard ${horonState.counts.guards}</span>
@@ -664,8 +678,8 @@ function renderHoronTab(root: HTMLElement) {
       </label>
       <label style="font-size:11.5px;color:var(--fg-2);">VCP 人设冲突策略 (bootPolicy)
         <select id="horonPolicySelect">
-          <option value="skip-persona-tagged" ${cfg.bootPolicy === "skip-persona-tagged" ? "selected" : ""}>以 VCP 为主：仅跳过含 persona 标签的 Horon boot</option>
-          <option value="circuit-only" ${cfg.bootPolicy === "circuit-only" ? "selected" : ""}>仅电路门禁：激活 VCP 时跳过全部 Horon boot 正文（防人设串台推荐）</option>
+          <option value="skip-persona-tagged" ${cfg.bootPolicy === "skip-persona-tagged" ? "selected" : ""}>双脑互补（推荐）：保留 Horon boot 与近期把手，仅跳过 persona 标签</option>
+          <option value="circuit-only" ${cfg.bootPolicy === "circuit-only" ? "selected" : ""}>仅电路门禁：关闭开局 boot / recent 工作记忆注入，仅保留门禁</option>
           <option value="full" ${cfg.bootPolicy === "full" ? "selected" : ""}>全量加载 Horon boot</option>
         </select>
       </label>
@@ -693,7 +707,7 @@ function renderHoronTab(root: HTMLElement) {
   <div class="card">
     <div class="card-head">
       <span class="card-title">门禁守卫实况 (${horonState.guards.length})</span>
-      <span style="font-size:11px;color:var(--fg-2);">活跃传感器: ${horonState.activeSensors.length}</span>
+      <span style="font-size:11px;color:var(--fg-2);">会话: ${escapeHtml(horonState.sessionId || "devonly")} · 活跃传感器: ${horonState.activeSensors.length}</span>
     </div>
     ${
 			horonState.guards.length === 0
@@ -735,6 +749,8 @@ function renderHoronTab(root: HTMLElement) {
 
 	const reloadBtn = $("horonReloadBtn");
 	if (reloadBtn) reloadBtn.onclick = () => void loadHoronState();
+	const starterBtn = $("horonStarterBtn");
+	if (starterBtn) starterBtn.onclick = () => void installHoronStarterFromUi();
 	const syncBtn = $("horonSyncBtn");
 	if (syncBtn) syncBtn.onclick = () => void syncHoronRulesFromUi();
 	const saveBtn = $("horonSaveBtn");
@@ -865,6 +881,43 @@ async function syncHoronRulesFromUi() {
 		showToast(`同步失败：${String(err)}`, "err");
 	} finally {
 		horonState.syncing = false;
+		if (activeTab === "horon") renderMain();
+	}
+}
+
+async function installHoronStarterFromUi() {
+	horonState.installingStarter = true;
+	horonState.error = "";
+	renderMain();
+	try {
+		const res = await app.callServerTool({
+			name: "vcpdeck_studio_get_state",
+			arguments: { skipHealth: true, horonAction: "install-starter" },
+		});
+		const msg =
+			Array.isArray(res?.content) && res.content[0]?.type === "text"
+				? res.content[0].text
+				: "装配完成";
+		if (res?.isError) {
+			horonState.error = msg;
+			showToast(msg, "err");
+		} else {
+			const sc = (res?.structuredContent ?? {}) as Partial<HoronUiState>;
+			if (sc.config) {
+				horonState = {
+					...horonState,
+					...sc,
+					installingStarter: false,
+					loadedOnce: true,
+				};
+			}
+			showToast(msg, "ok", 3000);
+		}
+	} catch (err) {
+		horonState.error = String(err);
+		showToast(`装配失败：${String(err)}`, "err");
+	} finally {
+		horonState.installingStarter = false;
 		if (activeTab === "horon") renderMain();
 	}
 }

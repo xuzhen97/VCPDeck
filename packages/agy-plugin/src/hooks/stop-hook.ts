@@ -150,24 +150,27 @@ export async function runStopHook(
 		dataDir,
 	});
 
-	// 若可查询宿主会话元数据，先做子代理二次校验，避免对隐藏子代理误触 Horon endTurn / continue
-	const conv = agentName
-		? await callConversationService<{
-				id?: string;
-				annotations?: {
-					title?: string;
-					tags?: unknown[];
-					pinned?: boolean;
-					archived?: boolean;
-				};
-				state?: { summary?: string };
-				metadata?: Record<string, unknown>;
-			}>(
-				"GetConversation",
-				{ conversationId: convId },
-				{ timeoutMs: 1500, processEnv: env },
-			)
-		: null;
+	const horonRemote = resolveHoronRemote({ dataDir, processEnv: env });
+
+	// 若可查询宿主会话元数据（VCP 会话或启用 Horon 的中立会话），先做子代理二次校验，避免对隐藏子代理误触 Horon endTurn / continue
+	const conv =
+		agentName || horonRemote
+			? await callConversationService<{
+					id?: string;
+					annotations?: {
+						title?: string;
+						tags?: unknown[];
+						pinned?: boolean;
+						archived?: boolean;
+					};
+					state?: { summary?: string };
+					metadata?: Record<string, unknown>;
+				}>(
+					"GetConversation",
+					{ conversationId: convId },
+					{ timeoutMs: 1500, processEnv: env },
+				)
+			: null;
 
 	if (
 		conv?.id &&
@@ -186,7 +189,6 @@ export async function runStopHook(
 	// 1. 有待发通知 → 立即返回 decision: "continue" 要求宿主续写，不提前回写 OneRing；
 	// 2. 无待发通知 → 立即熄灭本回合 turn 传感器，再继续 VCP 台账与 OneRing 同步。
 	let horonDecision: StopHookOutput = {};
-	const horonRemote = resolveHoronRemote({ dataDir, processEnv: env });
 	if (
 		horonRemote &&
 		isNodeSqliteAvailable() &&
@@ -194,7 +196,10 @@ export async function runStopHook(
 	) {
 		let db: ReturnType<typeof openRulesDatabase> | null = null;
 		try {
-			db = openRulesDatabase(horonRemote.rulesDbPath);
+			db = openRulesDatabase(horonRemote.rulesDbPath, {
+				fastOpen: true,
+				skipCleanup: true,
+			});
 			syncSession(db, convId, "antigravity");
 			const pending = popPendingNotifications(db, convId);
 			if (pending.length > 0) {

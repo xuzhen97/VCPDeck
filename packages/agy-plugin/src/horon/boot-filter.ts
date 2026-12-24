@@ -26,6 +26,28 @@ export function buildVcpPersonaPriorityNotice(vcpAgentName: string): string {
 }
 
 /**
+ * 构造本地内置 Horon 技能指引（替代云端服务器容器里不可达的本地说明书路径）。
+ */
+export function buildHoronManualPointerNotice(): string {
+	return (
+		"[Horon 操作说明书] 日常读写活概念、命名与自省请遵循插件内置技能 `horon-memory`；" +
+		"把靠自觉记不住的规矩或二次重犯升级为 `sensor`/`logic`/`guard` 电路请遵循内置技能 `horon-reflex`。" +
+		"所有读写均通过 MCP 工具 `horon_cli(args=[...])` 执行，切勿在终端运行 `python frontend/cli.py`。"
+	);
+}
+
+/**
+ * 构造开局或压缩后缺失 `login` 输出时的强制唤醒提醒（对齐上游 `dsh-plugin` 的 `registerReminder`）。
+ */
+export function buildHoronWakeupReminder(): string {
+	return (
+		"【Horon 开局唤醒】本会话尚未加载 Horon 启动记忆（可能因开局网络超时、跳过了 SessionStart 或刚经历上下文压缩）。" +
+		"回复用户前请先调用 `horon_cli(args=[\"login\"])` 取回 `boot` 启动节点与近期修改列表，" +
+		"并按内置技能 `horon-memory` / `horon-reflex` 的纪律读写概念与搭建电路。"
+	);
+}
+
+/**
  * 解析 Horon `login` 文本输出中的 `Startup nodes` 区块与其余内容，按 `bootPolicy` 与 VCP 激活态过滤人设节点：
  * - 无 VCP 角色（中立会话）或 `bootPolicy === "full"`：保留全部 `boot` 节点；
  * - 激活 VCP 角色且 `bootPolicy === "circuit-only"`：跳过全部 `boot` 节点正文，仅保留电路就绪态；

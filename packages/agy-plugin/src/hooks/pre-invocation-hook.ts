@@ -29,6 +29,7 @@ import {
 	resolveConversationAgentName,
 	sha256Short,
 } from "../core/transcript-parser.js";
+import { buildHoronWakeupReminder } from "../horon/boot-filter.js";
 import {
 	resolveHoronJevConfig,
 	resolveHoronRemote,
@@ -38,6 +39,7 @@ import {
 	HoronEvaluator,
 	senseAsync,
 	syncSession,
+	wrapHarnessMessage,
 } from "../horon/evaluator.js";
 import {
 	isNodeSqliteAvailable,
@@ -138,23 +140,63 @@ export async function runPreInvocation(
 		return prompt && !isOpeningTemplateText(prompt) ? prompt : "";
 	};
 
+	// 先判定当前会话的 VCP 归属（纯本地快速查表，topics 缺失时自动兜底扫描 transcriptPath），
+	// 确保 Horon 中立会话与 VCP 会话在空 lastUserInput 下也能准确应用 bootPolicy
+	const ownerAgentName = resolveConversationAgentName({
+		conversationId: convId,
+		lastUserInput: rawLastInput,
+		transcriptPath,
+		dataDir,
+	});
+	const isVcpSession = Boolean(ownerAgentName);
+
 	// 1. 启动本地 Horon 感知（与后续 VCP RiverMemo / OneRing 并发执行，避免串行超时）
-	const horonPromise = (async (): Promise<string> => {
+	const horonPromise = (async (): Promise<{
+		broadcast: string;
+		didWakeupReminder: boolean;
+	}> => {
 		const horonRemote = resolveHoronRemote({ dataDir, processEnv: env });
-		if (
-			!horonRemote ||
-			!isNodeSqliteAvailable() ||
-			!rulesDatabaseExists(horonRemote.rulesDbPath)
-		) {
-			return "";
+		if (!horonRemote || !isNodeSqliteAvailable()) {
+			return { broadcast: "", didWakeupReminder: false };
 		}
+		const allowWakeupReminder =
+			!isVcpSession || horonRemote.bootPolicy !== "circuit-only";
+
+		// 若本机尚未同步 rules.db（如首次配置后跳过 SessionStart 或开局断网），仍补发一次性唤醒提醒引导调 login 自动同步
+		if (!rulesDatabaseExists(horonRemote.rulesDbPath)) {
+			if (allowWakeupReminder) {
+				const st = loadSessionState(convId, dataDir);
+				if (!st.horonLoginInjectedAt) {
+					return {
+						broadcast: wrapHarnessMessage([buildHoronWakeupReminder()]),
+						didWakeupReminder: true,
+					};
+				}
+			}
+			return { broadcast: "", didWakeupReminder: false };
+		}
+
 		const jevConfig = resolveHoronJevConfig({ dataDir, processEnv: env });
 		let db: ReturnType<typeof openRulesDatabase> | null = null;
+		let didWakeupReminder = false;
 		try {
-			db = openRulesDatabase(horonRemote.rulesDbPath);
+			db = openRulesDatabase(horonRemote.rulesDbPath, {
+				fastOpen: true,
+				skipCleanup: true,
+			});
 			const notifications: string[] = [];
 			const initMsg = syncSession(db, convId, "antigravity");
-			if (initMsg) notifications.push(initMsg);
+			if (initMsg) {
+				notifications.push(initMsg);
+				// 首次见到该会话（跳过 SessionStart）时，若允许唤醒且尚未加载过 login，补发一次性唤醒提示
+				if (allowWakeupReminder) {
+					const st = loadSessionState(convId, dataDir);
+					if (!st.horonLoginInjectedAt) {
+						notifications.push(buildHoronWakeupReminder());
+						didWakeupReminder = true;
+					}
+				}
+			}
 
 			const isTurnStart = hookInput.invocationNum === 0;
 			if (isTurnStart) {
@@ -170,18 +212,34 @@ export async function runPreInvocation(
 					notifications.push(...fired);
 				}
 			}
-			return drainNotifications(db, convId, notifications);
+			return {
+				broadcast: drainNotifications(db, convId, notifications),
+				didWakeupReminder,
+			};
 		} catch {
-			return "";
+			return { broadcast: "", didWakeupReminder: false };
 		} finally {
 			db?.close();
 		}
 	})();
 
 	const wrapResult = async (vcpParts: string[]) => {
-		const horonBroadcast = await horonPromise.catch(() => "");
+		const horonRes = await horonPromise.catch(() => ({
+			broadcast: "",
+			didWakeupReminder: false,
+		}));
+		if (horonRes.didWakeupReminder) {
+			const st = loadSessionState(convId, dataDir);
+			if (!st.horonLoginInjectedAt) {
+				saveSessionState(
+					convId,
+					{ ...st, horonLoginInjectedAt: Date.now() },
+					dataDir,
+				);
+			}
+		}
 		// Horon 提醒优先排在最前，永不被 RiverMemo 字符预算裁剪
-		const all = [horonBroadcast, ...vcpParts].filter(Boolean);
+		const all = [horonRes.broadcast, ...vcpParts].filter(Boolean);
 		if (all.length === 0) return {};
 		return {
 			injectSteps: [{ systemMessage: { systemMessage: all.join("\n\n") } }],
@@ -189,13 +247,6 @@ export async function runPreInvocation(
 	};
 
 	if (!rawLastInput) return await wrapResult([]);
-
-	const ownerAgentName = resolveConversationAgentName({
-		conversationId: convId,
-		lastUserInput: rawLastInput,
-		transcriptPath,
-		dataDir,
-	});
 	if (!ownerAgentName) return await wrapResult([]);
 
 	if (!prompt || prompt.startsWith("/") || isOpeningTemplateText(prompt)) {

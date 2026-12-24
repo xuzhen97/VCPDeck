@@ -3,9 +3,13 @@ import {
 	type AgyHookInput,
 	isSubagentSession,
 } from "../core/transcript-parser.js";
-import { resolveHoronRemote } from "../horon/credentials.js";
 import {
-	guardTool,
+	resolveHoronJevConfig,
+	resolveHoronRemote,
+} from "../horon/credentials.js";
+import {
+	evaluateToolGuardsReadOnly,
+	guardToolAsync,
 	pushPendingNotifications,
 	syncSession,
 	wrapHarnessMessage,
@@ -42,6 +46,11 @@ export interface PreToolUseDeps {
 	hookInput?: PreToolUseHookInput;
 	dataDir?: string;
 	processEnv?: NodeJS.ProcessEnv;
+	jevFetch?: typeof fetch;
+	/** 可选：覆盖 SQLite busy_timeout（默认 1000ms，确保总耗时严守 5.2s watchdog 预算）。 */
+	busyTimeoutMs?: number;
+	/** 可选：钩子开始校验本地 rules.db 守卫时的状态回调（用于 CLI 入口决定超时是否 Fail-Closed）。 */
+	onGuardCheckStart?: () => void;
 }
 
 function extractToolCall(input: PreToolUseHookInput): {
@@ -111,11 +120,23 @@ export async function runPreToolUse(
 		return { decision: "allow" };
 	}
 
+	const jevConfig = resolveHoronJevConfig({ dataDir, processEnv: env });
+	const busyTimeoutMs = deps.busyTimeoutMs ?? 1000;
+	deps.onGuardCheckStart?.();
 	let db: ReturnType<typeof openRulesDatabase> | null = null;
 	try {
-		db = openRulesDatabase(remote.rulesDbPath);
+		db = openRulesDatabase(remote.rulesDbPath, {
+			fastOpen: true,
+			skipCleanup: true,
+			busyTimeoutMs,
+		});
 		syncSession(db, convId, "antigravity");
-		const res = guardTool(db, convId, { toolName, toolArgs });
+		const res = await guardToolAsync(
+			db,
+			convId,
+			{ toolName, toolArgs },
+			{ jevConfig, timeoutMs: 1200, fetchImpl: deps.jevFetch },
+		);
 		if (!res.allowed) {
 			const denyItems = res.denyReason
 				? [...res.firedMessages, res.denyReason]
@@ -130,25 +151,88 @@ export async function runPreToolUse(
 			pushPendingNotifications(db, convId, res.firedMessages);
 		}
 		return { decision: "allow" };
-	} catch {
-		return { decision: "allow" };
+	} catch (err) {
+		// 写锁竞争（如 SQLITE_BUSY）或瞬时异常时，在 WAL 只读快照上兜底复核 tool_guards，
+		// 既不误伤无守卫工具，也绝不因锁竞争静默放行未通电的高危守卫。
+		let roDb: ReturnType<typeof openRulesDatabase> | null = null;
+		try {
+			roDb = openRulesDatabase(remote.rulesDbPath, {
+				readOnly: true,
+				busyTimeoutMs: 500,
+			});
+			const roRes = evaluateToolGuardsReadOnly(roDb, convId, {
+				toolName,
+				toolArgs,
+				fallbackAdapter: "antigravity",
+			});
+			if (!roRes.allowed) {
+				const denyItems = roRes.denyReason
+					? [...roRes.firedMessages, roRes.denyReason]
+					: roRes.firedMessages;
+				return {
+					decision: "deny",
+					reason: wrapHarnessMessage(denyItems),
+				};
+			}
+			return { decision: "allow" };
+		} catch (roErr) {
+			const msg = err instanceof Error ? err.message : String(err);
+			const roMsg = roErr instanceof Error ? roErr.message : String(roErr);
+			// 仅对瞬时锁竞争（SQLITE_BUSY/locked）执行 Fail-Closed 拦截；损坏的非 SQLite 文件则降级放行以免永久锁死宿主工具链
+			if (/\b(?:busy|locked)\b/i.test(`${msg} ${roMsg}`)) {
+				return {
+					decision: "deny",
+					reason: wrapHarnessMessage([
+						`Local Horon rules.db is temporarily locked (${msg}); tool call blocked fail-closed to protect guards. Please retry.`,
+					]),
+				};
+			}
+			return { decision: "allow" };
+		} finally {
+			roDb?.close();
+		}
 	} finally {
 		db?.close();
 	}
 }
 
 if (!process.env.VITEST) {
+	let guardCheckStarted = false;
 	const watchdog = setTimeout(() => {
-		process.stdout.write('{"decision":"allow"}\n');
+		if (guardCheckStarted) {
+			const out: PreToolUseHookOutput = {
+				decision: "deny",
+				reason: wrapHarnessMessage([
+					"PreToolUse guard check timed out; tool call blocked fail-closed to protect guards. Please retry.",
+				]),
+			};
+			process.stdout.write(`${JSON.stringify(out)}\n`);
+		} else {
+			process.stdout.write('{"decision":"allow"}\n');
+		}
 		process.exit(0);
-	}, 4000);
+	}, 5200);
 	watchdog.unref?.();
 
-	runPreToolUse()
+	runPreToolUse({
+		onGuardCheckStart: () => {
+			guardCheckStarted = true;
+		},
+	})
 		.then((out) => {
 			process.stdout.write(`${JSON.stringify(out)}\n`);
 		})
 		.catch(() => {
-			process.stdout.write('{"decision":"allow"}\n');
+			if (guardCheckStarted) {
+				const out: PreToolUseHookOutput = {
+					decision: "deny",
+					reason: wrapHarnessMessage([
+						"PreToolUse guard check failed unexpectedly; tool call blocked fail-closed. Please retry.",
+					]),
+				};
+				process.stdout.write(`${JSON.stringify(out)}\n`);
+			} else {
+				process.stdout.write('{"decision":"allow"}\n');
+			}
 		});
 }

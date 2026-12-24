@@ -62,12 +62,13 @@ export interface TopicStoreFile {
 	topics: StudioTopic[];
 }
 
-/** 按会话隔离的 Hook 状态（防重、滑窗去重与 OneRing 水位）。 */
+/** 按会话隔离的 Hook 状态（防重、滑窗去重、OneRing 水位与 Horon 开局唤醒标记）。 */
 export interface HookSessionState {
 	lastRecalledInputHash: string;
 	recentInjected: Array<{ at: number; keys: string[] }>;
 	lastSyncedTurnHash: string;
 	lastSeenOneRingId: number;
+	horonLoginInjectedAt?: number;
 }
 
 /** 本地记录的 VCP 工具调用实况条目（脱敏）。 */
@@ -532,6 +533,10 @@ export function loadSessionState(
 			Number.isSafeInteger(raw.lastSeenOneRingId)
 				? raw.lastSeenOneRingId
 				: 0,
+		...(typeof raw.horonLoginInjectedAt === "number" &&
+		Number.isFinite(raw.horonLoginInjectedAt)
+			? { horonLoginInjectedAt: raw.horonLoginInjectedAt }
+			: {}),
 	};
 }
 

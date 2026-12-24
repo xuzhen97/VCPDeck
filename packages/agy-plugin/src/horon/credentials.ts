@@ -62,6 +62,7 @@ export interface ResolvedHoronRemote {
 	source: "env" | "file";
 	rulesDbPath: string;
 	versionPath: string;
+	loginCachePath: string;
 }
 
 /** 运行期已解析的可选 Jev 复筛端点配置（Phase 2.5 预留）。 */
@@ -123,17 +124,18 @@ export function computeHoronRulesDigest(url: string, key: string): string {
 		.slice(0, 16);
 }
 
-/** 派生指定 `(url, key)` 对应的本地 `rules.db` 与 `.version` 路径。 */
+/** 派生指定 `(url, key)` 对应的本地 `rules.db`、`.version` 与 `login` 缓存路径。 */
 export function resolveHoronRulesPaths(
 	url: string,
 	key: string,
 	dataDir?: string,
-): { rulesDbPath: string; versionPath: string } {
+): { rulesDbPath: string; versionPath: string; loginCachePath: string } {
 	const horonDir = join(resolveStudioDataDir(dataDir), "horon");
 	const digest = computeHoronRulesDigest(url, key);
 	return {
 		rulesDbPath: join(horonDir, `rules-${digest}.db`),
 		versionPath: join(horonDir, `rules-${digest}.version`),
+		loginCachePath: join(horonDir, `login-${digest}.cache.json`),
 	};
 }
 

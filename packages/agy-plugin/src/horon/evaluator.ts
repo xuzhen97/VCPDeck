@@ -51,6 +51,8 @@ export interface SenseEventInput {
 	eventType: "user_message" | "model_message" | "tool_call" | "tool_result";
 	text: string;
 	toolName?: string | null;
+	/** 可选：原始工具参数，用于对 Antigravity `call_mcp_tool` 派生跨宿主标准 MCP 工具名。 */
+	toolArgs?: unknown;
 }
 
 /** 节点逆向诊断信息（供侧栏 UI 或 MCP 排查电路状态）。 */
@@ -267,6 +269,85 @@ export function compilePythonRegex(
 
 	const finalPattern = options.fullMatch ? `^(?:${body})$` : body;
 	return new RegExp(finalPattern, [...flagSet].join(""));
+}
+
+/**
+ * 为宿主工具名派生匹配候选集：
+ * - 始终保留原始 `toolName`；
+ * - 若为 Antigravity Lazy MCP 包装调用 `call_mcp_tool`（入参含 `ServerName` / `ToolName`），
+ *   额外派生跨宿主标准名 `mcp__<ServerName>__<ToolName>`（及去重双段插件前缀短名，如 `mcp__vcpdeck-studio__horon_cli`）；
+ * - 若为 Eager MCP 单下划线形式 `mcp_<server>_<tool>`，额外派生 `mcp__<server>__<tool>`。
+ */
+export function resolveToolNameCandidates(
+	toolName: string | null | undefined,
+	toolArgs?: unknown,
+): string[] {
+	const primary = (toolName ?? "").trim();
+	if (!primary) return [];
+	const candidates = new Set<string>([primary]);
+
+	if (primary === "call_mcp_tool") {
+		let obj: Record<string, unknown> | null = null;
+		if (typeof toolArgs === "string") {
+			try {
+				const parsed = JSON.parse(toolArgs);
+				if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+					obj = parsed as Record<string, unknown>;
+				}
+			} catch {
+				obj = null;
+			}
+		} else if (
+			toolArgs &&
+			typeof toolArgs === "object" &&
+			!Array.isArray(toolArgs)
+		) {
+			obj = toolArgs as Record<string, unknown>;
+		}
+		if (obj) {
+			const server = String(
+				obj.ServerName ?? obj.serverName ?? obj.server ?? "",
+			).trim();
+			const innerTool = String(
+				obj.ToolName ?? obj.toolName ?? obj.tool ?? "",
+			).trim();
+			if (server && innerTool) {
+				candidates.add(`mcp__${server}__${innerTool}`);
+				const parts = server.split("_").filter(Boolean);
+				if (parts.length === 2 && parts[0] === parts[1]) {
+					candidates.add(`mcp__${parts[0]}__${innerTool}`);
+				}
+			}
+		}
+	} else if (primary.startsWith("mcp_") && !primary.startsWith("mcp__")) {
+		const rest = primary.slice(4);
+		// Antigravity 插件 Eager 工具名形如 mcp_<plugin>_<plugin>_<tool>（如 mcp_vcpdeck-studio_vcpdeck-studio_horon_cli）
+		const dupPluginMatch = /^([^_]+)_\1_(.+)$/.exec(rest);
+		if (dupPluginMatch) {
+			const [, pluginName, innerTool] = dupPluginMatch;
+			candidates.add(`mcp__${pluginName}_${pluginName}__${innerTool}`);
+			candidates.add(`mcp__${pluginName}__${innerTool}`);
+		}
+		// 无论是否匹配双段插件前缀，均保留按首个 `_` 切分的单段标准名（如 mcp_git_git_push -> mcp__git__git_push）
+		const sepIdx = rest.indexOf("_");
+		if (sepIdx > 0 && sepIdx < rest.length - 1) {
+			const server = rest.slice(0, sepIdx);
+			const innerTool = rest.slice(sepIdx + 1);
+			candidates.add(`mcp__${server}__${innerTool}`);
+		}
+	}
+
+	return [...candidates];
+}
+
+function matchesAnyToolCandidate(
+	toolPattern: string,
+	candidates: string[],
+): boolean {
+	if (candidates.length === 0) {
+		return fullMatchRegex(toolPattern, "");
+	}
+	return candidates.some((cand) => fullMatchRegex(toolPattern, cand));
 }
 
 function fullMatchRegex(pattern: string, text: string): boolean {
@@ -538,14 +619,19 @@ export class HoronEvaluator {
 		params: {
 			activatedSensors?: number[];
 			deactivatedSensors?: number[];
+			/** 调用方已在外层开启事务或 `SAVEPOINT` 时传 `true`，跳过内部 `BEGIN IMMEDIATE`。 */
+			inTransaction?: boolean;
 		} = {},
 	): EvaluationResult {
 		const now = formatHoronUtcNow();
 		const activatedSensors = params.activatedSensors ?? [];
 		const deactivatedSensors = params.deactivatedSensors ?? [];
+		const manageTx = !params.inTransaction;
 
 		// 在单一 BEGIN IMMEDIATE 事务内完成读图、求值与持久化，避免并发工具调用下的 TOCTOU 快照覆盖
-		this.db.exec("BEGIN IMMEDIATE");
+		if (manageTx) {
+			this.db.exec("BEGIN IMMEDIATE");
+		}
 		try {
 			const graph = this.loadGraph();
 			const initialChainSteps = this.loadChainSteps();
@@ -745,34 +831,56 @@ export class HoronEvaluator {
 					delSessionSensorStmt.run(this.sessionId, cid);
 				}
 			}
-			this.db.exec("COMMIT");
+			if (manageTx) {
+				this.db.exec("COMMIT");
+			}
 			return { activeChanged, firedActions };
 		} catch (err) {
-			try {
-				this.db.exec("ROLLBACK");
-			} catch {
-				/* ignore rollback failure */
+			if (manageTx) {
+				try {
+					this.db.exec("ROLLBACK");
+				} catch {
+					/* ignore rollback failure */
+				}
 			}
 			throw err;
 		}
 	}
 
 	/** 重置当前会话的临时传感器、CHAIN 进度、待发通知与消息上文。 */
-	resetSession(): void {
-		this.db
-			.prepare("DELETE FROM active_chain_instances WHERE session_id = ?")
-			.run(this.sessionId);
-		this.db
-			.prepare("DELETE FROM pending_notifications WHERE session_id = ?")
-			.run(this.sessionId);
-		this.db
-			.prepare("DELETE FROM session_active_sensors WHERE session_id = ?")
-			.run(this.sessionId);
-		this.db
-			.prepare(
-				"UPDATE sessions SET last_user_message = NULL, last_model_message = NULL WHERE session_id = ?",
-			)
-			.run(this.sessionId);
+	resetSession(options: { inTransaction?: boolean } = {}): void {
+		const manageTx = !options.inTransaction;
+		if (manageTx) {
+			this.db.exec("BEGIN IMMEDIATE");
+		}
+		try {
+			this.db
+				.prepare("DELETE FROM active_chain_instances WHERE session_id = ?")
+				.run(this.sessionId);
+			this.db
+				.prepare("DELETE FROM pending_notifications WHERE session_id = ?")
+				.run(this.sessionId);
+			this.db
+				.prepare("DELETE FROM session_active_sensors WHERE session_id = ?")
+				.run(this.sessionId);
+			this.db
+				.prepare(
+					"UPDATE sessions SET last_user_message = NULL, last_model_message = NULL WHERE session_id = ?",
+				)
+				.run(this.sessionId);
+			if (manageTx) {
+				this.db.exec("COMMIT");
+			}
+		} catch (err) {
+			if (manageTx) {
+				try {
+					this.db.exec("ROLLBACK");
+				} catch {
+					/* ignore rollback failure */
+				}
+			}
+			throw err;
+		}
 	}
 
 	/** 回合结束：熄灭当前会话内 `lifespan = 'turn'` 的传感器。 */
@@ -786,7 +894,7 @@ export class HoronEvaluator {
 	}
 }
 
-/** 登记或刷新当前会话活跃时间；首次见到或 `reset: true` 时清空本会话临时状态。 */
+/** 登记或刷新当前会话活跃时间；首次见到或 `reset: true` 时在单事务内原子落盘并清空临时状态。 */
 export function syncSession(
 	db: DatabaseSync,
 	sessionId: string,
@@ -796,25 +904,38 @@ export function syncSession(
 	const cleanId = sessionId.trim();
 	if (!cleanId) return null;
 	const now = formatHoronUtcNow();
-	const existing = db
-		.prepare("SELECT session_id FROM sessions WHERE session_id = ?")
-		.get(cleanId) as Record<string, unknown> | undefined;
+	let isNew = false;
 
-	db.prepare(
-		"INSERT INTO sessions (session_id, created_at, last_active_at, adapter) VALUES (?, ?, ?, ?) " +
-			"ON CONFLICT(session_id) DO UPDATE SET last_active_at = excluded.last_active_at, " +
-			"adapter = COALESCE(excluded.adapter, adapter)",
-	).run(cleanId, now, now, adapter);
+	db.exec("BEGIN IMMEDIATE");
+	try {
+		const existing = db
+			.prepare("SELECT session_id FROM sessions WHERE session_id = ?")
+			.get(cleanId) as Record<string, unknown> | undefined;
+		isNew = !existing;
 
-	const ev = new HoronEvaluator(db, cleanId);
-	if (options.reset) {
-		ev.resetSession();
-		return (
-			`This session was just compacted (Session: \`${cleanId}\`), and Horon's temporary session state has been reset.`
-		);
+		db.prepare(
+			"INSERT INTO sessions (session_id, created_at, last_active_at, adapter) VALUES (?, ?, ?, ?) " +
+				"ON CONFLICT(session_id) DO UPDATE SET last_active_at = excluded.last_active_at, " +
+				"adapter = COALESCE(excluded.adapter, adapter)",
+		).run(cleanId, now, now, adapter);
+
+		if (options.reset) {
+			new HoronEvaluator(db, cleanId).resetSession({ inTransaction: true });
+		}
+		db.exec("COMMIT");
+	} catch (err) {
+		try {
+			db.exec("ROLLBACK");
+		} catch {
+			/* ignore rollback failure */
+		}
+		throw err;
 	}
-	if (!existing) {
-		ev.resetSession();
+
+	if (options.reset) {
+		return `This session was just compacted (Session: \`${cleanId}\`), and Horon's temporary session state has been reset.`;
+	}
+	if (isNew) {
 		return `Horon is ready (Session: \`${cleanId}\`).`;
 	}
 	return null;
@@ -963,6 +1084,7 @@ export function sense(
 	const toolName = input.toolName ?? "";
 	if (!text && !toolName) return [];
 
+	const toolCandidates = resolveToolNameCandidates(toolName, input.toolArgs);
 	rememberMessage(db, sessionId, input.eventType, text);
 
 	const rows = db
@@ -989,7 +1111,7 @@ export function sense(
 
 		let hit = false;
 		try {
-			if (toolPattern && !fullMatchRegex(toolPattern, toolName)) {
+			if (toolPattern && !matchesAnyToolCandidate(toolPattern, toolCandidates)) {
 				continue;
 			}
 			hit = searchRegexIgnoreCase(matchPattern, text);
@@ -1091,6 +1213,9 @@ export async function senseAsync(
 	const toolName = input.toolName ?? "";
 	if (!text && !toolName) return [];
 
+	const toolCandidates = resolveToolNameCandidates(toolName, input.toolArgs);
+	const displayToolName =
+		toolCandidates.find((c) => c.startsWith("mcp__")) ?? toolName;
 	const prev = rememberMessage(db, sessionId, input.eventType, text);
 
 	const rows = db
@@ -1123,7 +1248,7 @@ export async function senseAsync(
 
 		let hit = false;
 		try {
-			if (toolPattern && !fullMatchRegex(toolPattern, toolName)) {
+			if (toolPattern && !matchesAnyToolCandidate(toolPattern, toolCandidates)) {
 				continue;
 			}
 			hit = searchRegexIgnoreCase(matchPattern, text);
@@ -1189,7 +1314,7 @@ export async function senseAsync(
 			try {
 				const answers = await askJev(
 					options.jevConfig,
-					buildJevState(input.eventType, text, toolName, prev),
+					buildJevState(input.eventType, text, displayToolName, prev),
 					questionMap,
 					{
 						timeoutMs: options.timeoutMs ?? 6000,
@@ -1389,44 +1514,25 @@ function buildDenyReason(
 	return parts.join("; ");
 }
 
-/**
- * 主动运动门禁（纯本地零网络）：
- * 1. 先触发匹配本次调用的 `tool_call` 传感器；
- * 2. 检查 `tool_guards` 守卫规则，任一匹配守卫未通电即物理拦截并返回缺前置/抑制源原因。
- */
-export function guardTool(
+function evaluateGuardsOnly(
 	db: DatabaseSync,
 	sessionId: string,
-	params: { toolName: string; toolArgs: unknown },
+	toolName: string,
+	toolCandidates: string[],
+	argsJson: string,
+	firedMessages: string[],
+	options: { skipAudit?: boolean; fallbackAdapter?: string | null } = {},
 ): GuardEvaluationResult {
-	const toolName = (params.toolName ?? "").trim();
-	if (!toolName) {
-		return { allowed: true, denyReason: null, firedMessages: [] };
-	}
-
-	let argsJson: string;
-	if (typeof params.toolArgs === "string") {
-		argsJson = params.toolArgs;
-	} else if (params.toolArgs !== null && typeof params.toolArgs === "object") {
-		argsJson = JSON.stringify(params.toolArgs);
-	} else {
-		argsJson = "{}";
-	}
-
-	const firedMessages = sense(db, sessionId, {
-		eventType: "tool_call",
-		text: argsJson,
-		toolName,
-	});
-
 	const guards = db
 		.prepare(
 			"SELECT tg.id AS guard_rule_id, tg.guard_concept_id, tg.tool, tg.args_pattern, tg.adapter, c.name " +
 				"FROM tool_guards tg " +
 				"JOIN concepts c ON tg.guard_concept_id = c.id " +
-				"WHERE (tg.adapter IS NULL OR tg.adapter = (SELECT adapter FROM sessions WHERE session_id = ?))",
+				"WHERE (tg.adapter IS NULL OR tg.adapter = COALESCE((SELECT adapter FROM sessions WHERE session_id = ?), ?))",
 		)
-		.all(sessionId) as Array<Record<string, unknown>>;
+		.all(sessionId, options.fallbackAdapter ?? null) as Array<
+		Record<string, unknown>
+	>;
 
 	const states = new HoronEvaluator(db, sessionId).deriveActiveStates();
 
@@ -1438,7 +1544,7 @@ export function guardTool(
 		const adapter = g.adapter == null ? "" : String(g.adapter);
 
 		try {
-			if (!fullMatchRegex(toolPattern, toolName)) continue;
+			if (!matchesAnyToolCandidate(toolPattern, toolCandidates)) continue;
 			if (argsPattern && !searchRegexIgnoreCase(argsPattern, argsJson)) {
 				continue;
 			}
@@ -1457,14 +1563,16 @@ export function guardTool(
 		}
 
 		const blocked = (states.get(guardId) ?? 0) === 0;
-		logLocalAudit(
-			db,
-			sessionId,
-			AUDIT_CMD_GUARD_HIT,
-			guardId,
-			guardName,
-			blocked ? "blocked" : "pass",
-		);
+		if (!options.skipAudit) {
+			logLocalAudit(
+				db,
+				sessionId,
+				AUDIT_CMD_GUARD_HIT,
+				guardId,
+				guardName,
+				blocked ? "blocked" : "pass",
+			);
+		}
 		if (blocked) {
 			let reason: string;
 			try {
@@ -1481,6 +1589,119 @@ export function guardTool(
 	}
 
 	return { allowed: true, denyReason: null, firedMessages };
+}
+
+/**
+ * 纯只读守卫校验（不写库、不记审计、不触发传感器），供写锁竞争或异常降级时 Fail-Closed 复核高危守卫。
+ */
+export function evaluateToolGuardsReadOnly(
+	db: DatabaseSync,
+	sessionId: string,
+	params: { toolName: string; toolArgs: unknown; fallbackAdapter?: string },
+): GuardEvaluationResult {
+	const toolName = (params.toolName ?? "").trim();
+	if (!toolName) {
+		return { allowed: true, denyReason: null, firedMessages: [] };
+	}
+	const argsJson = serializeToolArgs(params.toolArgs);
+	const toolCandidates = resolveToolNameCandidates(toolName, params.toolArgs);
+	return evaluateGuardsOnly(
+		db,
+		sessionId,
+		toolName,
+		toolCandidates,
+		argsJson,
+		[],
+		{
+			skipAudit: true,
+			fallbackAdapter: params.fallbackAdapter ?? "antigravity",
+		},
+	);
+}
+
+function serializeToolArgs(toolArgs: unknown): string {
+	if (typeof toolArgs === "string") return toolArgs;
+	if (toolArgs !== null && typeof toolArgs === "object") {
+		return JSON.stringify(toolArgs);
+	}
+	return "{}";
+}
+
+/**
+ * 主动运动门禁（纯本地零网络同步版）：
+ * 1. 先触发匹配本次调用的 `tool_call` 传感器；
+ * 2. 检查 `tool_guards` 守卫规则，任一匹配守卫未通电即物理拦截并返回缺前置/抑制源原因。
+ */
+export function guardTool(
+	db: DatabaseSync,
+	sessionId: string,
+	params: { toolName: string; toolArgs: unknown },
+): GuardEvaluationResult {
+	const toolName = (params.toolName ?? "").trim();
+	if (!toolName) {
+		return { allowed: true, denyReason: null, firedMessages: [] };
+	}
+
+	const argsJson = serializeToolArgs(params.toolArgs);
+	const toolCandidates = resolveToolNameCandidates(toolName, params.toolArgs);
+	const firedMessages = sense(db, sessionId, {
+		eventType: "tool_call",
+		text: argsJson,
+		toolName,
+		toolArgs: params.toolArgs,
+	});
+
+	return evaluateGuardsOnly(
+		db,
+		sessionId,
+		toolName,
+		toolCandidates,
+		argsJson,
+		firedMessages,
+	);
+}
+
+/**
+ * 支持 `tool_call` Jev 语义复筛的异步主动运动门禁（`PreToolUse` 主入口）：
+ * - 未配置 Jev 或超时自动降级按正则求值，不阻断正常放行；
+ * - 自动对 `call_mcp_tool` 派生跨宿主标准 MCP 工具名进行 `sensor_hooks` / `tool_guards` 匹配。
+ */
+export async function guardToolAsync(
+	db: DatabaseSync,
+	sessionId: string,
+	params: { toolName: string; toolArgs: unknown },
+	options: SenseAsyncOptions = {},
+): Promise<GuardEvaluationResult> {
+	const toolName = (params.toolName ?? "").trim();
+	if (!toolName) {
+		return { allowed: true, denyReason: null, firedMessages: [] };
+	}
+
+	const argsJson = serializeToolArgs(params.toolArgs);
+	const toolCandidates = resolveToolNameCandidates(toolName, params.toolArgs);
+	const firedMessages = await senseAsync(
+		db,
+		sessionId,
+		{
+			eventType: "tool_call",
+			text: argsJson,
+			toolName,
+			toolArgs: params.toolArgs,
+		},
+		{
+			...options,
+			timeoutMs: options.timeoutMs ?? 1500,
+		},
+	);
+
+	return evaluateGuardsOnly(
+		db,
+		sessionId,
+		toolName,
+		toolCandidates,
+		argsJson,
+		firedMessages,
+	);
 }
 
 /** 按节点 ID、主名或别名查询该节点的当前局部电路状态。 */

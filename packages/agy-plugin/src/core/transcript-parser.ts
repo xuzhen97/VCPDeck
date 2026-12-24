@@ -21,6 +21,8 @@ export interface AgyHookInput {
 	lastUserInput?: string;
 	terminationReason?: string;
 	invocationNum?: number;
+	source?: string;
+	reset?: boolean;
 	isSubagent?: boolean;
 	subagentType?: string;
 	parentConversationId?: string;
@@ -346,6 +348,7 @@ export function isSubagentSession(params: {
 	const env = params.processEnv ?? process.env;
 	const convId = (
 		hookInput.conversationId ||
+		hookInput.conversation_id ||
 		env.ANTIGRAVITY_CONVERSATION_ID ||
 		""
 	).trim();
@@ -385,7 +388,11 @@ export function isSubagentSession(params: {
 	const origin = inspectTranscriptOrigin(params.transcriptPath ?? "");
 	if (origin.hasSubagentMessage && !origin.hasUserInput) return true;
 
-	if (params.isSessionStart && !confirmedTopLevel) {
+	const isCompactOrClear =
+		hookInput.source === "compact" ||
+		hookInput.source === "clear" ||
+		Boolean(hookInput.reset);
+	if (params.isSessionStart && !confirmedTopLevel && !isCompactOrClear) {
 		const rawInput = (hookInput.lastUserInput || "").trim();
 		if (!rawInput && !origin.hasUserInput) return true;
 	}

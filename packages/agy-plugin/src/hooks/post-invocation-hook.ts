@@ -213,7 +213,10 @@ export async function runPostInvocation(
 
 	let db: ReturnType<typeof openRulesDatabase> | null = null;
 	try {
-		db = openRulesDatabase(remote.rulesDbPath);
+		db = openRulesDatabase(remote.rulesDbPath, {
+			fastOpen: true,
+			skipCleanup: true,
+		});
 		syncSession(db, convId, "antigravity");
 		if (!modelText) return {};
 		const fired = await senseAsync(

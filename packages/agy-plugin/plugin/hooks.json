@@ -21,7 +21,7 @@
           {
             "type": "command",
             "command": "node ./dist/pre-tool-use-hook.cjs",
-            "timeout": 5
+            "timeout": 6
           }
         ]
       }

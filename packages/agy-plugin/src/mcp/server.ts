@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { join, resolve, dirname } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import * as readline from "node:readline";
 import type { VcpDeckClient } from "@vcpdeck/sdk";
 import type {
@@ -23,8 +23,8 @@ import {
 } from "../core/env-client.js";
 import {
 	resolvePluginLocalClient,
-	savePluginSelfClientBinding,
 	type StudioLocalClientSnapshot,
+	savePluginSelfClientBinding,
 } from "../core/local-client.js";
 import {
 	appendToolCallRecord,
@@ -32,39 +32,65 @@ import {
 	deleteTopic,
 	formatAgentTitle,
 	getToolCallRecordById,
+	getTopicById,
 	listToolCallRecords,
 	listTopicsByAgent,
 	loadCachedAgents,
+	loadSessionState,
 	loadSettings,
-	saveCachedAgents,
-	saveSettings,
 	type StudioSettings,
 	type StudioTopic,
+	saveCachedAgents,
+	saveSessionState,
+	saveSettings,
 	updateTopic,
 	upsertCachedAgent,
 	upsertTopic,
 } from "../core/studio-store.js";
 import { clampText, matchBinding } from "../core/transcript-parser.js";
 import {
+	buildHoronManualPointerNotice,
+	buildVcpPersonaPriorityNotice,
+	filterHoronLoginOutput,
+} from "../horon/boot-filter.js";
+import {
+	compileConcept,
+	formatCompileResult,
+	formatLocalCircuitOverlay,
+	parseCompileCliArgs,
+} from "../horon/compiler.js";
+import {
 	type HoronBootPolicy,
 	resolveHoronRemote,
 	saveHoronCredentials,
 	summarizeHoronCredentials,
 } from "../horon/credentials.js";
-import { compileTarget, HoronEvaluator } from "../horon/evaluator.js";
+import { compileTarget, HoronEvaluator, syncSession } from "../horon/evaluator.js";
+import {
+	markHoronLoginCacheStale,
+	readHoronLoginCache,
+	writeHoronLoginCache,
+} from "../horon/login-cache.js";
 import {
 	refreshHoronRules,
 	runHoronCli,
 	syncRulesIfNeeded,
 } from "../horon/remote-client.js";
 import {
+	appendAuditRow,
 	isNodeSqliteAvailable,
 	openRulesDatabase,
 	readLocalRulesVersion,
 	rulesDatabaseExists,
 } from "../horon/rules-db.js";
+import { installHoronStarterCircuits } from "../horon/starter-circuits.js";
 
-const SERVER_INFO = { name: "vcpdeck-studio", version: "0.36.4" };
+declare const __VCPDECK_STUDIO_VERSION__: string | undefined;
+const STUDIO_VERSION =
+	typeof __VCPDECK_STUDIO_VERSION__ === "string"
+		? __VCPDECK_STUDIO_VERSION__
+		: "0.45.1";
+const SERVER_INFO = { name: "vcpdeck-studio", version: STUDIO_VERSION };
 const PROTOCOL_VERSION = "2024-11-05";
 const APP_URI = "ui://vcpdeck-studio/app.html";
 
@@ -90,6 +116,24 @@ interface McpToolDef {
 	description: string;
 	inputSchema: Record<string, unknown>;
 	_meta?: Record<string, unknown>;
+}
+
+const HORON_MUTATING_COMMANDS = new Set([
+	"create_concept",
+	"update",
+	"set",
+	"add",
+	"delete",
+	"create_tag",
+	"delete_tag",
+	"place",
+	"cut",
+	"batch",
+]);
+
+/** MCP 单次工具调用请求上下文（携带从 `_meta` 提取的宿主会话归属）。 */
+export interface McpToolCallContext {
+	conversationId?: string;
 }
 
 const APP_ONLY_META = { ui: { visibility: ["app"] } };
@@ -301,7 +345,10 @@ const TOOLS: McpToolDef[] = [
 			properties: {
 				skipHealth: { type: "boolean" },
 				setDefaultUserName: { type: "string" },
-				horonAction: { type: "string", enum: ["get", "save", "sync"] },
+				horonAction: {
+					type: "string",
+					enum: ["get", "save", "sync", "install-starter"],
+				},
 				horonSessionId: { type: "string" },
 				horonConfig: {
 					type: "object",
@@ -672,9 +719,23 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 		);
 	};
 
+	const resolveHoronSessionId = (
+		explicitSessionId?: string,
+		callCtx?: McpToolCallContext,
+	): string => {
+		const explicit = (explicitSessionId || "").trim();
+		if (explicit) return explicit;
+		const fromMeta = (callCtx?.conversationId || "").trim();
+		if (fromMeta) return fromMeta;
+		const fromEnv = (processEnv.ANTIGRAVITY_CONVERSATION_ID || "").trim();
+		if (fromEnv) return fromEnv;
+		return "devonly";
+	};
+
 	const handleToolCall = async (
 		name: string,
 		args: Record<string, unknown>,
+		callCtx?: McpToolCallContext,
 	): Promise<McpToolResult> => {
 		const startedAt = Date.now();
 		if (name === "vcp_open_agents_panel") {
@@ -696,9 +757,7 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 		const buildHoronSnapshot = (sessionIdInput?: string) => {
 			const summary = summarizeHoronCredentials({ dataDir, processEnv });
 			const remote = resolveHoronRemote({ dataDir, processEnv });
-			const sessionId =
-				(sessionIdInput || processEnv.ANTIGRAVITY_CONVERSATION_ID || "").trim() ||
-				"devonly";
+			const sessionId = resolveHoronSessionId(sessionIdInput, callCtx);
 			const sqliteAvailable = isNodeSqliteAvailable();
 			let dbExists = Boolean(
 				remote && sqliteAvailable && rulesDatabaseExists(remote.rulesDbPath),
@@ -706,6 +765,9 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 			let dbError: string | null = null;
 			const localVersion = remote
 				? readLocalRulesVersion(remote.versionPath)
+				: null;
+			const loginCache = remote
+				? readHoronLoginCache(remote.loginCachePath)
 				: null;
 
 			let counts = {
@@ -829,6 +891,9 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 				dbExists,
 				...(dbError ? { dbError } : {}),
 				localVersion,
+				loginCached: Boolean(loginCache),
+				loginCacheSavedAt: loginCache?.savedAt ?? null,
+				loginCacheStale: Boolean(loginCache?.stale),
 				counts,
 				guards,
 				activeSensors,
@@ -891,6 +956,43 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 				structuredContent: {
 					...snap,
 					syncResult: syncRes,
+				},
+			};
+		};
+
+		const executeHoronStarterInstall = async (
+			sessionIdInput?: string,
+		): Promise<McpToolResult> => {
+			const remote = resolveHoronRemote({ dataDir, processEnv });
+			if (!remote) {
+				return {
+					isError: true,
+					content: [{ type: "text", text: "Horon 未启用或未配置 Remote Key。" }],
+				};
+			}
+			const sessionId = resolveHoronSessionId(sessionIdInput, callCtx);
+			const installRes = await installHoronStarterCircuits(remote, sessionId, {
+				fetchImpl: deps.horonFetch,
+			});
+			const snap = buildHoronSnapshot(sessionId);
+			const createdText =
+				installRes.created.length > 0
+					? `新建 ${installRes.created.length} 个节点（${installRes.created.join("、")}）`
+					: "种子节点均已存在";
+			const skippedText =
+				installRes.skipped.length > 0
+					? `，跳过已存在 ${installRes.skipped.length} 个`
+					: "";
+			return {
+				content: [
+					{
+						type: "text",
+						text: `种子自检电路装配完成：${createdText}${skippedText}。`,
+					},
+				],
+				structuredContent: {
+					...snap,
+					starterInstallResult: installRes,
 				},
 			};
 		};
@@ -961,17 +1063,156 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 					content: [{ type: "text", text: "Missing Horon CLI args." }],
 				};
 			}
-			const sessionId =
-				(typeof args.sessionId === "string" ? args.sessionId.trim() : "") ||
-				(processEnv.ANTIGRAVITY_CONVERSATION_ID || "").trim() ||
-				"devonly";
+			const sessionId = resolveHoronSessionId(
+				typeof args.sessionId === "string" ? args.sessionId : undefined,
+				callCtx,
+			);
 			const batchText =
 				typeof args.batchText === "string" ? args.batchText : undefined;
+			const cmd = cliArgs[0] ?? "";
+
+			// 对齐上游 _LOCAL_COMMANDS_IN_REMOTE_MODE：compile / reset 必须在本机 rules.db 当前会话求值，
+			// 因为云端库不含本机 turn/session 传感器实时电位与 CHAIN 步进状态。
+			if (cmd === "compile" || cmd === "reset") {
+				if (cliArgs.includes("--help") || cliArgs.includes("-h")) {
+					const helpText =
+						cmd === "compile"
+							? 'usage: compile --target <concept> [--assume <sensor1> <sensor2> ...]\n\n在本机 rules.db 当前会话上执行零副作用 SAVEPOINT 逆向诊断，列出缺失前置、活跃抑制源与完整依赖树。'
+							: "usage: reset\n\n重置本机 rules.db 当前会话的临时传感器（turn/session）、CHAIN 步进进度与待发通知（保留 permanent 客观事实）。";
+					return {
+						content: [{ type: "text", text: helpText }],
+						structuredContent: { ok: true, local: true, sessionId, output: helpText },
+					};
+				}
+				if (!isNodeSqliteAvailable()) {
+					return {
+						isError: true,
+						content: [
+							{
+								type: "text",
+								text: `Local Horon '${cmd}' requires Node.js >= 22.5 (node:sqlite).`,
+							},
+						],
+					};
+				}
+				try {
+					if (!rulesDatabaseExists(remote.rulesDbPath)) {
+						await syncRulesIfNeeded(remote, null, {
+							fetchImpl: deps.horonFetch,
+						});
+					}
+					let db: ReturnType<typeof openRulesDatabase> | null = null;
+					try {
+						db = openRulesDatabase(remote.rulesDbPath, {
+							fastOpen: true,
+							skipCleanup: true,
+						});
+						if (sessionId !== "devonly") {
+							syncSession(db, sessionId, "antigravity");
+						}
+						if (cmd === "compile") {
+							const parsed = parseCompileCliArgs(cliArgs);
+							const compiled = compileConcept(db, sessionId, parsed);
+							const text = formatCompileResult(compiled);
+							db.close();
+							db = null;
+							appendAuditRow(remote.rulesDbPath, {
+								sessionId,
+								command: "compile",
+								conceptName: compiled.target,
+								subAction: compiled.status,
+								success: 1,
+							});
+							recordAuditCall({
+								toolName: name,
+								agentName: "Horon",
+								command: "compile",
+								summary: clampText(cliArgs.join(" "), 80),
+								args: { args: cliArgs, sessionId, local: true },
+								startedAt,
+								status: "success",
+								resultPreview: text,
+							});
+							return {
+								content: [{ type: "text", text }],
+								structuredContent: {
+									ok: true,
+									local: true,
+									sessionId,
+									output: text,
+									compileResult: compiled,
+								},
+							};
+						}
+						// reset：严格对齐上游 cli.py，不接受任何额外参数，防止误把整个会话状态清空
+						if (cliArgs.length > 1) {
+							throw new Error(
+								`reset takes no arguments, got: ${cliArgs.slice(1).join(" ")}.`,
+							);
+						}
+						new HoronEvaluator(db, sessionId).resetSession();
+						db.close();
+						db = null;
+						appendAuditRow(remote.rulesDbPath, {
+							sessionId,
+							command: "reset",
+							subAction: "session",
+							success: 1,
+						});
+						const resetText = `已重置本地会话 \`${sessionId}\` 的 Horon 临时传感器、CHAIN 进度与待发通知（permanent 客观事实保留）。`;
+						recordAuditCall({
+							toolName: name,
+							agentName: "Horon",
+							command: "reset",
+							summary: `reset ${sessionId}`,
+							args: { args: cliArgs, sessionId, local: true },
+							startedAt,
+							status: "success",
+							resultPreview: resetText,
+						});
+						return {
+							content: [{ type: "text", text: resetText }],
+							structuredContent: {
+								ok: true,
+								local: true,
+								sessionId,
+								output: resetText,
+							},
+						};
+					} finally {
+						db?.close();
+					}
+				} catch (err) {
+					const msg = err instanceof Error ? err.message : String(err);
+					recordAuditCall({
+						toolName: name,
+						agentName: "Horon",
+						command: cmd,
+						summary: clampText(cliArgs.join(" "), 80),
+						args: { args: cliArgs, sessionId, local: true },
+						startedAt,
+						status: "failure",
+						resultPreview: "",
+						errorMessage: msg,
+					});
+					return {
+						isError: true,
+						content: [{ type: "text", text: msg }],
+					};
+				}
+			}
+
+			// 远程 login 自动补传 --without-manual（--help/-h 不改写，也不触发缓存或人设过滤）
+			const isHelpCmd = cliArgs.includes("--help") || cliArgs.includes("-h");
+			const effectiveArgs =
+				cmd === "login" && !isHelpCmd && !cliArgs.includes("--without-manual")
+					? [...cliArgs, "--without-manual"]
+					: cliArgs;
 
 			try {
 				const cliRes = await runHoronCli(
 					remote,
-					{ args: cliArgs, batchText, sessionId },
+					{ args: effectiveArgs, batchText, sessionId },
 					{ fetchImpl: deps.horonFetch },
 				);
 				let rulesSynced = false;
@@ -987,15 +1228,80 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 						/* 规则同步失败不阻断 CLI 结果返回 */
 					}
 				}
+
+				let finalOutput = cliRes.ok ? cliRes.output || "(ok)" : cliRes.error || "Horon CLI failed.";
+				if (cliRes.ok) {
+					if (cmd === "login" && !isHelpCmd && cliRes.output.trim()) {
+						// 本地缓存保留原始完整输出（中立会话与 VCP 会话共用，展示时按会话归属动态过滤）
+						writeHoronLoginCache(remote.loginCachePath, {
+							output: cliRes.output,
+							rulesVersion: cliRes.rulesVersion,
+							stale: false,
+						});
+						if (sessionId && sessionId !== "devonly") {
+							const st = loadSessionState(sessionId, dataDir);
+							saveSessionState(
+								sessionId,
+								{ ...st, horonLoginInjectedAt: Date.now() },
+								dataDir,
+							);
+						}
+						// 多窗口防串台：存在真实会话 ID 时严格按该会话登记的 VCP 角色判定（不回退全局 activeAgent）
+						const sessionOwnerAgent =
+							sessionId && sessionId !== "devonly"
+								? (getTopicById(sessionId, dataDir)?.agentName?.trim() ?? "")
+								: loadSettings(dataDir).activeAgent.trim();
+						let renderedLogin = cliRes.output.trimEnd();
+						if (sessionOwnerAgent && remote.bootPolicy !== "full") {
+							// 显式调用 login 时即使设为 circuit-only 也仅跳过 persona 标签，防止旧人设串台同时保留非人设工作记忆
+							const filtered = filterHoronLoginOutput(cliRes.output, {
+								vcpAgentName: sessionOwnerAgent,
+								bootPolicy: "skip-persona-tagged",
+							});
+							const body =
+								filtered.text ||
+								"(所有 Horon boot 节点均带 persona 标签，已按 VCP 人设主权规则跳过。)";
+							renderedLogin = `${buildVcpPersonaPriorityNotice(sessionOwnerAgent)}\n\n${body}`;
+						}
+						finalOutput = cliArgs.includes("--without-manual")
+							? renderedLogin
+							: `${renderedLogin}\n\n${buildHoronManualPointerNotice()}`;
+					} else if (!isHelpCmd && HORON_MUTATING_COMMANDS.has(cmd)) {
+						markHoronLoginCacheStale(remote.loginCachePath);
+					} else if (
+						cmd === "read_concept" &&
+						!isHelpCmd &&
+						isNodeSqliteAvailable() &&
+						rulesDatabaseExists(remote.rulesDbPath)
+					) {
+						let db: ReturnType<typeof openRulesDatabase> | null = null;
+						try {
+							db = openRulesDatabase(remote.rulesDbPath, { readOnly: true });
+							const overlay = formatLocalCircuitOverlay(
+								db,
+								sessionId,
+								cliArgs.slice(1),
+							);
+							if (overlay) {
+								finalOutput = `${finalOutput.trimEnd()}${overlay}`;
+							}
+						} catch {
+							/* 非阻塞本地电位附注 */
+						} finally {
+							db?.close();
+						}
+					}
+				}
+
 				recordAuditCall({
 					toolName: name,
 					agentName: "Horon",
-					command: cliArgs[0] ?? "cli",
+					command: cmd || "cli",
 					summary: clampText(cliArgs.join(" "), 80),
 					args: { args: cliArgs, sessionId },
 					startedAt,
 					status: cliRes.ok ? "success" : "failure",
-					resultPreview: cliRes.ok ? cliRes.output : cliRes.error,
+					resultPreview: cliRes.ok ? finalOutput : cliRes.error,
 					errorMessage: cliRes.ok ? undefined : cliRes.error,
 				});
 				return {
@@ -1003,13 +1309,13 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 					content: [
 						{
 							type: "text",
-							text: cliRes.ok
-								? cliRes.output || "(ok)"
-								: cliRes.error || "Horon CLI failed.",
+							text: finalOutput,
 						},
 					],
 					structuredContent: {
 						...cliRes,
+						output: cliRes.ok ? finalOutput : cliRes.output,
+						sessionId,
 						rulesSynced,
 					},
 				};
@@ -1261,6 +1567,9 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 			}
 			if (horonAction === "sync") {
 				return await executeHoronRulesSync(horonSessionId);
+			}
+			if (horonAction === "install-starter") {
+				return await executeHoronStarterInstall(horonSessionId);
 			}
 			const state = await buildFullState(!args.skipHealth);
 			return {
@@ -1787,8 +2096,25 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 					params?.arguments && typeof params.arguments === "object"
 						? (params.arguments as Record<string, unknown>)
 						: {};
+				const meta =
+					params?._meta && typeof params._meta === "object"
+						? (params._meta as Record<string, unknown>)
+						: undefined;
+				const metaConvId =
+					typeof meta?.["antigravity.google/conversation_id"] === "string" &&
+					meta["antigravity.google/conversation_id"].trim()
+						? meta["antigravity.google/conversation_id"].trim()
+						: typeof meta?.conversationId === "string" &&
+								meta.conversationId.trim()
+							? meta.conversationId.trim()
+							: typeof meta?.conversation_id === "string" &&
+									meta.conversation_id.trim()
+								? meta.conversation_id.trim()
+								: undefined;
 				try {
-					const result = await handleToolCall(toolName, toolArgs);
+					const result = await handleToolCall(toolName, toolArgs, {
+						conversationId: metaConvId,
+					});
 					return { jsonrpc: "2.0", id, result };
 				} catch (toolErr) {
 					return {

@@ -32,21 +32,28 @@ import {
 	upsertTopic,
 } from "../core/studio-store.js";
 import {
+	type AgyHookInput,
+	isSubagentSession,
+	resolveConversationAgentName,
+} from "../core/transcript-parser.js";
+import {
+	buildHoronManualPointerNotice,
+	buildHoronWakeupReminder,
 	buildVcpPersonaPriorityNotice,
 	filterHoronLoginOutput,
 } from "../horon/boot-filter.js";
 import { resolveHoronRemote } from "../horon/credentials.js";
 import { syncSession, wrapHarnessMessage } from "../horon/evaluator.js";
+import {
+	readHoronLoginCache,
+	writeHoronLoginCache,
+} from "../horon/login-cache.js";
 import { runHoronCli, syncRulesIfNeeded } from "../horon/remote-client.js";
 import {
 	isNodeSqliteAvailable,
 	openRulesDatabase,
 	rulesDatabaseExists,
 } from "../horon/rules-db.js";
-import {
-	type AgyHookInput,
-	isSubagentSession,
-} from "../core/transcript-parser.js";
 
 /** `SessionStart` 可注入依赖（便于单元测试，不依赖真实网络或文件系统默认路径）。 */
 export interface SessionStartDeps {
@@ -72,9 +79,7 @@ export async function runSessionStart(
 	const dataDir = deps.dataDir;
 	const hookInput = deps.hookInput ?? (await readHookStdin(300));
 	const settings = loadSettings(dataDir);
-	const activeName = settings.activeAgent.trim();
 	const horonRemote = resolveHoronRemote({ dataDir, processEnv: env });
-	if (!activeName && !horonRemote) return {};
 
 	const convId = (
 		hookInput.conversationId ||
@@ -83,6 +88,28 @@ export async function runSessionStart(
 		""
 	).trim();
 	const transcriptPath = (hookInput.transcriptPath || "").trim();
+	const isCompactReset =
+		hookInput.source === "compact" ||
+		hookInput.source === "clear" ||
+		Boolean(hookInput.reset);
+
+	// 多窗口防串台：
+	// - 上下文压缩/清空（compact/clear/reset）属于已有会话延续，严格按本会话既有归属恢复（中立会话保持中立，绝不回退全局 activeAgent）；
+	// - 非压缩时若本会话在 topics.json、输入标签或 transcript 中已有绑定，同样优先沿用既有归属；
+	// - 仅全新会话才读取全局 settings.activeAgent。
+	const boundAgentName = convId
+		? resolveConversationAgentName({
+				conversationId: convId,
+				lastUserInput: hookInput.lastUserInput ?? "",
+				transcriptPath,
+				dataDir,
+			}).trim()
+		: "";
+	const activeName = isCompactReset
+		? boundAgentName
+		: boundAgentName || settings.activeAgent.trim();
+
+	if (!activeName && !horonRemote) return {};
 
 	const convMeta = convId
 		? await (deps.getConvMeta
@@ -234,38 +261,73 @@ export async function runSessionStart(
 	const horonTask = async (): Promise<{
 		readyNotice: string;
 		rawLoginOutput: string;
+		loginFromCache: boolean;
+		needsManualLogin: boolean;
 	}> => {
 		if (!horonRemote || !isNodeSqliteAvailable()) {
-			return { readyNotice: "", rawLoginOutput: "" };
+			return {
+				readyNotice: "",
+				rawLoginOutput: "",
+				loginFromCache: false,
+				needsManualLogin: false,
+			};
 		}
 
 		let rawLoginOutput = "";
+		let loginFromCache = false;
+		let needsManualLogin = false;
 		let expectedVersion: string | null = null;
 		const needBootLogin =
 			!activeName || horonRemote.bootPolicy !== "circuit-only";
 
-		// 短超时（1500ms）轻量对齐：失败或超时静默沿用本地 rules.db（fail-open）
+		// 4500ms 窗口（与 vcpTask 并行，仍在 8.5s watchdog 内）：
+		// 1) 云端 login 成功 -> 写入本地热缓存并注入；
+		// 2) 云端超时/失败 -> 优先降级注入本地缓存；
+		// 3) 本地无缓存 -> 注入一次性唤醒提醒，引导模型首轮先调 horon_cli(["login"])。
 		try {
 			if (needBootLogin) {
 				const cliRes = await runHoronCli(
 					horonRemote,
 					{
-						args: ["login"],
+						args: ["login", "--without-manual"],
 						sessionId: convId || "session-start",
 					},
-					{ timeoutMs: 1500, fetchImpl: deps.horonFetch },
+					{ timeoutMs: 4500, fetchImpl: deps.horonFetch },
 				);
-				if (cliRes.ok) {
+				if (cliRes.ok && cliRes.output.trim()) {
 					rawLoginOutput = cliRes.output;
+					writeHoronLoginCache(horonRemote.loginCachePath, {
+						output: cliRes.output,
+						rulesVersion: cliRes.rulesVersion,
+						stale: false,
+					});
 				}
 				expectedVersion = cliRes.rulesVersion;
 			}
 			await syncRulesIfNeeded(horonRemote, expectedVersion, {
-				timeoutMs: 1500,
+				timeoutMs: 3000,
 				fetchImpl: deps.horonFetch,
 			});
 		} catch {
-			/* fail-open：沿用本地 rules.db 缓存 */
+			/* fail-open：降级使用本地缓存与 rules.db */
+		}
+
+		if (needBootLogin && !rawLoginOutput) {
+			const cached = readHoronLoginCache(horonRemote.loginCachePath);
+			if (cached?.output) {
+				rawLoginOutput = cached.output;
+				loginFromCache = true;
+			} else {
+				needsManualLogin = true;
+			}
+		}
+
+		if (isCompactReset && convId) {
+			const st = loadSessionState(convId, dataDir);
+			if (st.horonLoginInjectedAt) {
+				const { horonLoginInjectedAt: _dropped, ...rest } = st;
+				saveSessionState(convId, rest, dataDir);
+			}
 		}
 
 		let readyNotice = "";
@@ -273,7 +335,9 @@ export async function runSessionStart(
 			let db: ReturnType<typeof openRulesDatabase> | null = null;
 			try {
 				db = openRulesDatabase(horonRemote.rulesDbPath);
-				const msg = syncSession(db, convId, "antigravity");
+				const msg = syncSession(db, convId, "antigravity", {
+					reset: isCompactReset,
+				});
 				if (msg) readyNotice = wrapHarnessMessage([msg]);
 			} catch {
 				/* rules.db 损坏或锁死时降级，绝不拖垮 VCP 人设注入 */
@@ -282,7 +346,12 @@ export async function runSessionStart(
 			}
 		}
 
-		return { readyNotice, rawLoginOutput };
+		return {
+			readyNotice,
+			rawLoginOutput,
+			loginFromCache,
+			needsManualLogin,
+		};
 	};
 
 	const [vcpRes, horonRes] = await Promise.all([vcpTask(), horonTask()]);
@@ -296,12 +365,37 @@ export async function runSessionStart(
 			vcpAgentName: vcpRes.agent?.name ?? null,
 			bootPolicy: horonRemote.bootPolicy,
 		});
-		const horonSections = [horonRes.readyNotice, filtered.text].filter(Boolean);
+		const loginBody = filtered.text
+			? [
+					horonRes.loginFromCache
+						? `[Horon 启动记忆 · 本地缓存降级]\n${filtered.text}`
+						: filtered.text,
+					buildHoronManualPointerNotice(),
+				].join("\n\n")
+			: "";
+		const wakeupNotice =
+			!loginBody && horonRes.needsManualLogin
+				? buildHoronWakeupReminder()
+				: "";
+		const horonSections = [
+			horonRes.readyNotice,
+			loginBody,
+			wakeupNotice,
+		].filter(Boolean);
 		if (horonSections.length > 0) {
 			if (vcpRes.agent?.name) {
 				parts.push(buildVcpPersonaPriorityNotice(vcpRes.agent.name));
 			}
 			parts.push(horonSections.join("\n\n"));
+		}
+
+		if (convId && (loginBody || horonRes.rawLoginOutput.trim())) {
+			const st = loadSessionState(convId, dataDir);
+			saveSessionState(
+				convId,
+				{ ...st, horonLoginInjectedAt: Date.now() },
+				dataDir,
+			);
 		}
 	}
 
