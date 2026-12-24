@@ -7,7 +7,8 @@
   "scripts": {
     "build": "tsc && node scripts/bundle.mjs",
     "test": "vitest run",
-    "install:local": "node scripts/install-local.mjs"
+    "install:local": "node scripts/install-local.mjs",
+    "pack:installer": "node scripts/pack-installer.mjs"
   },
   "dependencies": {
     "@vcpdeck/sdk": "workspace:*",
