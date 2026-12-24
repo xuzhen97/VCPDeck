@@ -103,13 +103,24 @@ export async function withTimeout<T>(
 	}
 }
 
+/** 仅供同进程 HTTP 桥接复用的认证上下文（严禁写入日志或返回 UI）。 */
+export interface DeckAuthContext {
+	server: string;
+	headers: Record<string, string>;
+	summary: DeckEnvSummary;
+}
+
 /**
- * 复用 VCPDeck CLI 配置体系构造已认证 SDK 客户端：
+ * 复用 VCPDeck CLI 配置体系构造已认证 SDK 客户端与同进程 HTTP 认证头：
  * 优先级 `VCPDECK_URL + VCPDECK_TOKEN` → `VCPDECK_ENVIRONMENT` → `.vcpdeck.json` → 全局默认环境。
  */
-export async function resolveDeckClient(
+export async function resolveDeckAuthContext(
 	options: ResolveDeckClientOptions = {},
-): Promise<{ client: VcpDeckClient; summary: DeckEnvSummary }> {
+): Promise<{
+	client: VcpDeckClient;
+	summary: DeckEnvSummary;
+	auth: DeckAuthContext;
+}> {
 	const processEnv = options.processEnv ?? process.env;
 	const cwd = options.cwd ?? process.cwd();
 	const globalConfigPath =
@@ -119,17 +130,23 @@ export async function resolveDeckClient(
 	const directToken = processEnv.VCPDECK_TOKEN?.trim();
 	if (directUrl && directToken) {
 		const server = normalizeOrigin(directUrl);
+		const summary: DeckEnvSummary = {
+			name: "direct-env",
+			server,
+			authType: "bearer",
+			maskedCredential: maskCredential(directToken),
+			source: "VCPDECK_URL + VCPDECK_TOKEN",
+		};
 		return {
 			client: new VcpDeckClient({
 				baseUrl: server,
 				auth: { type: "bearer", token: directToken },
 			}),
-			summary: {
-				name: "direct-env",
+			summary,
+			auth: {
 				server,
-				authType: "bearer",
-				maskedCredential: maskCredential(directToken),
-				source: "VCPDECK_URL + VCPDECK_TOKEN",
+				headers: { Authorization: `Bearer ${directToken}` },
+				summary,
 			},
 		};
 	}
@@ -172,20 +189,26 @@ export async function resolveDeckClient(
 	if (targetEnv.auth.type === "bearer") {
 		const token = targetEnv.auth.token.trim();
 		if (!token) throw new Error(`环境 ${envName} 缺少 Bearer Token`);
+		const summary: DeckEnvSummary = {
+			name: envName,
+			server,
+			authType: "bearer",
+			maskedCredential: maskCredential(token),
+			source,
+			...(targetEnv.selfClientId?.trim()
+				? { selfClientId: targetEnv.selfClientId.trim() }
+				: {}),
+		};
 		return {
 			client: new VcpDeckClient({
 				baseUrl: server,
 				auth: { type: "bearer", token },
 			}),
-			summary: {
-				name: envName,
+			summary,
+			auth: {
 				server,
-				authType: "bearer",
-				maskedCredential: maskCredential(token),
-				source,
-				...(targetEnv.selfClientId?.trim()
-					? { selfClientId: targetEnv.selfClientId.trim() }
-					: {}),
+				headers: { Authorization: `Bearer ${token}` },
+				summary,
 			},
 		};
 	}
@@ -204,20 +227,36 @@ export async function resolveDeckClient(
 		username: targetEnv.auth.username,
 		password,
 	});
+	const summary: DeckEnvSummary = {
+		name: envName,
+		server,
+		authType: "password",
+		maskedCredential: targetEnv.auth.username,
+		source,
+		...(targetEnv.selfClientId?.trim()
+			? { selfClientId: targetEnv.selfClientId.trim() }
+			: {}),
+	};
 	return {
 		client: new VcpDeckClient({
 			baseUrl: server,
 			auth: { type: "cookie", cookie },
 		}),
-		summary: {
-			name: envName,
+		summary,
+		auth: {
 			server,
-			authType: "password",
-			maskedCredential: targetEnv.auth.username,
-			source,
-			...(targetEnv.selfClientId?.trim()
-				? { selfClientId: targetEnv.selfClientId.trim() }
-				: {}),
+			headers: { Cookie: cookie },
+			summary,
 		},
 	};
+}
+
+/**
+ * 复用 VCPDeck CLI 配置体系构造已认证 SDK 客户端。
+ */
+export async function resolveDeckClient(
+	options: ResolveDeckClientOptions = {},
+): Promise<{ client: VcpDeckClient; summary: DeckEnvSummary }> {
+	const { client, summary } = await resolveDeckAuthContext(options);
+	return { client, summary };
 }

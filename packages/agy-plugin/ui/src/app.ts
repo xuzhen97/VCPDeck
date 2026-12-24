@@ -81,6 +81,7 @@ interface StudioUiState {
 	} | null;
 	localClient: LocalClientUiState | null;
 	agents: AgentItem[];
+	mcpBridge?: McpBridgeUiSnapshot;
 	topicCategories: Array<{ id: string; name: string; color: string }>;
 	topicCounts: Record<string, { active: number; total: number }>;
 	topics: TopicItem[];
@@ -109,9 +110,83 @@ let state: StudioUiState = {
 	topics: [],
 };
 
-let activeTab: "topics" | "profile" | "horon" | "tcr" = "topics";
+let activeTab: "topics" | "profile" | "horon" | "mcp" | "tcr" = "topics";
 let demoMaskMode = false;
 let caps: Record<string, unknown> = {};
+
+interface McpBridgeUiSnapshot {
+	mcpGatewayEnabled: boolean;
+	mcpGatewayProfile: string;
+	pfLocalEnabled: boolean;
+	pfToolCount: number;
+	pfEndpoint: {
+		baseUrl: string;
+		source: string;
+		hasToken: boolean;
+	};
+	conflicts: {
+		configPath: string;
+		exists: boolean;
+		duplicateGatewayServers: string[];
+		duplicatePfServers: string[];
+	};
+	gatewayProbe: {
+		ok: boolean;
+		profile: string;
+		server?: string;
+		toolCount: number;
+		fallback: boolean;
+		error?: string;
+	} | null;
+	pfProbe: {
+		ok: boolean;
+		baseUrl: string;
+		source: string;
+		hasToken: boolean;
+		detail?: Record<string, unknown>;
+		error?: string;
+	} | null;
+}
+
+const mcpBridgeState: {
+	loading: boolean;
+	loadedOnce: boolean;
+	saving: boolean;
+	probing: boolean;
+	error: string;
+	data: McpBridgeUiSnapshot | null;
+} = {
+	loading: false,
+	loadedOnce: false,
+	saving: false,
+	probing: false,
+	error: "",
+	data: null,
+};
+
+function parseMcpBridgeResponse(res: unknown): McpBridgeUiSnapshot | null {
+	if (!res || typeof res !== "object") return null;
+	const rec = res as {
+		structuredContent?: unknown;
+		content?: Array<{ type?: string; text?: string }>;
+	};
+	const sc = rec.structuredContent as Partial<McpBridgeUiSnapshot> | undefined;
+	if (sc && typeof sc.mcpGatewayEnabled === "boolean") {
+		return sc as McpBridgeUiSnapshot;
+	}
+	const text = rec.content?.find((c) => typeof c?.text === "string")?.text;
+	if (text && text.trim().startsWith("{")) {
+		try {
+			const parsed = JSON.parse(text) as Partial<McpBridgeUiSnapshot>;
+			if (parsed && typeof parsed.mcpGatewayEnabled === "boolean") {
+				return parsed as McpBridgeUiSnapshot;
+			}
+		} catch {
+			/* ignore */
+		}
+	}
+	return null;
+}
 
 interface HoronUiState {
 	loading: boolean;
@@ -421,11 +496,232 @@ function renderMain() {
 		renderHoronTab(root);
 		return;
 	}
+	if (activeTab === "mcp") {
+		renderMcpBridgeTab(root);
+		return;
+	}
 	if (activeTab === "tcr") {
 		renderTcrTab(root);
 		return;
 	}
 	renderTopicsTab(root);
+}
+
+async function loadMcpBridgeState(probe = false) {
+	if (probe) mcpBridgeState.probing = true;
+	else mcpBridgeState.loading = true;
+	mcpBridgeState.error = "";
+	if (activeTab === "mcp") renderMain();
+	try {
+		const res = await Promise.race([
+			app.callServerTool({
+				name: "vcpdeck_studio_get_state",
+				arguments: { skipHealth: true, mcpBridgeAction: probe ? "probe" : "get" },
+			}),
+			new Promise<never>((_, reject) =>
+				setTimeout(() => reject(new Error("请求超时（8s），请重试或重启窗口")), 8000),
+			),
+		]);
+		const parsed = parseMcpBridgeResponse(res);
+		if (parsed) {
+			mcpBridgeState.data = parsed;
+			mcpBridgeState.loadedOnce = true;
+			mcpBridgeState.error = "";
+			if (probe) showToast("已完成 MCP 集成端点探测", "ok", 1800);
+		} else {
+			const rawText = (
+				res as { content?: Array<{ text?: string }>; isError?: boolean }
+			)?.content?.[0]?.text;
+			mcpBridgeState.error = rawText
+				? `返回格式异常：${rawText.slice(0, 160)}`
+				: "服务端未返回 MCP 集成状态（请重启 Antigravity 使新版插件进程生效）";
+		}
+	} catch (err) {
+		mcpBridgeState.error = String(err);
+		showToast(`读取 MCP 集成状态失败：${String(err)}`, "err");
+	} finally {
+		mcpBridgeState.loading = false;
+		mcpBridgeState.probing = false;
+		if (activeTab === "mcp") renderMain();
+	}
+}
+
+async function saveMcpBridgeConfig(patch: {
+	mcpGatewayEnabled?: boolean;
+	mcpGatewayProfile?: string;
+	pfLocalEnabled?: boolean;
+}) {
+	mcpBridgeState.saving = true;
+	if (activeTab === "mcp") renderMain();
+	try {
+		const res = await app.callServerTool({
+			name: "vcpdeck_studio_get_state",
+			arguments: { skipHealth: true, mcpBridgeAction: "save", mcpBridgeConfig: patch },
+		});
+		const parsed = parseMcpBridgeResponse(res);
+		if (parsed) {
+			mcpBridgeState.data = parsed;
+			mcpBridgeState.loadedOnce = true;
+			mcpBridgeState.error = "";
+		}
+		showToast(
+			"已保存并通知宿主刷新工具列表（若宿主缓存旧列表，重连 MCP 或重启窗口即可生效）",
+			"ok",
+			3800,
+		);
+	} catch (err) {
+		showToast(`保存 MCP 集成配置失败：${String(err)}`, "err");
+	} finally {
+		mcpBridgeState.saving = false;
+		if (activeTab === "mcp") renderMain();
+	}
+}
+
+function renderMcpBridgeTab(root: HTMLElement) {
+	const d = mcpBridgeState.data ?? state.mcpBridge ?? null;
+	if (!d) {
+		root.innerHTML = `<div class="card">
+      <div class="card-head">
+        <span class="card-title">MCP 集成</span>
+        <button id="mcpRetryBtn" type="button" ${mcpBridgeState.loading ? "disabled" : ""}>${
+					mcpBridgeState.loading ? "加载中…" : "↻ 重新加载"
+				}</button>
+      </div>
+      <div style="color:${mcpBridgeState.error ? "var(--err)" : "var(--fg-2)"};font-size:12px;">${escapeHtml(
+				mcpBridgeState.error ||
+					(mcpBridgeState.loading
+						? "正在加载 MCP 集成状态…"
+						: "尚未获取到 MCP 集成状态，请点击右上角重新加载。"),
+			)}</div>
+    </div>`;
+		const retryBtn = $("mcpRetryBtn");
+		if (retryBtn) retryBtn.onclick = () => void loadMcpBridgeState(false);
+		return;
+	}
+
+	const dupList = [
+		...(d.mcpGatewayEnabled ? d.conflicts.duplicateGatewayServers : []),
+		...(d.pfLocalEnabled ? d.conflicts.duplicatePfServers : []),
+	];
+	const conflictHtml =
+		dupList.length > 0
+			? `<div class="warn-banner">
+        <strong>⚠ 检测到全局 mcp_config.json 存在重复配置</strong>
+        <div>重复条目：<code>${escapeHtml(dupList.join(", "))}</code></div>
+        <div style="color:var(--fg-2);">建议从 <code>${escapeHtml(d.conflicts.configPath)}</code> 中移除上述条目，避免同名工具重复加载。</div>
+      </div>`
+			: "";
+
+	const gwBadge = !d.mcpGatewayEnabled
+		? `<span class="tag">已关闭</span>`
+		: d.gatewayProbe
+			? d.gatewayProbe.ok
+				? `<span class="tag ok">在线 · ${d.gatewayProbe.toolCount} 工具</span>`
+				: `<span class="tag err">离线/异常</span>`
+			: `<span class="tag ok">已开启</span>`;
+
+	const pfBadge = !d.pfLocalEnabled
+		? `<span class="tag">已关闭</span>`
+		: d.pfProbe
+			? d.pfProbe.ok
+				? `<span class="tag ok">在线 · ${d.pfToolCount} 工具</span>`
+				: `<span class="tag err">未连接</span>`
+			: d.pfEndpoint.hasToken
+				? `<span class="tag ok">已开启 · ${d.pfToolCount} 工具</span>`
+				: `<span class="tag warn">缺少本机 Token</span>`;
+
+	root.innerHTML = `
+    ${conflictHtml}
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">内嵌 MCP 能力统一开关</span>
+        <button id="mcpProbeBtn" type="button" ${mcpBridgeState.probing ? "disabled" : ""}>${
+					mcpBridgeState.probing ? "探测中…" : "↻ 探测连通"
+				}</button>
+      </div>
+      <div style="color:var(--fg-2);font-size:11.5px;">
+        由 <code>vcpdeck-studio</code> 自动复用本机 VCPDeck 环境凭据统一桥接，无需单独维护全局 <code>mcp_config.json</code>。
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">🌐 VCPDeck MCP 网关</span>
+        ${gwBadge}
+      </div>
+      <div class="switch-row">
+        <label for="mcpGatewayToggle">
+          <input id="mcpGatewayToggle" type="checkbox" ${d.mcpGatewayEnabled ? "checked" : ""} ${
+						mcpBridgeState.saving ? "disabled" : ""
+					} />
+          启用网关工具（mcp_list_catalog / mcp_search_tools / mcp_describe_tools / mcp_call_tool）
+        </label>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <span style="font-size:11.5px;color:var(--fg-2);white-space:nowrap;">Profile：</span>
+        <input id="mcpGatewayProfileInput" type="text" value="${escapeHtml(d.mcpGatewayProfile)}" placeholder="default" />
+        <button id="mcpGatewayProfileSaveBtn" type="button" class="btn-primary" style="white-space:nowrap;" ${
+					mcpBridgeState.saving ? "disabled" : ""
+				}>保存</button>
+      </div>
+      ${
+				d.gatewayProbe && !d.gatewayProbe.ok && d.mcpGatewayEnabled
+					? `<div style="color:var(--err);font-size:11.5px;">探测失败：${escapeHtml(d.gatewayProbe.error || "未知错误")}</div>`
+					: ""
+			}
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">🛠 ProjectForge 本机工具 (pf_*)</span>
+        ${pfBadge}
+      </div>
+      <div class="switch-row">
+        <label for="pfLocalToggle">
+          <input id="pfLocalToggle" type="checkbox" ${d.pfLocalEnabled ? "checked" : ""} ${
+						mcpBridgeState.saving ? "disabled" : ""
+					} />
+          启用本机直连 ProjectForge（${d.pfToolCount} 个 pf_* 工具 + 开发指南）
+        </label>
+      </div>
+      <div class="tag-row">
+        <span class="tag">端点：${escapeHtml(d.pfEndpoint.baseUrl)}</span>
+        <span class="tag">来源：${escapeHtml(d.pfEndpoint.source)}</span>
+        <span class="tag ${d.pfEndpoint.hasToken ? "ok" : "warn"}">${
+					d.pfEndpoint.hasToken ? "Token 已就绪" : "未检测到 Token"
+				}</span>
+      </div>
+      ${
+				d.pfProbe && !d.pfProbe.ok && d.pfLocalEnabled
+					? `<div style="color:var(--err);font-size:11.5px;">探测失败：${escapeHtml(d.pfProbe.error || "本机 Client 未启动或未开启 ProjectForge")}</div>`
+					: ""
+			}
+    </div>
+  `;
+
+	const probeBtn = $("mcpProbeBtn");
+	if (probeBtn) probeBtn.onclick = () => void loadMcpBridgeState(true);
+
+	const gwToggle = $("mcpGatewayToggle") as HTMLInputElement | null;
+	if (gwToggle) {
+		gwToggle.onchange = () =>
+			void saveMcpBridgeConfig({ mcpGatewayEnabled: gwToggle.checked });
+	}
+
+	const pfToggle = $("pfLocalToggle") as HTMLInputElement | null;
+	if (pfToggle) {
+		pfToggle.onchange = () =>
+			void saveMcpBridgeConfig({ pfLocalEnabled: pfToggle.checked });
+	}
+
+	const profileSaveBtn = $("mcpGatewayProfileSaveBtn");
+	if (profileSaveBtn) {
+		profileSaveBtn.onclick = () => {
+			const input = $("mcpGatewayProfileInput") as HTMLInputElement | null;
+			const nextProfile = input?.value.trim() || "default";
+			void saveMcpBridgeConfig({ mcpGatewayProfile: nextProfile });
+		};
+	}
 }
 
 function renderTopicsTab(root: HTMLElement) {
@@ -1103,6 +1399,7 @@ async function activateAgent(agentName: string) {
 			};
 		} else if (!agentName && !horonState.loadedOnce) {
 			void loadHoronState();
+	void loadMcpBridgeState(false);
 		}
 		if (caps.updateModelContext) {
 			const ctxBlock = typeof sc.contextBlock === "string" ? sc.contextBlock : "";
@@ -1128,7 +1425,7 @@ async function activateAgent(agentName: string) {
 }
 
 function switchTab(
-	tab: "topics" | "profile" | "horon" | "tcr",
+	tab: "topics" | "profile" | "horon" | "mcp" | "tcr",
 	options: { skipReload?: boolean } = {},
 ) {
 	activeTab = tab;
@@ -1141,6 +1438,7 @@ function switchTab(
 	if (!options.skipReload) {
 		if (activeTab === "tcr") void loadToolCalls();
 		if (activeTab === "horon") void loadHoronState();
+		if (activeTab === "mcp") void loadMcpBridgeState(false);
 	}
 	renderMain();
 }
@@ -1156,6 +1454,11 @@ async function refreshState() {
 		const sc = res?.structuredContent as StudioUiState | undefined;
 		if (sc && Array.isArray(sc.agents)) {
 			state = sc;
+			if (sc.mcpBridge) {
+				mcpBridgeState.data = sc.mcpBridge;
+				mcpBridgeState.loadedOnce = true;
+				mcpBridgeState.error = "";
+			}
 			renderAll();
 			if (state.activeAgent) void loadOneRing(true);
 			void loadToolCalls();
@@ -1186,6 +1489,11 @@ app.ontoolresult = (result) => {
 	const sc = result?.structuredContent as StudioUiState | undefined;
 	if (sc && Array.isArray(sc.agents)) {
 		state = sc;
+		if (sc.mcpBridge) {
+			mcpBridgeState.data = sc.mcpBridge;
+			mcpBridgeState.loadedOnce = true;
+			mcpBridgeState.error = "";
+		}
 		renderAll();
 		if (appConnected) {
 			if (state.activeAgent && oneRingState.loadedFor !== state.activeAgent) {
@@ -1210,7 +1518,7 @@ if (tabBar) {
 			"button[data-tab]",
 		);
 		if (!btn?.dataset.tab) return;
-		switchTab(btn.dataset.tab as "topics" | "profile" | "horon" | "tcr");
+		switchTab(btn.dataset.tab as "topics" | "profile" | "horon" | "mcp" | "tcr");
 	};
 }
 
@@ -1246,6 +1554,7 @@ if (refreshBtn) refreshBtn.onclick = () => void refreshState();
 		void loadToolCalls();
 	}
 	void loadHoronState();
+	void loadMcpBridgeState(false);
 })().catch((err) => {
 	showToast(`初始化失败：${String(err)}`, "err");
 });

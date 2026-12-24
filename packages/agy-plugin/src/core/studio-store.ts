@@ -32,11 +32,27 @@ const SENSITIVE_KEY_RE =
 	/(?:token|secret|password|passwd|apikey|api_key|authorization|cookie|credential)/i;
 const MAX_TOOL_CALL_LOG_LINES = 500;
 
-/** 插件本地设置（全局默认激活角色、用户名与界面偏好）。 */
+/** 合法 MCP 网关 Profile slug 正则。 */
+const MCP_GATEWAY_PROFILE_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+
+/** 规范化 MCP 网关 Profile slug，非法时回落为 `"default"`。 */
+export function normalizeMcpGatewayProfile(raw: unknown): string {
+	if (typeof raw !== "string") return "default";
+	const trimmed = raw.trim();
+	return MCP_GATEWAY_PROFILE_RE.test(trimmed) ? trimmed : "default";
+}
+
+/** 插件本地设置（全局默认激活角色、用户名、界面偏好与内嵌 MCP 开关）。 */
 export interface StudioSettings {
 	activeAgent: string;
 	defaultUserName: string;
 	accentByAgent: Record<string, string>;
+	/** 是否内嵌暴露 VCPDeck MCP 网关工具（默认 true）。 */
+	mcpGatewayEnabled: boolean;
+	/** VCPDeck MCP 网关挂载的 Profile slug（默认 "default"）。 */
+	mcpGatewayProfile: string;
+	/** 是否内嵌暴露本机 ProjectForge (`pf_*`) 工具（默认 true）。 */
+	pfLocalEnabled: boolean;
 }
 
 /** 单条本地 VCP 话题台账。 */
@@ -131,6 +147,9 @@ export function loadSettings(dataDir?: string): StudioSettings {
 			raw.accentByAgent && typeof raw.accentByAgent === "object"
 				? raw.accentByAgent
 				: {},
+		mcpGatewayEnabled: raw.mcpGatewayEnabled !== false,
+		mcpGatewayProfile: normalizeMcpGatewayProfile(raw.mcpGatewayProfile),
+		pfLocalEnabled: raw.pfLocalEnabled !== false,
 	};
 }
 

@@ -787,14 +787,14 @@ var require_update = __commonJS({
       "artifacts",
       "layout"
     ];
-    function isSafeReleaseFilePath(path2) {
-      if (typeof path2 !== "string" || path2.length === 0)
+    function isSafeReleaseFilePath(path) {
+      if (typeof path !== "string" || path.length === 0)
         return false;
-      if (path2.includes("\0") || path2.includes("\\"))
+      if (path.includes("\0") || path.includes("\\"))
         return false;
-      if (path2.startsWith("/") || /^[A-Za-z]:/.test(path2))
+      if (path.startsWith("/") || /^[A-Za-z]:/.test(path))
         return false;
-      return path2.split("/").every((segment) => segment.length > 0 && segment !== "." && segment !== "..");
+      return path.split("/").every((segment) => segment.length > 0 && segment !== "." && segment !== "..");
     }
     function canonicalReleaseManifestJson(manifest) {
       const ordered = {};
@@ -2731,9 +2731,9 @@ var require_projectforge = __commonJS({
     exports2.parseProjectForgeProjectSummary = parseProjectForgeProjectSummary;
     exports2.parseProjectForgeProjectsSync = parseProjectForgeProjectsSync;
     exports2.validateProjectForgeLocalToken = validateProjectForgeLocalToken2;
-    exports2.parseProjectForgeLocalAuthSyncPayload = parseProjectForgeLocalAuthSyncPayload2;
+    exports2.parseProjectForgeLocalAuthSyncPayload = parseProjectForgeLocalAuthSyncPayload;
     exports2.parseProjectForgeLocalAuthSetInput = parseProjectForgeLocalAuthSetInput;
-    exports2.parseProjectForgeLocalEndpointPointer = parseProjectForgeLocalEndpointPointer2;
+    exports2.parseProjectForgeLocalEndpointPointer = parseProjectForgeLocalEndpointPointer;
     exports2.parseProjectForgeLocalInvokeRequest = parseProjectForgeLocalInvokeRequest;
     exports2.PROJECTFORGE_CAPABILITY = "projectforge";
     exports2.PROJECTFORGE_PROTOCOL_VERSION = 1;
@@ -3176,7 +3176,7 @@ var require_projectforge = __commonJS({
       }
       return trimmed;
     }
-    function parseProjectForgeLocalAuthSyncPayload2(value2) {
+    function parseProjectForgeLocalAuthSyncPayload(value2) {
       if (!isRecord3(value2)) {
         throw new ProjectForgeProtocolError("pf:local-auth-sync \u5FC5\u987B\u4E3A\u5BF9\u8C61");
       }
@@ -3205,7 +3205,7 @@ var require_projectforge = __commonJS({
       }
       return { token: validateProjectForgeLocalToken2(value2.token) };
     }
-    function parseProjectForgeLocalEndpointPointer2(value2) {
+    function parseProjectForgeLocalEndpointPointer(value2) {
       if (!isRecord3(value2)) {
         throw new ProjectForgeProtocolError("local-endpoint \u5FC5\u987B\u4E3A\u5BF9\u8C61");
       }
@@ -9276,12 +9276,12 @@ function createFilesApi(client, jobs) {
     roots: async (clientId, signal) => (await run2({ clientId, type: "file.roots", payload: {} }, signal)).roots,
     /** 获取根目录列表、常用快捷入口与 Client 真实执行身份摘要。 */
     rootsInfo: (clientId, signal) => run2({ clientId, type: "file.roots", payload: {} }, signal),
-    list: (clientId, rootDir, path2, signal) => run2({ clientId, type: "file.list", payload: { rootDir, path: path2 } }, signal),
-    stat: (clientId, rootDir, path2, signal) => run2({ clientId, type: "file.stat", payload: { rootDir, path: path2 } }, signal),
-    readText: (clientId, rootDir, path2, maxBytes = import_shared.FILE_TEXT_MAX_BYTES, signal) => run2({
+    list: (clientId, rootDir, path, signal) => run2({ clientId, type: "file.list", payload: { rootDir, path } }, signal),
+    stat: (clientId, rootDir, path, signal) => run2({ clientId, type: "file.stat", payload: { rootDir, path } }, signal),
+    readText: (clientId, rootDir, path, maxBytes = import_shared.FILE_TEXT_MAX_BYTES, signal) => run2({
       clientId,
       type: "file.readText",
-      payload: { rootDir, path: path2, maxBytes }
+      payload: { rootDir, path, maxBytes }
     }, signal),
     /** 分段/尾查只读接口，用于大日志文件秒开与翻页。 */
     readRange: (clientId, payload, signal) => run2({
@@ -9457,7 +9457,7 @@ function createJobsApi(client) {
   };
 }
 function sleep(ms, signal) {
-  return new Promise((resolve3, reject) => {
+  return new Promise((resolve2, reject) => {
     if (signal?.aborted) {
       reject(new DOMException("Aborted", "AbortError"));
       return;
@@ -9468,7 +9468,7 @@ function sleep(ms, signal) {
     };
     const timer = setTimeout(() => {
       signal?.removeEventListener("abort", onAbort);
-      resolve3();
+      resolve2();
     }, ms);
     signal?.addEventListener("abort", onAbort, { once: true });
   });
@@ -10322,8 +10322,8 @@ var init_client = __esm({
         return this.baseUrl;
       }
       /** 发起 JSON REST 请求并归一化失败响应。 */
-      async request(method, path2, body, signal) {
-        const result = await this.requestRaw(method, path2, {
+      async request(method, path, body, signal) {
+        const result = await this.requestRaw(method, path, {
           body: body === void 0 ? void 0 : JSON.stringify(body),
           headers: body === void 0 ? void 0 : { "Content-Type": "application/json" },
           signal
@@ -10331,8 +10331,8 @@ var init_client = __esm({
         return result.data;
       }
       /** 发起原始 body 请求，同时返回响应头供 Node.js 会话等协议使用。 */
-      async requestRaw(method, path2, options = {}) {
-        const response = await this.performFetch(method, path2, options);
+      async requestRaw(method, path, options = {}) {
+        const response = await this.performFetch(method, path, options);
         const text = await response.text();
         const parsed = text ? parseJson(text) : void 0;
         if (!response.ok) {
@@ -10341,8 +10341,8 @@ var init_client = __esm({
         return { data: parsed, response };
       }
       /** 发起二进制下载请求；失败时仍按 VCPDeck JSON 错误体归一化抛出。 */
-      async requestBinary(method, path2, options = {}) {
-        const response = await this.performFetch(method, path2, options);
+      async requestBinary(method, path, options = {}) {
+        const response = await this.performFetch(method, path, options);
         if (!response.ok) {
           const text = await response.text().catch(() => "");
           const parsed = text ? parseJson(text) : void 0;
@@ -10351,7 +10351,7 @@ var init_client = __esm({
         const buffer = await response.arrayBuffer();
         return { data: new Uint8Array(buffer), response };
       }
-      async performFetch(method, path2, options) {
+      async performFetch(method, path, options) {
         const headers = { ...options.headers };
         if (this.options.auth.type === "bearer") {
           headers.Authorization = `Bearer ${this.options.auth.token}`;
@@ -10359,7 +10359,7 @@ var init_client = __esm({
           headers.Cookie = this.options.auth.cookie;
         }
         try {
-          return await this.fetcher(`${this.baseUrl}${path2}`, {
+          return await this.fetcher(`${this.baseUrl}${path}`, {
             method,
             signal: options.signal,
             credentials: this.options.auth.type === "cookie" ? "include" : void 0,
@@ -10523,12 +10523,12 @@ function parseProjectConfig(value2) {
   assertEnvironmentName(root.environment);
   return { version: 1, environment: root.environment };
 }
-async function loadCliConfig(path2, options = {}) {
-  const value2 = await readJson(path2, options.required ?? false);
+async function loadCliConfig(path, options = {}) {
+  const value2 = await readJson(path, options.required ?? false);
   return value2 === void 0 ? { version: CLI_CONFIG_VERSION, environments: {} } : parseCliConfig(value2);
 }
-async function loadProjectConfig(path2) {
-  const value2 = await readJson(path2, true);
+async function loadProjectConfig(path) {
+  const value2 = await readJson(path, true);
   return parseProjectConfig(value2);
 }
 async function localProjectConfigTarget(cwd) {
@@ -10547,13 +10547,13 @@ async function localProjectConfigTarget(cwd) {
     directory = parent;
   }
 }
-async function saveCliConfig(path2, config) {
+async function saveCliConfig(path, config) {
   const validated = parseCliConfig(config);
-  await writeJsonAtomic(path2, validated, true);
+  await writeJsonAtomic(path, validated, true);
 }
-async function saveProjectConfig(path2, config) {
+async function saveProjectConfig(path, config) {
   const validated = parseProjectConfig(config);
-  await writeJsonAtomic(path2, validated, false);
+  await writeJsonAtomic(path, validated, false);
 }
 async function findProjectConfig(cwd) {
   let directory = (0, import_node_path.resolve)(cwd);
@@ -10627,25 +10627,25 @@ function assertOnlyKeys(record, allowed, label) {
   if (unknown.length)
     throw new Error(`${label} \u542B\u672A\u77E5\u5B57\u6BB5: ${unknown.join(", ")}`);
 }
-async function readJson(path2, required) {
+async function readJson(path, required) {
   let text;
   try {
-    text = await (0, import_promises.readFile)(path2, "utf8");
+    text = await (0, import_promises.readFile)(path, "utf8");
   } catch (error) {
     if (isErrno(error, "ENOENT") && !required)
       return void 0;
     if (isErrno(error, "ENOENT"))
-      throw new Error(`\u914D\u7F6E\u6587\u4EF6\u4E0D\u5B58\u5728: ${path2}`);
+      throw new Error(`\u914D\u7F6E\u6587\u4EF6\u4E0D\u5B58\u5728: ${path}`);
     throw error;
   }
   try {
     return JSON.parse(text);
   } catch {
-    throw new Error(`\u914D\u7F6E\u6587\u4EF6\u4E0D\u662F\u6709\u6548 JSON: ${path2}`);
+    throw new Error(`\u914D\u7F6E\u6587\u4EF6\u4E0D\u662F\u6709\u6548 JSON: ${path}`);
   }
 }
-async function writeJsonAtomic(path2, value2, privateFile) {
-  const directory = (0, import_node_path.dirname)(path2);
+async function writeJsonAtomic(path, value2, privateFile) {
+  const directory = (0, import_node_path.dirname)(path);
   await (0, import_promises.mkdir)(directory, { recursive: true, mode: privateFile ? 448 : 493 });
   if (privateFile && process.platform !== "win32")
     await (0, import_promises.chmod)(directory, 448);
@@ -10658,9 +10658,9 @@ async function writeJsonAtomic(path2, value2, privateFile) {
     });
     if (privateFile && process.platform !== "win32")
       await (0, import_promises.chmod)(tempPath, 384);
-    await (0, import_promises.rename)(tempPath, path2);
+    await (0, import_promises.rename)(tempPath, path);
     if (privateFile && process.platform !== "win32")
-      await (0, import_promises.chmod)(path2, 384);
+      await (0, import_promises.chmod)(path, 384);
   } finally {
     try {
       await (0, import_promises.rm)(tempPath, { force: true });
@@ -10668,9 +10668,9 @@ async function writeJsonAtomic(path2, value2, privateFile) {
     }
   }
 }
-async function exists(path2) {
+async function exists(path) {
   try {
-    await (0, import_promises.access)(path2, import_node_fs.constants.F_OK);
+    await (0, import_promises.access)(path, import_node_fs.constants.F_OK);
     return true;
   } catch {
     return false;
@@ -11531,7 +11531,7 @@ function isTransientReadError(error) {
   return error instanceof Error && error.name === "AbortError";
 }
 function sleep2(ms) {
-  return new Promise((resolve3) => setTimeout(resolve3, ms));
+  return new Promise((resolve2) => setTimeout(resolve2, ms));
 }
 function formatTable(rows, columns) {
   const widths = columns.map((column) => Math.max(column.length, ...rows.map((row) => row[column].length)));
@@ -17825,12 +17825,12 @@ function parse3(str) {
   uri.queryKey = queryKey(uri, uri["query"]);
   return uri;
 }
-function pathNames(obj, path2) {
-  const regx = /\/{2,9}/g, names = path2.replace(regx, "/").split("/");
-  if (path2.slice(0, 1) == "/" || path2.length === 0) {
+function pathNames(obj, path) {
+  const regx = /\/{2,9}/g, names = path.replace(regx, "/").split("/");
+  if (path.slice(0, 1) == "/" || path.length === 0) {
     names.splice(0, 1);
   }
-  if (path2.slice(-1) == "/") {
+  if (path.slice(-1) == "/") {
     names.splice(names.length - 1, 1);
   }
   return names;
@@ -18505,7 +18505,7 @@ var init_esm_debug = __esm({
 });
 
 // ../../node_modules/.pnpm/socket.io-client@4.8.3/node_modules/socket.io-client/build/esm-debug/url.js
-function url(uri, path2 = "", loc) {
+function url(uri, path = "", loc) {
   let obj = uri;
   loc = loc || typeof location !== "undefined" && location;
   if (null == uri)
@@ -18539,7 +18539,7 @@ function url(uri, path2 = "", loc) {
   obj.path = obj.path || "/";
   const ipv6 = obj.host.indexOf(":") !== -1;
   const host = ipv6 ? "[" + obj.host + "]" : obj.host;
-  obj.id = obj.protocol + "://" + host + ":" + obj.port + path2;
+  obj.id = obj.protocol + "://" + host + ":" + obj.port + path;
   obj.href = obj.protocol + "://" + host + (loc && loc.port === obj.port ? "" : ":" + obj.port);
   return obj;
 }
@@ -19229,9 +19229,9 @@ var init_socket2 = __esm({
        * @return a Promise that will be fulfilled when the server acknowledges the event
        */
       emitWithAck(ev, ...args) {
-        return new Promise((resolve3, reject) => {
+        return new Promise((resolve2, reject) => {
           const fn = (arg1, arg2) => {
-            return arg1 ? reject(arg1) : resolve3(arg2);
+            return arg1 ? reject(arg1) : resolve2(arg2);
           };
           fn.withError = true;
           args.push(fn);
@@ -20217,8 +20217,8 @@ function lookup(uri, opts) {
   const parsed = url(uri, opts.path || "/socket.io");
   const source = parsed.source;
   const id = parsed.id;
-  const path2 = parsed.path;
-  const sameNamespace = cache[id] && path2 in cache[id]["nsps"];
+  const path = parsed.path;
+  const sameNamespace = cache[id] && path in cache[id]["nsps"];
   const newConnection = opts.forceNew || opts["force new connection"] || false === opts.multiplex || sameNamespace;
   let io;
   if (newConnection) {
@@ -21986,7 +21986,7 @@ async function resolveStdioTarget(options, context) {
                 paths: context.paths,
                 processEnv
               }),
-              new Promise((resolve3) => setTimeout(() => resolve3(null), 1500))
+              new Promise((resolve2) => setTimeout(() => resolve2(null), 1500))
             ]);
             return result && result.status === "resolved" && result.client ? result.client.clientId : void 0;
           } catch {
@@ -22154,7 +22154,7 @@ async function runMcpStdioBridge(argv, context = {}) {
   };
   const rl = (0, import_node_readline.createInterface)({ input: stdin, crlfDelay: Infinity });
   let chain = Promise.resolve();
-  await new Promise((resolve3) => {
+  await new Promise((resolve2) => {
     rl.on("line", (line) => {
       chain = chain.then(() => forwardLine(line));
     });
@@ -22167,7 +22167,7 @@ async function runMcpStdioBridge(argv, context = {}) {
           }).catch(() => {
           });
         }
-        resolve3();
+        resolve2();
       });
     });
   });
@@ -23083,724 +23083,180 @@ var init_proxies_command = __esm({
   }
 });
 
-// dist/projectforge-local-client.js
-function isPidAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    const code = error?.code;
-    return code === "EPERM";
-  }
-}
-function resolveLocalEndpointUrl(env = process.env, home = (0, import_node_os6.homedir)()) {
-  const override = env.VCPDECK_PF_LOCAL_URL?.trim();
-  if (override) {
-    return { baseUrl: override.replace(/\/+$/, ""), source: "env" };
-  }
-  const pointerPath = env.VCPDECK_PF_LOCAL_ENDPOINT_FILE?.trim() || (0, import_node_path6.join)(home, ".vcpdeck", "projectforge", "local-endpoint.json");
-  try {
-    const raw = JSON.parse((0, import_node_fs5.readFileSync)(pointerPath, "utf8"));
-    const pointer = (0, import_shared16.parseProjectForgeLocalEndpointPointer)(raw);
-    if (isPidAlive(pointer.pid)) {
+// ../shared/dist/projectforge-local-client.js
+var require_projectforge_local_client = __commonJS({
+  "../shared/dist/projectforge-local-client.js"(exports2) {
+    "use strict";
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.resolveLocalEndpointUrl = resolveLocalEndpointUrl2;
+    exports2.resolveLocalAuthToken = resolveLocalAuthToken2;
+    exports2.probeLocalProjectForge = probeLocalProjectForge2;
+    exports2.invokeLocalProjectForge = invokeLocalProjectForge2;
+    var node_fs_1 = require("node:fs");
+    var node_os_1 = require("node:os");
+    var node_path_1 = require("node:path");
+    var projectforge_js_1 = require_projectforge();
+    function isPidAlive(pid) {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (error) {
+        const code = error?.code;
+        return code === "EPERM";
+      }
+    }
+    function resolveLocalEndpointUrl2(env = process.env, home = (0, node_os_1.homedir)()) {
+      const override = env.VCPDECK_PF_LOCAL_URL?.trim();
+      if (override) {
+        return { baseUrl: override.replace(/\/+$/, ""), source: "env" };
+      }
+      const pointerPath = env.VCPDECK_PF_LOCAL_ENDPOINT_FILE?.trim() || (0, node_path_1.join)(home, ".vcpdeck", "projectforge", "local-endpoint.json");
+      try {
+        const raw = JSON.parse((0, node_fs_1.readFileSync)(pointerPath, "utf8"));
+        const pointer = (0, projectforge_js_1.parseProjectForgeLocalEndpointPointer)(raw);
+        if (isPidAlive(pointer.pid)) {
+          return {
+            baseUrl: `http://${pointer.host}:${pointer.port}`,
+            source: "pointer"
+          };
+        }
+      } catch {
+      }
       return {
-        baseUrl: `http://${pointer.host}:${pointer.port}`,
-        source: "pointer"
+        baseUrl: `http://127.0.0.1:${projectforge_js_1.PROJECTFORGE_LOCAL_DEFAULT_PORT}`,
+        source: "default"
       };
     }
-  } catch {
-  }
-  return {
-    baseUrl: `http://127.0.0.1:${import_shared16.PROJECTFORGE_LOCAL_DEFAULT_PORT}`,
-    source: "default"
-  };
-}
-function resolveLocalAuthToken(explicitToken, env = process.env, home = (0, import_node_os6.homedir)()) {
-  if (explicitToken?.trim())
-    return explicitToken.trim();
-  const envToken = env.VCPDECK_PF_LOCAL_TOKEN?.trim();
-  if (envToken)
-    return envToken;
-  const authFile = env.VCPDECK_PF_LOCAL_AUTH_FILE?.trim() || (0, import_node_path6.join)(home, ".vcpdeck", "projectforge", "local-auth.json");
-  try {
-    const raw = JSON.parse((0, import_node_fs5.readFileSync)(authFile, "utf8"));
-    return (0, import_shared16.parseProjectForgeLocalAuthSyncPayload)(raw).token;
-  } catch {
-    return null;
-  }
-}
-async function callLocalEndpoint(path2, init, options) {
-  const env = options.processEnv ?? process.env;
-  const home = options.homeDir ?? (0, import_node_os6.homedir)();
-  const baseUrl = options.baseUrl?.replace(/\/+$/, "") ?? resolveLocalEndpointUrl(env, home).baseUrl;
-  const token = resolveLocalAuthToken(options.token, env, home);
-  if (!token) {
-    throw new Error("\u672A\u627E\u5230\u672C\u673A ProjectForge \u8BA4\u8BC1 Token\uFF1A\u8BF7\u5148\u8FDE\u63A5\u8FC7 Server\uFF0C\u6216\u901A\u8FC7 --local-token / VCPDECK_PF_LOCAL_TOKEN \u6307\u5B9A");
-  }
-  const fetchImpl = options.fetch ?? fetch;
-  const timeoutMs = options.timeoutMs ?? 3e4;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetchImpl(`${baseUrl}${path2}`, {
-      ...init,
-      signal: controller.signal,
-      headers: {
-        ...init.headers ?? {},
-        Authorization: `Bearer ${token}`
+    function resolveLocalAuthToken2(explicitToken, env = process.env, home = (0, node_os_1.homedir)()) {
+      if (explicitToken?.trim())
+        return explicitToken.trim();
+      const envToken = env.VCPDECK_PF_LOCAL_TOKEN?.trim();
+      if (envToken)
+        return envToken;
+      const authFile = env.VCPDECK_PF_LOCAL_AUTH_FILE?.trim() || (0, node_path_1.join)(home, ".vcpdeck", "projectforge", "local-auth.json");
+      try {
+        const raw = JSON.parse((0, node_fs_1.readFileSync)(authFile, "utf8"));
+        return (0, projectforge_js_1.parseProjectForgeLocalAuthSyncPayload)(raw).token;
+      } catch {
+        return null;
       }
-    });
-    const json = await res.json().catch(() => null);
-    if (!res.ok || !json || json.ok === false) {
-      const msg = json?.error?.message || `\u672C\u673A ProjectForge \u8BF7\u6C42\u5931\u8D25 (HTTP ${res.status})`;
-      const code = json?.error?.code;
-      throw new Error(code ? `[${code}] ${msg}` : msg);
     }
-    return json.data !== void 0 ? json.data : json;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-async function probeLocalProjectForge(options = {}) {
-  return callLocalEndpoint("/health", { method: "GET" }, options);
-}
-async function invokeLocalProjectForge(command, params = {}, options = {}) {
-  return callLocalEndpoint("/pf/invoke", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      command,
-      params,
-      ...options.actorName ? { actorName: options.actorName } : {}
-    })
-  }, options);
-}
-var import_node_fs5, import_node_os6, import_node_path6, import_shared16;
-var init_projectforge_local_client = __esm({
-  "dist/projectforge-local-client.js"() {
-    "use strict";
-    import_node_fs5 = require("node:fs");
-    import_node_os6 = require("node:os");
-    import_node_path6 = require("node:path");
-    import_shared16 = __toESM(require_dist(), 1);
+    async function callLocalEndpoint(path, init, options) {
+      const env = options.processEnv ?? process.env;
+      const home = options.homeDir ?? (0, node_os_1.homedir)();
+      const baseUrl = options.baseUrl?.replace(/\/+$/, "") ?? resolveLocalEndpointUrl2(env, home).baseUrl;
+      const token = resolveLocalAuthToken2(options.token, env, home);
+      if (!token) {
+        throw new Error("\u672A\u627E\u5230\u672C\u673A ProjectForge \u8BA4\u8BC1 Token\uFF1A\u8BF7\u5148\u8FDE\u63A5\u8FC7 Server\uFF0C\u6216\u901A\u8FC7 --local-token / VCPDECK_PF_LOCAL_TOKEN \u6307\u5B9A");
+      }
+      const fetchImpl = options.fetch ?? fetch;
+      const timeoutMs = options.timeoutMs ?? 3e4;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const res = await fetchImpl(`${baseUrl}${path}`, {
+          ...init,
+          signal: controller.signal,
+          headers: {
+            ...init.headers ?? {},
+            Authorization: `Bearer ${token}`
+          }
+        });
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json || json.ok === false) {
+          const msg = json?.error?.message || `\u672C\u673A ProjectForge \u8BF7\u6C42\u5931\u8D25 (HTTP ${res.status})`;
+          const code = json?.error?.code;
+          throw new Error(code ? `[${code}] ${msg}` : msg);
+        }
+        return json.data !== void 0 ? json.data : json;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    async function probeLocalProjectForge2(options = {}) {
+      return callLocalEndpoint("/health", { method: "GET" }, options);
+    }
+    async function invokeLocalProjectForge2(command, params = {}, options = {}) {
+      return callLocalEndpoint("/pf/invoke", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          command,
+          params,
+          ...options.actorName ? { actorName: options.actorName } : {}
+        })
+      }, options);
+    }
   }
 });
 
-// dist/projectforge-local-mcp.js
-function objectSchema(properties, required = []) {
-  return {
-    type: "object",
-    properties,
-    required,
-    additionalProperties: false
-  };
-}
-function commandTool(command, description, properties = {}, required = [], readOnly = false) {
-  const name = `pf_${command.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()}`;
-  return {
-    name,
-    command,
-    description,
-    inputSchema: objectSchema({
-      ...properties,
-      ...signatureProp,
-      ...!readOnly && command !== "Bash" ? operationProp : {}
-    }, required),
-    annotations: {
-      readOnlyHint: readOnly,
-      destructiveHint: !readOnly,
-      idempotentHint: false,
-      openWorldHint: command === "EvalSymbol" || command === "Bash"
-    }
-  };
-}
-function hasOwnArg(args, key) {
-  return Object.hasOwn(args, key) && args[key] !== void 0;
-}
-function hasAnyArg(args, fields) {
-  return fields.some((field) => hasOwnArg(args, field));
-}
-function asObject(value2, field = "arguments") {
-  if (value2 === void 0)
-    return {};
-  if (typeof value2 !== "object" || value2 === null || Array.isArray(value2)) {
-    throw new Error(`${field} \u5FC5\u987B\u4E3A\u666E\u901A\u5BF9\u8C61`);
-  }
-  return value2;
-}
-function asRequiredString(value2, field) {
-  if (typeof value2 !== "string" || value2.trim().length === 0) {
-    throw new Error(`${field} \u5FC5\u987B\u4E3A\u975E\u7A7A\u5B57\u7B26\u4E32`);
-  }
-  return value2.trim();
-}
-function validateCommandToolArgs(tool, args) {
-  const schema = tool.inputSchema;
-  const allowedKeys = new Set(Object.keys(schema.properties ?? {}));
-  for (const key of Object.keys(args)) {
-    if (!allowedKeys.has(key)) {
-      throw new Error(`Invalid arguments for ${tool.name}: unknown field "${key}" (allowed: ${[...allowedKeys].join(", ")})`);
-    }
-  }
-  for (const req of schema.required ?? []) {
-    if (!hasOwnArg(args, req)) {
-      throw new Error(`Invalid arguments for ${tool.name}: missing required field "${req}"`);
-    }
-    if (typeof args[req] === "string" && args[req].trim().length === 0) {
-      throw new Error(`Invalid arguments for ${tool.name}: "${req}" must be a non-empty string`);
-    }
-  }
-  const deps = FIELD_DEPENDENCIES[tool.name];
-  if (deps) {
-    for (const [field, reqFields] of Object.entries(deps)) {
-      if (hasOwnArg(args, field)) {
-        const missing = reqFields.filter((req) => !hasOwnArg(args, req));
-        if (missing.length > 0) {
-          throw new Error(`Invalid arguments for ${tool.name}: /${field} requires ${missing.join(", ")}`);
-        }
-      }
-    }
-  }
-  switch (tool.name) {
-    case "pf_search_projects":
-      if (typeof args.workspace === "string" && /^all$/i.test(args.workspace)) {
-        throw new Error('Invalid arguments for pf_search_projects: /workspace must NOT be "all"');
-      }
-      break;
-    case "pf_update_todos": {
-      const hasAction = hasAnyArg(args, [
-        "add",
-        "done",
-        "doing",
-        "pending",
-        "blocked",
-        "remove"
-      ]) || hasOwnArg(args, "seq") && hasAnyArg(args, ["title", "note"]);
-      if (!hasAction) {
-        throw new Error("Invalid arguments for pf_update_todos: must specify add/done/doing/pending/blocked/remove or seq with title/note");
-      }
-      break;
-    }
-    case "pf_read_code":
-      if (!hasAnyArg(args, ["path", "paths", "glob"])) {
-        throw new Error("Invalid arguments for pf_read_code: must specify path, paths, or glob");
-      }
-      break;
-    case "pf_outline":
-      if (!hasAnyArg(args, ["path", "paths"])) {
-        throw new Error("Invalid arguments for pf_outline: must specify path or paths");
-      }
-      break;
-    case "pf_remove_file":
-      if (!hasAnyArg(args, ["path", "paths"])) {
-        throw new Error("Invalid arguments for pf_remove_file: must specify path or paths");
-      }
-      break;
-    case "pf_rollback": {
-      const count = ["batch", "toNode"].filter((field) => hasOwnArg(args, field)).length;
-      if (count !== 1) {
-        throw new Error("Invalid arguments for pf_rollback: must specify exactly one of batch or toNode");
-      }
-      break;
-    }
-    case "pf_get_node_diff": {
-      const count = ["node", "batch"].filter((field) => hasOwnArg(args, field)).length;
-      if (count !== 1) {
-        throw new Error("Invalid arguments for pf_get_node_diff: must specify exactly one of node or batch");
-      }
-      break;
-    }
-    case "pf_purge_projects":
-      if (args.confirm !== true) {
-        throw new Error("Invalid arguments for pf_purge_projects: confirm must be true");
-      }
-      break;
-    case "pf_eval_symbol": {
-      const hasSymbol = hasOwnArg(args, "symbol") || typeof args.path === "string" && /#.+/.test(args.path);
-      if (!hasSymbol) {
-        throw new Error("Invalid arguments for pf_eval_symbol: must specify symbol or path#symbol");
-      }
-      if (hasOwnArg(args, "args") && hasOwnArg(args, "setup")) {
-        throw new Error("Invalid arguments for pf_eval_symbol: args and setup are mutually exclusive");
-      }
-      if (typeof args.args === "string") {
-        let parsed = null;
-        try {
-          parsed = JSON.parse(args.args);
-        } catch {
-          parsed = null;
-        }
-        if (!Array.isArray(parsed)) {
-          throw new Error("Invalid arguments for pf_eval_symbol: /args JSON string must encode an array");
-        }
-      }
-      if (hasOwnArg(args, "kwargs")) {
-        let parsed = null;
-        if (typeof args.kwargs === "string") {
-          try {
-            parsed = JSON.parse(args.kwargs);
-          } catch {
-            parsed = null;
-          }
-        }
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          throw new Error("Invalid arguments for pf_eval_symbol: /kwargs must be a JSON object string");
-        }
-      }
-      break;
-    }
-    case "pf_edit_code": {
-      if (Array.isArray(args.files)) {
-        const forbidden = [
-          "path",
-          "edits",
-          "expectedHash",
-          ...TOP_LEVEL_STEP_KEYS
-        ].filter((key) => hasOwnArg(args, key));
-        if (forbidden.length > 0) {
-          throw new Error(`Invalid arguments for pf_edit_code: cannot mix files array with top-level single-file fields (${forbidden.join(", ")})`);
-        }
-        if (hasOwnArg(args, "mode") && args.mode !== "atomic") {
-          throw new Error('Invalid arguments for pf_edit_code: multi-file files batch requires mode="atomic"');
-        }
-        args.files.forEach((rawEntry, fileIdx) => {
-          if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) {
-            throw new Error(`Invalid arguments for pf_edit_code: /files/${fileIdx} must be an object`);
-          }
-          const entry = rawEntry;
-          if (Array.isArray(entry.edits)) {
-            const rawMixed = TOP_LEVEL_STEP_KEYS.filter((key) => hasOwnArg(entry, key));
-            const mixed = rawMixed.length === 1 && rawMixed[0] === "symbol" ? [] : rawMixed;
-            if (mixed.length > 0) {
-              throw new Error(`Invalid arguments for pf_edit_code: /files/${fileIdx} cannot mix edits array with step fields (${mixed.join(", ")})`);
-            }
-            entry.edits.forEach((item, idx) => {
-              if (!item || typeof item !== "object" || Array.isArray(item) || !hasAnyArg(item, STEP_LOCATOR_FIELDS)) {
-                throw new Error(`Invalid arguments for pf_edit_code: /files/${fileIdx}/edits/${idx} must specify one of ${STEP_LOCATOR_FIELDS.join(", ")}`);
-              }
-            });
-            return;
-          }
-          const entryHasSymbol = typeof entry.path === "string" && /#.+/.test(entry.path);
-          const entryHasStep = hasAnyArg(entry, STEP_LOCATOR_FIELDS) || entryHasSymbol && (hasOwnArg(entry, "content") || entry.op === "delete");
-          if (!entryHasStep) {
-            throw new Error(`Invalid arguments for pf_edit_code: /files/${fileIdx} must specify edits or a valid single-step locator`);
-          }
-        });
-        break;
-      }
-      if (typeof args.path !== "string" || !args.path.trim()) {
-        throw new Error("Invalid arguments for pf_edit_code: must specify path (single file) or files (multi-file atomic batch)");
-      }
-      if (Array.isArray(args.edits)) {
-        const rawMixed = TOP_LEVEL_STEP_KEYS.filter((key) => hasOwnArg(args, key));
-        const mixed = rawMixed.length === 1 && rawMixed[0] === "symbol" ? [] : rawMixed;
-        if (mixed.length > 0) {
-          throw new Error(`Invalid arguments for pf_edit_code: cannot mix edits array with top-level step fields (${mixed.join(", ")})`);
-        }
-        args.edits.forEach((item, idx) => {
-          if (!item || typeof item !== "object" || Array.isArray(item) || !hasAnyArg(item, STEP_LOCATOR_FIELDS)) {
-            throw new Error(`Invalid arguments for pf_edit_code: /edits/${idx} must specify one of ${STEP_LOCATOR_FIELDS.join(", ")}`);
-          }
-        });
-        break;
-      }
-      const hasPathSymbol = typeof args.path === "string" && /#.+/.test(args.path);
-      const hasTopStep = hasAnyArg(args, STEP_LOCATOR_FIELDS) || hasPathSymbol && (hasOwnArg(args, "content") || args.op === "delete");
-      if (!hasTopStep) {
-        throw new Error("Invalid arguments for pf_edit_code: must specify edits or a valid single-step locator");
-      }
-      break;
-    }
-    default:
-      break;
-  }
-}
-function resolveTransportTimeoutMs(command, args) {
-  const raw = args.timeoutMs;
-  if (typeof raw === "number" && Number.isInteger(raw) && raw > 0) {
-    return Math.min(18e4, Math.max(5e3, raw + 1e4));
-  }
-  if (command === "Bash" || command === "EvalSymbol") {
-    return 12e4;
-  }
-  return void 0;
-}
-function formatToolResult(result) {
-  const maybeContent = result?.content;
-  if (Array.isArray(maybeContent)) {
-    const texts = maybeContent.filter((item) => item?.type === "text" && typeof item.text === "string").map((item) => ({ type: "text", text: item.text }));
-    if (texts.length > 0)
-      return { content: texts };
-  }
-  return {
-    content: [{ type: "text", text: JSON.stringify(result, null, 2) }]
-  };
-}
-function normalizePathForCompare(rawPath) {
-  const resolved = path.resolve(rawPath).replace(/[\\/]+$/, "");
-  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
-}
-function sanitizeWorkspaceAlias(raw) {
-  const cleaned = raw.trim().replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "");
-  return (cleaned || "workspace").slice(0, 64);
-}
-function unwrapDetails(raw) {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw))
-    return null;
-  const obj = raw;
-  if (obj.details && typeof obj.details === "object" && !Array.isArray(obj.details)) {
-    return obj.details;
-  }
-  return obj;
-}
-function extractWorkspaces(raw) {
-  const obj = raw;
-  const list = Array.isArray(obj?.workspaces) ? obj.workspaces : Array.isArray(obj?.details?.workspaces) ? obj.details.workspaces : [];
-  return list.filter((w) => typeof w === "object" && w !== null && typeof w.id === "string" && typeof w.path === "string");
-}
-function extractProjects(raw) {
-  const obj = raw;
-  const list = Array.isArray(obj?.projects) ? obj.projects : Array.isArray(obj?.details?.projects) ? obj.details.projects : Array.isArray(obj?.data) ? obj.data : Array.isArray(obj?.details?.data) ? obj.details.data : [];
-  return list.filter((p) => typeof p === "object" && p !== null);
-}
-function extractCreatedProject(raw) {
-  const obj = raw;
-  const candidate = obj?.project ?? obj?.details?.project ?? unwrapDetails(raw);
-  if (candidate && typeof candidate === "object" && !Array.isArray(candidate) && extractProjectId(candidate)) {
-    return candidate;
-  }
-  return null;
-}
-async function alignWorkspaceByPath(rawPath, clientOptions, options = {}) {
-  const resolvedPath = path.resolve(rawPath);
-  const targetNorm = normalizePathForCompare(resolvedPath);
-  const wsListRes = await invokeLocalProjectForge("ListWorkspaces", {}, clientOptions);
-  const existingList = extractWorkspaces(wsListRes);
-  let matched = existingList.find((w) => normalizePathForCompare(w.path) === targetNorm);
-  let createdWorkspace = false;
-  if (!matched) {
-    const alias = typeof options.alias === "string" && options.alias.trim() ? sanitizeWorkspaceAlias(options.alias) : sanitizeWorkspaceAlias(path.basename(resolvedPath));
-    const upsertRes = await invokeLocalProjectForge("UpsertWorkspace", {
-      alias,
-      path: resolvedPath,
-      enabled: true,
-      setActive: options.activate !== false
-    }, clientOptions);
-    matched = upsertRes.workspace ?? {
-      id: "",
-      alias,
-      path: resolvedPath,
-      enabled: true,
-      active: options.activate !== false
-    };
-    createdWorkspace = true;
-  } else if (options.activate !== false && !matched.active) {
-    await invokeLocalProjectForge("SetActiveWorkspace", { id: matched.id }, clientOptions);
-    matched = { ...matched, active: true };
-  }
-  return { workspace: matched, createdWorkspace };
-}
-async function ensureLocalWorkspace(args, clientOptions) {
-  const rawPath = asRequiredString(args.path, "path");
-  let { workspace: matched, createdWorkspace } = await alignWorkspaceByPath(rawPath, clientOptions, { alias: args.alias, activate: true });
-  const projRes = await invokeLocalProjectForge("ListProjects", {}, clientOptions);
-  let projects = extractProjects(projRes).filter((p) => {
-    const wsId = p.workspace_id ?? p.workspaceId;
-    const deleted = p.deleted_at ?? p.deletedAt;
-    return wsId === matched.id && !deleted;
-  });
-  let createdProject = null;
-  const projectName = typeof args.projectName === "string" ? args.projectName.trim() : "";
-  if (projectName && projects.length === 0 && matched.id) {
-    const createRes = await invokeLocalProjectForge("CreateProject", { name: projectName, workspace: matched.id }, clientOptions);
-    const created = extractCreatedProject(createRes);
-    if (created) {
-      createdProject = created;
-      projects = [created];
-    }
-  }
-  const firstProject = projects[0];
-  const activeProjectId = typeof firstProject?.id === "string" ? firstProject.id : typeof firstProject?.projectId === "string" ? firstProject.projectId : null;
-  return {
-    workspace: matched,
-    createdWorkspace,
-    projects,
-    activeProjectId,
-    ...createdProject ? { createdProject } : {}
-  };
-}
-function extractProjectId(record) {
-  if (!record)
-    return null;
-  if (typeof record.id === "string" && record.id.trim())
-    return record.id.trim();
-  if (typeof record.projectId === "string" && record.projectId.trim()) {
-    return record.projectId.trim();
-  }
-  return null;
-}
-async function resolveReadOnlyProjectArgs(args, clientOptions) {
-  const { workspacePath, ...rest } = args;
-  if (typeof rest.projectId === "string" && rest.projectId.trim().length > 0) {
-    return { ...rest, projectId: rest.projectId.trim() };
-  }
-  if (typeof workspacePath === "string" && workspacePath.trim().length > 0) {
-    const { workspace } = await alignWorkspaceByPath(workspacePath.trim(), clientOptions, { activate: false });
-    if (workspace.id) {
-      return { ...rest, workspace: workspace.id };
-    }
-    return { ...rest, workspacePath: workspacePath.trim() };
-  }
-  if (typeof rest.workspace === "string" && rest.workspace.trim().length > 0) {
-    return { ...rest, workspace: rest.workspace.trim() };
-  }
-  const wsListRes = await invokeLocalProjectForge("ListWorkspaces", {}, clientOptions);
-  const allWorkspaces = extractWorkspaces(wsListRes);
-  const enabledWorkspaces = allWorkspaces.filter((w) => w.enabled !== false);
-  const activeWs = enabledWorkspaces.find((w) => w.active) ?? (enabledWorkspaces.length === 1 ? enabledWorkspaces[0] : void 0);
-  if (!activeWs) {
-    throw new Error("\u672A\u6307\u5B9A projectId \u4E14\u5F53\u524D\u65E0\u6FC0\u6D3B\u5DE5\u4F5C\u533A\uFF1A\u8BF7\u5148\u8C03\u7528 pf_ensure_workspace({ path }) \u6216\u5728\u53C2\u6570\u4E2D\u4F20\u5165 workspace / workspacePath / projectId");
-  }
-  return { ...rest, workspace: activeWs.id };
-}
-async function callLocalProjectForgeMcpTool(name, rawArgs, clientOptions = {}) {
-  try {
-    const tool = TOOL_BY_NAME.get(name);
-    if (!tool) {
-      const migrationHint = LEGACY_TOOL_HINTS[name];
-      if (migrationHint) {
-        throw new Error(`\u5DE5\u5177 ${name} \u5DF2\u5BF9\u9F50\u4E0A\u6E38 ProjectForge MCP \u5951\u7EA6\u5347\u7EA7\u4E3A\u72EC\u7ACB\u5F3A\u7C7B\u578B\u5DE5\u5177\uFF1A${migrationHint}`);
-      }
-      throw new Error(`\u672A\u77E5\u5DE5\u5177: ${name}`);
-    }
-    const args = asObject(rawArgs);
-    validateCommandToolArgs(tool, args);
-    if (name === "pf_ensure_workspace") {
-      const res = await ensureLocalWorkspace(args, clientOptions);
-      return formatToolResult(res);
-    }
-    if (name === "pf_health") {
-      const res = await probeLocalProjectForge(clientOptions);
-      return formatToolResult(res);
-    }
-    if (name === "pf_manage_workspaces") {
-      const action = asRequiredString(args.action, "action");
-      if (action === "list") {
-        return formatToolResult(await invokeLocalProjectForge("ListWorkspaces", {}, clientOptions));
-      }
-      if (action === "upsert") {
-        return formatToolResult(await invokeLocalProjectForge("UpsertWorkspace", {
-          ...args.id !== void 0 ? { id: args.id } : {},
-          alias: asRequiredString(args.alias, "alias"),
-          path: asRequiredString(args.path, "path"),
-          ...args.enabled !== void 0 ? { enabled: args.enabled } : {},
-          ...args.setActive !== void 0 ? { setActive: args.setActive } : {}
-        }, clientOptions));
-      }
-      if (action === "remove") {
-        const ref = typeof args.id === "string" && args.id.trim() ? args.id.trim() : asRequiredString(args.alias, "id/alias");
-        return formatToolResult(await invokeLocalProjectForge("RemoveWorkspace", { id: ref }, clientOptions));
-      }
-      if (action === "set_active") {
-        const ref = typeof args.id === "string" && args.id.trim() ? args.id.trim() : asRequiredString(args.alias, "id/alias");
-        return formatToolResult(await invokeLocalProjectForge("SetActiveWorkspace", { id: ref }, clientOptions));
-      }
-      throw new Error(`pf_manage_workspaces \u4E0D\u652F\u6301 action="${action}"`);
-    }
-    if (tool.command) {
-      const forwardArgs = READONLY_INSPECT_TOOLS.has(name) ? await resolveReadOnlyProjectArgs(args, clientOptions) : args;
-      const timeoutMs = resolveTransportTimeoutMs(tool.command, forwardArgs);
-      return formatToolResult(await invokeLocalProjectForge(tool.command, forwardArgs, {
-        ...clientOptions,
-        ...timeoutMs !== void 0 ? { timeoutMs } : {}
-      }));
-    }
-    throw new Error(`\u5DE5\u5177 ${name} \u672A\u7ED1\u5B9A\u6267\u884C\u547D\u4EE4`);
-  } catch (error) {
-    return {
-      isError: true,
-      content: [
-        {
-          type: "text",
-          text: error instanceof Error ? error.message : String(error)
-        }
-      ]
-    };
-  }
-}
-async function handleLocalProjectForgeMcpRequest(req, clientOptions = {}) {
-  const id = req.id;
-  if (req.method === "notifications/initialized" || id === void 0) {
-    return null;
-  }
-  if (req.method === "initialize") {
-    return {
-      jsonrpc: "2.0",
-      id,
-      result: {
-        protocolVersion: PROTOCOL_VERSION,
-        capabilities: { tools: {}, prompts: {}, resources: {} },
-        serverInfo: SERVER_INFO,
-        instructions: LOCAL_MCP_INSTRUCTIONS
-      }
-    };
-  }
-  if (req.method === "ping") {
-    return { jsonrpc: "2.0", id, result: {} };
-  }
-  if (req.method === "tools/list") {
-    return {
-      jsonrpc: "2.0",
-      id,
-      result: {
-        tools: LOCAL_TOOLS.map(({ name, description, inputSchema, annotations }) => ({
-          name,
-          description,
-          inputSchema,
-          annotations
-        }))
-      }
-    };
-  }
-  if (req.method === "tools/call") {
-    const params = asObject(req.params, "params");
-    const toolName = asRequiredString(params.name, "params.name");
-    const result = await callLocalProjectForgeMcpTool(toolName, params.arguments, clientOptions);
-    return { jsonrpc: "2.0", id, result };
-  }
-  if (req.method === "prompts/list") {
-    return {
-      jsonrpc: "2.0",
-      id,
-      result: {
-        prompts: [
-          {
-            name: PROJECTFORGE_PROMPT_NAME,
-            description: "ProjectForge \u5DE5\u7A0B\u8C03\u67E5\u3001\u6279\u91CF\u7F16\u8F91\u4E0E\u9A8C\u8BC1\u5DE5\u4F5C\u6D41"
-          }
-        ]
-      }
-    };
-  }
-  if (req.method === "prompts/get") {
-    const params = asObject(req.params, "params");
-    const name = asRequiredString(params.name, "params.name");
-    if (name !== PROJECTFORGE_PROMPT_NAME) {
-      return {
-        jsonrpc: "2.0",
-        id,
-        error: { code: -32602, message: `Unknown prompt: ${name}` }
-      };
-    }
-    return {
-      jsonrpc: "2.0",
-      id,
-      result: {
-        messages: [
-          {
-            role: "user",
-            content: { type: "text", text: PROJECTFORGE_DEVELOPMENT_PROMPT }
-          }
-        ]
-      }
-    };
-  }
-  if (req.method === "resources/list") {
-    return {
-      jsonrpc: "2.0",
-      id,
-      result: {
-        resources: [
-          {
-            uri: PROJECTFORGE_PROMPT_URI,
-            name: "ProjectForge development instructions",
-            mimeType: "text/markdown"
-          }
-        ]
-      }
-    };
-  }
-  if (req.method === "resources/templates/list") {
-    return {
-      jsonrpc: "2.0",
-      id,
-      result: { resourceTemplates: [] }
-    };
-  }
-  if (req.method === "resources/read") {
-    const params = asObject(req.params, "params");
-    const uri = asRequiredString(params.uri, "params.uri");
-    if (uri !== PROJECTFORGE_PROMPT_URI) {
-      return {
-        jsonrpc: "2.0",
-        id,
-        error: { code: -32602, message: `Unknown resource: ${uri}` }
-      };
-    }
-    return {
-      jsonrpc: "2.0",
-      id,
-      result: {
-        contents: [
-          {
-            uri: PROJECTFORGE_PROMPT_URI,
-            mimeType: "text/markdown",
-            text: PROJECTFORGE_DEVELOPMENT_PROMPT
-          }
-        ]
-      }
-    };
-  }
-  return {
-    jsonrpc: "2.0",
-    id,
-    error: {
-      code: -32601,
-      message: `Method not found: ${req.method}`
-    }
-  };
-}
-async function runLocalProjectForgeMcpServer(clientOptions = {}) {
-  const rl = readline.createInterface({
-    input: process.stdin,
-    crlfDelay: Number.POSITIVE_INFINITY
-  });
-  for await (const line of rl) {
-    const trimmed = line.trim();
-    if (!trimmed)
-      continue;
-    let req;
-    try {
-      req = JSON.parse(trimmed);
-    } catch {
-      process.stdout.write(`${JSON.stringify({
-        jsonrpc: "2.0",
-        id: null,
-        error: { code: -32700, message: "Parse error" }
-      })}
-`);
-      continue;
-    }
-    const resp = await handleLocalProjectForgeMcpRequest(req, clientOptions);
-    if (resp) {
-      process.stdout.write(`${JSON.stringify(resp)}
-`);
-    }
-  }
-}
-var path, readline, SERVER_INFO, PROTOCOL_VERSION, PROJECTFORGE_PROMPT_NAME, PROJECTFORGE_PROMPT_URI, LOCAL_MCP_INSTRUCTIONS, PROJECTFORGE_DEVELOPMENT_PROMPT, textSchema, nonemptySchema, booleanSchema, positiveSchema, naturalSchema, enumSchema, listSchema, referenceSchema, edgeSchema, evalScalarSchema, rangeSchema, scopeSchema, projectProp, readOnlyProjectProps, signatureProp, operationProp, sequenceSchema, sequencesSchema, todoSchema, writeProps, syntaxProps, blockProps, stepFields, stepSchema, fileEditEntrySchema, relocationProps, projectFilterProps, LOCAL_TOOLS, TOOL_BY_NAME, LEGACY_TOOL_HINTS, FIELD_DEPENDENCIES, STEP_LOCATOR_FIELDS, TOP_LEVEL_STEP_KEYS, READONLY_INSPECT_TOOLS;
-var init_projectforge_local_mcp = __esm({
-  "dist/projectforge-local-mcp.js"() {
+// ../shared/dist/projectforge-local-mcp.js
+var require_projectforge_local_mcp = __commonJS({
+  "../shared/dist/projectforge-local-mcp.js"(exports2) {
     "use strict";
-    path = __toESM(require("node:path"), 1);
-    readline = __toESM(require("node:readline"), 1);
-    init_projectforge_local_client();
-    SERVER_INFO = { name: "vcpdeck-projectforge-local", version: "0.45.0" };
-    PROTOCOL_VERSION = "2024-11-05";
-    PROJECTFORGE_PROMPT_NAME = "projectforge_development";
-    PROJECTFORGE_PROMPT_URI = "projectforge://instructions/development";
-    LOCAL_MCP_INSTRUCTIONS = [
+    var __createBinding = exports2 && exports2.__createBinding || (Object.create ? function(o, m, k, k2) {
+      if (k2 === void 0) k2 = k;
+      var desc = Object.getOwnPropertyDescriptor(m, k);
+      if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+        desc = { enumerable: true, get: function() {
+          return m[k];
+        } };
+      }
+      Object.defineProperty(o, k2, desc);
+    } : function(o, m, k, k2) {
+      if (k2 === void 0) k2 = k;
+      o[k2] = m[k];
+    });
+    var __setModuleDefault = exports2 && exports2.__setModuleDefault || (Object.create ? function(o, v) {
+      Object.defineProperty(o, "default", { enumerable: true, value: v });
+    } : function(o, v) {
+      o["default"] = v;
+    });
+    var __importStar = exports2 && exports2.__importStar || /* @__PURE__ */ function() {
+      var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function(o2) {
+          var ar = [];
+          for (var k in o2) if (Object.prototype.hasOwnProperty.call(o2, k)) ar[ar.length] = k;
+          return ar;
+        };
+        return ownKeys(o);
+      };
+      return function(mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) {
+          for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        }
+        __setModuleDefault(result, mod);
+        return result;
+      };
+    }();
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.LOCAL_TOOLS = exports2.PROJECTFORGE_DEVELOPMENT_PROMPT = exports2.LOCAL_MCP_INSTRUCTIONS = exports2.PROJECTFORGE_PROMPT_URI = exports2.PROJECTFORGE_PROMPT_NAME = exports2.resolveLocalEndpointUrl = exports2.resolveLocalAuthToken = exports2.probeLocalProjectForge = exports2.invokeLocalProjectForge = void 0;
+    exports2.callLocalProjectForgeMcpTool = callLocalProjectForgeMcpTool2;
+    exports2.handleLocalProjectForgeMcpRequest = handleLocalProjectForgeMcpRequest3;
+    exports2.isLocalProjectForgeToolName = isLocalProjectForgeToolName2;
+    exports2.listLocalProjectForgeMcpTools = listLocalProjectForgeMcpTools2;
+    var path = __importStar(require("node:path"));
+    var projectforge_local_client_js_1 = require_projectforge_local_client();
+    var projectforge_local_client_js_2 = require_projectforge_local_client();
+    Object.defineProperty(exports2, "invokeLocalProjectForge", { enumerable: true, get: function() {
+      return projectforge_local_client_js_2.invokeLocalProjectForge;
+    } });
+    Object.defineProperty(exports2, "probeLocalProjectForge", { enumerable: true, get: function() {
+      return projectforge_local_client_js_2.probeLocalProjectForge;
+    } });
+    Object.defineProperty(exports2, "resolveLocalAuthToken", { enumerable: true, get: function() {
+      return projectforge_local_client_js_2.resolveLocalAuthToken;
+    } });
+    Object.defineProperty(exports2, "resolveLocalEndpointUrl", { enumerable: true, get: function() {
+      return projectforge_local_client_js_2.resolveLocalEndpointUrl;
+    } });
+    var SERVER_INFO = { name: "vcpdeck-projectforge-local", version: "0.45.0" };
+    var PROTOCOL_VERSION = "2024-11-05";
+    exports2.PROJECTFORGE_PROMPT_NAME = "projectforge_development";
+    exports2.PROJECTFORGE_PROMPT_URI = "projectforge://instructions/development";
+    exports2.LOCAL_MCP_INSTRUCTIONS = [
       "\u672C\u673A ProjectForge\uFF08V \u5DE5\u7A0B\uFF09\u76F4\u8FDE\u670D\u52A1\uFF0C\u4E0E\u4E0A\u6E38 VCPChat ProjectForge MCP \u5951\u7EA6\u5BF9\u9F50\uFF0C\u65E0\u9700 VCPDeck Server \u4E2D\u8F6C\u3002",
       "\u8C03\u7528\u89C4\u5219\uFF1A",
       "1. \u5DE5\u5177\u5951\u7EA6\uFF1A\u4F7F\u7528\u72EC\u7ACB\u5F3A\u7C7B\u578B `pf_*` \u5DE5\u5177\u5E76\u4F20\u5165\u9876\u5C42 JSON \u53C2\u6570\uFF08\u4E0D\u518D\u4F7F\u7528 `command`/`params` \u4E8C\u6B21\u5305\u88C5\uFF09\u3002\u8C03\u7528\u5165\u53E3\u9075\u5FAA\u5F53\u524D\u5BBF\u4E3B\u673A\u5236\uFF1A\u76F4\u6302 MCP \u65F6\u76F4\u63A5\u8C03\u7528 `pf_*` / `mcp__<server>__pf_*`\uFF1B\u6309\u9700/\u5EF6\u8FDF\u52A0\u8F7D\u5BBF\u4E3B\uFF08\u5982 agy \u7684 Lazy \u5DE5\u5177\u8D70 `call_mcp_tool`\uFF0CDSH \u5F00\u542F on-demand MCP tools \u65F6\u8D70 `mcp_execute_tool`\uFF09\u52A1\u5FC5\u901A\u8FC7\u5BBF\u4E3B\u4EE3\u7406\u5165\u53E3\u8C03\u5EA6\uFF0C\u5207\u52FF\u786C\u8C03\u672A\u66B4\u9732\u6216\u88AB\u9690\u85CF\u7684\u76F4\u8C03\u5DE5\u5177\u540D\u3002",
@@ -23812,9 +23268,9 @@ var init_projectforge_local_mcp = __esm({
       "7. `pf_trace` \u4EC5\u7528\u4E8E JS \u524D\u7AEF / Electron \u5DE5\u7A0B\u7684 `ipc:/api:/global:/page:/file:` \u94FE\u8DEF\u5730\u56FE\uFF0C\u4E0D\u505A Java \u7B49\u5176\u4ED6\u8BED\u8A00\u7684\u65B9\u6CD5\u7EA7\u8C03\u7528\u94FE\u3002",
       "8. \u539F\u5B50\u7F16\u8F91\u4E0E\u56DE\u9000\uFF1A\u7528 `pf_edit_code`\uFF08\u652F\u6301 `edits` \u6570\u7EC4\u3001`files` \u8DE8\u6587\u4EF6\u4E8B\u52A1\u3001`symbol` \u7A97\u53E3\u3001`expect`+`drift`\uFF09\uFF0C\u6B67\u4E49\u7528 `pf_resolve_edit`\uFF0C\u56DE\u9000\u7528 `pf_get_node_diff` / `pf_rollback`\u3002",
       "9. \u8BD5\u8DD1\u4E0E\u9A8C\u6536\uFF1A\u7528 `pf_eval_symbol` / `pf_bash` \u9A8C\u8BC1\uFF0C\u7528 `pf_update_todos` \u66F4\u65B0\u5F85\u529E\uFF0C\u7528 `pf_submit_report` \u63D0\u4EA4\u9A8C\u6536\u62A5\u544A\u3002",
-      `\u5B8C\u6574\u5F00\u53D1\u6307\u5357\u53EF\u901A\u8FC7 MCP prompt \`${PROJECTFORGE_PROMPT_NAME}\` \u6216 resource \`${PROJECTFORGE_PROMPT_URI}\` \u8BFB\u53D6\u3002`
+      `\u5B8C\u6574\u5F00\u53D1\u6307\u5357\u53EF\u901A\u8FC7 MCP prompt \`${exports2.PROJECTFORGE_PROMPT_NAME}\` \u6216 resource \`${exports2.PROJECTFORGE_PROMPT_URI}\` \u8BFB\u53D6\u3002`
     ].join("\n");
-    PROJECTFORGE_DEVELOPMENT_PROMPT = `# ProjectForge \u672C\u673A\u76F4\u8FDE\u5F00\u53D1\u6307\u4EE4
+    exports2.PROJECTFORGE_DEVELOPMENT_PROMPT = `# ProjectForge \u672C\u673A\u76F4\u8FDE\u5F00\u53D1\u6307\u4EE4
 
 ## \u8C03\u7528\u4E0E\u5DE5\u7A0B\u8FB9\u754C
 
@@ -23918,18 +23374,18 @@ pf_eval_symbol(projectId, path, args?, kwargs?, setup?, timeoutMs?, symbol?, pic
 pf_bash(projectId, script, workdir?, timeoutMs?, maxBytes?)
 \`\`\`
 `;
-    textSchema = { type: "string" };
-    nonemptySchema = { type: "string", minLength: 1, pattern: "\\S" };
-    booleanSchema = { type: "boolean" };
-    positiveSchema = { type: "integer", minimum: 1 };
-    naturalSchema = { type: "integer", minimum: 0 };
-    enumSchema = (...values) => ({ type: "string", enum: values });
-    listSchema = {
+    var textSchema = { type: "string" };
+    var nonemptySchema = { type: "string", minLength: 1, pattern: "\\S" };
+    var booleanSchema = { type: "boolean" };
+    var positiveSchema = { type: "integer", minimum: 1 };
+    var naturalSchema = { type: "integer", minimum: 0 };
+    var enumSchema = (...values) => ({ type: "string", enum: values });
+    var listSchema = {
       anyOf: [nonemptySchema, { type: "array", minItems: 1, items: nonemptySchema }]
     };
-    referenceSchema = { anyOf: [positiveSchema, nonemptySchema] };
-    edgeSchema = { anyOf: [naturalSchema, nonemptySchema] };
-    evalScalarSchema = {
+    var referenceSchema = { anyOf: [positiveSchema, nonemptySchema] };
+    var edgeSchema = { anyOf: [naturalSchema, nonemptySchema] };
+    var evalScalarSchema = {
       anyOf: [
         { type: "string" },
         { type: "number" },
@@ -23937,10 +23393,10 @@ pf_bash(projectId, script, workdir?, timeoutMs?, maxBytes?)
         { type: "null" }
       ]
     };
-    rangeSchema = enumSchema("full", "body");
-    scopeSchema = enumSchema("project", "workspace");
-    projectProp = { projectId: nonemptySchema };
-    readOnlyProjectProps = {
+    var rangeSchema = enumSchema("full", "body");
+    var scopeSchema = enumSchema("project", "workspace");
+    var projectProp = { projectId: nonemptySchema };
+    var readOnlyProjectProps = {
       projectId: {
         ...nonemptySchema,
         description: "\u53EF\u9009\uFF1A\u5DE5\u7A0B ID\uFF1B\u7701\u7565\u65F6\u76F4\u63A5\u6309\u5F53\u524D\u6FC0\u6D3B\u5DE5\u4F5C\u533A\uFF08\u6216 workspace / workspacePath\uFF09\u53EA\u8BFB\u6267\u884C\uFF0C\u4E0D\u521B\u5EFA\u9690\u5F0F\u5DE5\u7A0B"
@@ -23954,17 +23410,17 @@ pf_bash(projectId, script, workdir?, timeoutMs?, maxBytes?)
         description: "\u53EF\u9009\uFF1A\u672A\u4F20 projectId \u65F6\u7528\u4E8E\u5B9A\u4F4D/\u6302\u8F7D\u76EE\u6807\u4ED3\u5E93\u7684\u7EDD\u5BF9\u8DEF\u5F84\uFF1B\u7701\u7565\u65F6\u4F7F\u7528\u5F53\u524D\u6FC0\u6D3B\u5DE5\u4F5C\u533A"
       }
     };
-    signatureProp = {
+    var signatureProp = {
       maid: { type: "string", description: "\u53EF\u9009\uFF1A\u64CD\u4F5C\u8005\u7F72\u540D\uFF0C\u9ED8\u8BA4\u7531\u672C\u673A\u73AF\u5883\u6CE8\u5165\u3002" }
     };
-    operationProp = {
+    var operationProp = {
       operationId: { ...nonemptySchema, maxLength: 128 }
     };
-    sequenceSchema = {
+    var sequenceSchema = {
       type: "string",
       pattern: "^\\s*#?[1-9][0-9]*(?:\\s*[,\\n]\\s*#?[1-9][0-9]*)*\\s*$"
     };
-    sequencesSchema = {
+    var sequencesSchema = {
       anyOf: [
         sequenceSchema,
         {
@@ -23976,10 +23432,18 @@ pf_bash(projectId, script, workdir?, timeoutMs?, maxBytes?)
         }
       ]
     };
-    todoSchema = { anyOf: [positiveSchema, ...sequencesSchema.anyOf] };
-    writeProps = { ...projectProp, reason: nonemptySchema, todo: todoSchema };
-    syntaxProps = { revertOnSyntaxError: booleanSchema };
-    blockProps = {
+    var todoSchema = { anyOf: [positiveSchema, ...sequencesSchema.anyOf] };
+    var writeProps = { ...projectProp, reason: nonemptySchema, todo: todoSchema };
+    var syntaxProps = { revertOnSyntaxError: booleanSchema };
+    function objectSchema(properties, required = []) {
+      return {
+        type: "object",
+        properties,
+        required,
+        additionalProperties: false
+      };
+    }
+    var blockProps = {
       target: nonemptySchema,
       start: positiveSchema,
       end: positiveSchema,
@@ -23990,7 +23454,7 @@ pf_bash(projectId, script, workdir?, timeoutMs?, maxBytes?)
       pick: positiveSchema,
       expect: textSchema
     };
-    stepFields = {
+    var stepFields = {
       op: enumSchema("replace", "delete", "symbol", "insert", "target"),
       start: positiveSchema,
       end: positiveSchema,
@@ -24013,19 +23477,19 @@ pf_bash(projectId, script, workdir?, timeoutMs?, maxBytes?)
       range: rangeSchema,
       drift: naturalSchema
     };
-    stepSchema = objectSchema({
+    var stepSchema = objectSchema({
       ...stepFields,
       reason: nonemptySchema,
       todo: todoSchema
     });
-    fileEditEntrySchema = objectSchema({
+    var fileEditEntrySchema = objectSchema({
       path: nonemptySchema,
       edits: { type: "array", minItems: 1, items: stepSchema },
       ...stepFields,
       ...syntaxProps,
       expectedHash: { type: "string", pattern: "^[a-fA-F0-9]{64}$" }
     }, ["path"]);
-    relocationProps = {
+    var relocationProps = {
       ...writeProps,
       ...syntaxProps,
       from: nonemptySchema,
@@ -24037,13 +23501,32 @@ pf_bash(projectId, script, workdir?, timeoutMs?, maxBytes?)
       indent: { anyOf: [naturalSchema, nonemptySchema] },
       create: booleanSchema
     };
-    projectFilterProps = {
+    var projectFilterProps = {
       workspace: nonemptySchema,
       query: nonemptySchema,
       limit: positiveSchema,
       includeDeleted: booleanSchema
     };
-    LOCAL_TOOLS = [
+    function commandTool(command, description, properties = {}, required = [], readOnly = false) {
+      const name = `pf_${command.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase()}`;
+      return {
+        name,
+        command,
+        description,
+        inputSchema: objectSchema({
+          ...properties,
+          ...signatureProp,
+          ...!readOnly && command !== "Bash" ? operationProp : {}
+        }, required),
+        annotations: {
+          readOnlyHint: readOnly,
+          destructiveHint: !readOnly,
+          idempotentHint: false,
+          openWorldHint: command === "EvalSymbol" || command === "Bash"
+        }
+      };
+    }
+    exports2.LOCAL_TOOLS = [
       // 本机直连增强工具
       {
         name: "pf_ensure_workspace",
@@ -24278,8 +23761,8 @@ pf_bash(projectId, script, workdir?, timeoutMs?, maxBytes?)
         testPick: positiveSchema
       }, ["projectId", "path"])
     ];
-    TOOL_BY_NAME = new Map(LOCAL_TOOLS.map((tool) => [tool.name, tool]));
-    LEGACY_TOOL_HINTS = {
+    var TOOL_BY_NAME = new Map(exports2.LOCAL_TOOLS.map((tool) => [tool.name, tool]));
+    var LEGACY_TOOL_HINTS = {
       pf_local_ensure_workspace: "\u8BF7\u6539\u7528 pf_ensure_workspace({ path })",
       pf_local_health: "\u8BF7\u6539\u7528 pf_health({})",
       pf_local_workspaces: "\u8BF7\u6539\u7528 pf_list_workspaces \u6216 pf_manage_workspaces",
@@ -24289,12 +23772,12 @@ pf_bash(projectId, script, workdir?, timeoutMs?, maxBytes?)
       pf_local_history: "\u8BF7\u6539\u7528\u72EC\u7ACB\u5DE5\u5177\uFF1Apf_search_history / pf_get_node_diff / pf_rollback",
       pf_local_run: "\u8BF7\u6539\u7528\u72EC\u7ACB\u5DE5\u5177\uFF1Apf_eval_symbol / pf_bash"
     };
-    FIELD_DEPENDENCIES = {
+    var FIELD_DEPENDENCIES = {
       pf_update_todos: { title: ["seq"], note: ["seq"] },
       pf_read_code: { symbol: ["path"] },
       pf_search_history: { todo: ["projectId"] }
     };
-    STEP_LOCATOR_FIELDS = [
+    var STEP_LOCATOR_FIELDS = [
       "target",
       "start",
       "symbol",
@@ -24302,8 +23785,324 @@ pf_bash(projectId, script, workdir?, timeoutMs?, maxBytes?)
       "after",
       "before"
     ];
-    TOP_LEVEL_STEP_KEYS = Object.keys(stepFields).filter((key) => key !== "drift");
-    READONLY_INSPECT_TOOLS = /* @__PURE__ */ new Set([
+    var TOP_LEVEL_STEP_KEYS = Object.keys(stepFields).filter((key) => key !== "drift");
+    function hasOwnArg(args, key) {
+      return Object.hasOwn(args, key) && args[key] !== void 0;
+    }
+    function hasAnyArg(args, fields) {
+      return fields.some((field) => hasOwnArg(args, field));
+    }
+    function asObject(value2, field = "arguments") {
+      if (value2 === void 0)
+        return {};
+      if (typeof value2 !== "object" || value2 === null || Array.isArray(value2)) {
+        throw new Error(`${field} \u5FC5\u987B\u4E3A\u666E\u901A\u5BF9\u8C61`);
+      }
+      return value2;
+    }
+    function asRequiredString(value2, field) {
+      if (typeof value2 !== "string" || value2.trim().length === 0) {
+        throw new Error(`${field} \u5FC5\u987B\u4E3A\u975E\u7A7A\u5B57\u7B26\u4E32`);
+      }
+      return value2.trim();
+    }
+    function validateCommandToolArgs(tool, args) {
+      const schema = tool.inputSchema;
+      const allowedKeys = new Set(Object.keys(schema.properties ?? {}));
+      for (const key of Object.keys(args)) {
+        if (!allowedKeys.has(key)) {
+          throw new Error(`Invalid arguments for ${tool.name}: unknown field "${key}" (allowed: ${[...allowedKeys].join(", ")})`);
+        }
+      }
+      for (const req of schema.required ?? []) {
+        if (!hasOwnArg(args, req)) {
+          throw new Error(`Invalid arguments for ${tool.name}: missing required field "${req}"`);
+        }
+        if (typeof args[req] === "string" && args[req].trim().length === 0) {
+          throw new Error(`Invalid arguments for ${tool.name}: "${req}" must be a non-empty string`);
+        }
+      }
+      const deps = FIELD_DEPENDENCIES[tool.name];
+      if (deps) {
+        for (const [field, reqFields] of Object.entries(deps)) {
+          if (hasOwnArg(args, field)) {
+            const missing = reqFields.filter((req) => !hasOwnArg(args, req));
+            if (missing.length > 0) {
+              throw new Error(`Invalid arguments for ${tool.name}: /${field} requires ${missing.join(", ")}`);
+            }
+          }
+        }
+      }
+      switch (tool.name) {
+        case "pf_search_projects":
+          if (typeof args.workspace === "string" && /^all$/i.test(args.workspace)) {
+            throw new Error('Invalid arguments for pf_search_projects: /workspace must NOT be "all"');
+          }
+          break;
+        case "pf_update_todos": {
+          const hasAction = hasAnyArg(args, [
+            "add",
+            "done",
+            "doing",
+            "pending",
+            "blocked",
+            "remove"
+          ]) || hasOwnArg(args, "seq") && hasAnyArg(args, ["title", "note"]);
+          if (!hasAction) {
+            throw new Error("Invalid arguments for pf_update_todos: must specify add/done/doing/pending/blocked/remove or seq with title/note");
+          }
+          break;
+        }
+        case "pf_read_code":
+          if (!hasAnyArg(args, ["path", "paths", "glob"])) {
+            throw new Error("Invalid arguments for pf_read_code: must specify path, paths, or glob");
+          }
+          break;
+        case "pf_outline":
+          if (!hasAnyArg(args, ["path", "paths"])) {
+            throw new Error("Invalid arguments for pf_outline: must specify path or paths");
+          }
+          break;
+        case "pf_remove_file":
+          if (!hasAnyArg(args, ["path", "paths"])) {
+            throw new Error("Invalid arguments for pf_remove_file: must specify path or paths");
+          }
+          break;
+        case "pf_rollback": {
+          const count = ["batch", "toNode"].filter((field) => hasOwnArg(args, field)).length;
+          if (count !== 1) {
+            throw new Error("Invalid arguments for pf_rollback: must specify exactly one of batch or toNode");
+          }
+          break;
+        }
+        case "pf_get_node_diff": {
+          const count = ["node", "batch"].filter((field) => hasOwnArg(args, field)).length;
+          if (count !== 1) {
+            throw new Error("Invalid arguments for pf_get_node_diff: must specify exactly one of node or batch");
+          }
+          break;
+        }
+        case "pf_purge_projects":
+          if (args.confirm !== true) {
+            throw new Error("Invalid arguments for pf_purge_projects: confirm must be true");
+          }
+          break;
+        case "pf_eval_symbol": {
+          const hasSymbol = hasOwnArg(args, "symbol") || typeof args.path === "string" && /#.+/.test(args.path);
+          if (!hasSymbol) {
+            throw new Error("Invalid arguments for pf_eval_symbol: must specify symbol or path#symbol");
+          }
+          if (hasOwnArg(args, "args") && hasOwnArg(args, "setup")) {
+            throw new Error("Invalid arguments for pf_eval_symbol: args and setup are mutually exclusive");
+          }
+          if (typeof args.args === "string") {
+            let parsed = null;
+            try {
+              parsed = JSON.parse(args.args);
+            } catch {
+              parsed = null;
+            }
+            if (!Array.isArray(parsed)) {
+              throw new Error("Invalid arguments for pf_eval_symbol: /args JSON string must encode an array");
+            }
+          }
+          if (hasOwnArg(args, "kwargs")) {
+            let parsed = null;
+            if (typeof args.kwargs === "string") {
+              try {
+                parsed = JSON.parse(args.kwargs);
+              } catch {
+                parsed = null;
+              }
+            }
+            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+              throw new Error("Invalid arguments for pf_eval_symbol: /kwargs must be a JSON object string");
+            }
+          }
+          break;
+        }
+        case "pf_edit_code": {
+          if (Array.isArray(args.files)) {
+            const forbidden = [
+              "path",
+              "edits",
+              "expectedHash",
+              ...TOP_LEVEL_STEP_KEYS
+            ].filter((key) => hasOwnArg(args, key));
+            if (forbidden.length > 0) {
+              throw new Error(`Invalid arguments for pf_edit_code: cannot mix files array with top-level single-file fields (${forbidden.join(", ")})`);
+            }
+            if (hasOwnArg(args, "mode") && args.mode !== "atomic") {
+              throw new Error('Invalid arguments for pf_edit_code: multi-file files batch requires mode="atomic"');
+            }
+            args.files.forEach((rawEntry, fileIdx) => {
+              if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) {
+                throw new Error(`Invalid arguments for pf_edit_code: /files/${fileIdx} must be an object`);
+              }
+              const entry = rawEntry;
+              if (Array.isArray(entry.edits)) {
+                const rawMixed = TOP_LEVEL_STEP_KEYS.filter((key) => hasOwnArg(entry, key));
+                const mixed = rawMixed.length === 1 && rawMixed[0] === "symbol" ? [] : rawMixed;
+                if (mixed.length > 0) {
+                  throw new Error(`Invalid arguments for pf_edit_code: /files/${fileIdx} cannot mix edits array with step fields (${mixed.join(", ")})`);
+                }
+                entry.edits.forEach((item, idx) => {
+                  if (!item || typeof item !== "object" || Array.isArray(item) || !hasAnyArg(item, STEP_LOCATOR_FIELDS)) {
+                    throw new Error(`Invalid arguments for pf_edit_code: /files/${fileIdx}/edits/${idx} must specify one of ${STEP_LOCATOR_FIELDS.join(", ")}`);
+                  }
+                });
+                return;
+              }
+              const entryHasSymbol = typeof entry.path === "string" && /#.+/.test(entry.path);
+              const entryHasStep = hasAnyArg(entry, STEP_LOCATOR_FIELDS) || entryHasSymbol && (hasOwnArg(entry, "content") || entry.op === "delete");
+              if (!entryHasStep) {
+                throw new Error(`Invalid arguments for pf_edit_code: /files/${fileIdx} must specify edits or a valid single-step locator`);
+              }
+            });
+            break;
+          }
+          if (typeof args.path !== "string" || !args.path.trim()) {
+            throw new Error("Invalid arguments for pf_edit_code: must specify path (single file) or files (multi-file atomic batch)");
+          }
+          if (Array.isArray(args.edits)) {
+            const rawMixed = TOP_LEVEL_STEP_KEYS.filter((key) => hasOwnArg(args, key));
+            const mixed = rawMixed.length === 1 && rawMixed[0] === "symbol" ? [] : rawMixed;
+            if (mixed.length > 0) {
+              throw new Error(`Invalid arguments for pf_edit_code: cannot mix edits array with top-level step fields (${mixed.join(", ")})`);
+            }
+            args.edits.forEach((item, idx) => {
+              if (!item || typeof item !== "object" || Array.isArray(item) || !hasAnyArg(item, STEP_LOCATOR_FIELDS)) {
+                throw new Error(`Invalid arguments for pf_edit_code: /edits/${idx} must specify one of ${STEP_LOCATOR_FIELDS.join(", ")}`);
+              }
+            });
+            break;
+          }
+          const hasPathSymbol = typeof args.path === "string" && /#.+/.test(args.path);
+          const hasTopStep = hasAnyArg(args, STEP_LOCATOR_FIELDS) || hasPathSymbol && (hasOwnArg(args, "content") || args.op === "delete");
+          if (!hasTopStep) {
+            throw new Error("Invalid arguments for pf_edit_code: must specify edits or a valid single-step locator");
+          }
+          break;
+        }
+        default:
+          break;
+      }
+    }
+    function resolveTransportTimeoutMs(command, args) {
+      const raw = args.timeoutMs;
+      if (typeof raw === "number" && Number.isInteger(raw) && raw > 0) {
+        return Math.min(18e4, Math.max(5e3, raw + 1e4));
+      }
+      if (command === "Bash" || command === "EvalSymbol") {
+        return 12e4;
+      }
+      return void 0;
+    }
+    function formatToolResult(result) {
+      const maybeContent = result?.content;
+      if (Array.isArray(maybeContent)) {
+        const texts = maybeContent.filter((item) => item?.type === "text" && typeof item.text === "string").map((item) => ({ type: "text", text: item.text }));
+        if (texts.length > 0)
+          return { content: texts };
+      }
+      return {
+        content: [{ type: "text", text: JSON.stringify(result, null, 2) }]
+      };
+    }
+    function normalizePathForCompare(rawPath) {
+      const resolved = path.resolve(rawPath).replace(/[\\/]+$/, "");
+      return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+    }
+    function sanitizeWorkspaceAlias(raw) {
+      const cleaned = raw.trim().replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "");
+      return (cleaned || "workspace").slice(0, 64);
+    }
+    function unwrapDetails(raw) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw))
+        return null;
+      const obj = raw;
+      if (obj.details && typeof obj.details === "object" && !Array.isArray(obj.details)) {
+        return obj.details;
+      }
+      return obj;
+    }
+    function extractWorkspaces(raw) {
+      const obj = raw;
+      const list = Array.isArray(obj?.workspaces) ? obj.workspaces : Array.isArray(obj?.details?.workspaces) ? obj.details.workspaces : [];
+      return list.filter((w) => typeof w === "object" && w !== null && typeof w.id === "string" && typeof w.path === "string");
+    }
+    function extractProjects(raw) {
+      const obj = raw;
+      const list = Array.isArray(obj?.projects) ? obj.projects : Array.isArray(obj?.details?.projects) ? obj.details.projects : Array.isArray(obj?.data) ? obj.data : Array.isArray(obj?.details?.data) ? obj.details.data : [];
+      return list.filter((p) => typeof p === "object" && p !== null);
+    }
+    function extractCreatedProject(raw) {
+      const obj = raw;
+      const candidate = obj?.project ?? obj?.details?.project ?? unwrapDetails(raw);
+      if (candidate && typeof candidate === "object" && !Array.isArray(candidate) && extractProjectId(candidate)) {
+        return candidate;
+      }
+      return null;
+    }
+    async function alignWorkspaceByPath(rawPath, clientOptions, options = {}) {
+      const resolvedPath = path.resolve(rawPath);
+      const targetNorm = normalizePathForCompare(resolvedPath);
+      const wsListRes = await (0, projectforge_local_client_js_1.invokeLocalProjectForge)("ListWorkspaces", {}, clientOptions);
+      const existingList = extractWorkspaces(wsListRes);
+      let matched = existingList.find((w) => normalizePathForCompare(w.path) === targetNorm);
+      let createdWorkspace = false;
+      if (!matched) {
+        const alias = typeof options.alias === "string" && options.alias.trim() ? sanitizeWorkspaceAlias(options.alias) : sanitizeWorkspaceAlias(path.basename(resolvedPath));
+        const upsertRes = await (0, projectforge_local_client_js_1.invokeLocalProjectForge)("UpsertWorkspace", {
+          alias,
+          path: resolvedPath,
+          enabled: true,
+          setActive: options.activate !== false
+        }, clientOptions);
+        matched = upsertRes.workspace ?? {
+          id: "",
+          alias,
+          path: resolvedPath,
+          enabled: true,
+          active: options.activate !== false
+        };
+        createdWorkspace = true;
+      } else if (options.activate !== false && !matched.active) {
+        await (0, projectforge_local_client_js_1.invokeLocalProjectForge)("SetActiveWorkspace", { id: matched.id }, clientOptions);
+        matched = { ...matched, active: true };
+      }
+      return { workspace: matched, createdWorkspace };
+    }
+    async function ensureLocalWorkspace(args, clientOptions) {
+      const rawPath = asRequiredString(args.path, "path");
+      let { workspace: matched, createdWorkspace } = await alignWorkspaceByPath(rawPath, clientOptions, { alias: args.alias, activate: true });
+      const projRes = await (0, projectforge_local_client_js_1.invokeLocalProjectForge)("ListProjects", {}, clientOptions);
+      let projects = extractProjects(projRes).filter((p) => {
+        const wsId = p.workspace_id ?? p.workspaceId;
+        const deleted = p.deleted_at ?? p.deletedAt;
+        return wsId === matched.id && !deleted;
+      });
+      let createdProject = null;
+      const projectName = typeof args.projectName === "string" ? args.projectName.trim() : "";
+      if (projectName && projects.length === 0 && matched.id) {
+        const createRes = await (0, projectforge_local_client_js_1.invokeLocalProjectForge)("CreateProject", { name: projectName, workspace: matched.id }, clientOptions);
+        const created = extractCreatedProject(createRes);
+        if (created) {
+          createdProject = created;
+          projects = [created];
+        }
+      }
+      const firstProject = projects[0];
+      const activeProjectId = typeof firstProject?.id === "string" ? firstProject.id : typeof firstProject?.projectId === "string" ? firstProject.projectId : null;
+      return {
+        workspace: matched,
+        createdWorkspace,
+        projects,
+        activeProjectId,
+        ...createdProject ? { createdProject } : {}
+      };
+    }
+    var READONLY_INSPECT_TOOLS = /* @__PURE__ */ new Set([
       "pf_read_code",
       "pf_outline",
       "pf_find_symbol",
@@ -24311,12 +24110,302 @@ pf_bash(projectId, script, workdir?, timeoutMs?, maxBytes?)
       "pf_query",
       "pf_trace"
     ]);
+    function extractProjectId(record) {
+      if (!record)
+        return null;
+      if (typeof record.id === "string" && record.id.trim())
+        return record.id.trim();
+      if (typeof record.projectId === "string" && record.projectId.trim()) {
+        return record.projectId.trim();
+      }
+      return null;
+    }
+    async function resolveReadOnlyProjectArgs(args, clientOptions) {
+      const { workspacePath, ...rest } = args;
+      if (typeof rest.projectId === "string" && rest.projectId.trim().length > 0) {
+        return { ...rest, projectId: rest.projectId.trim() };
+      }
+      if (typeof workspacePath === "string" && workspacePath.trim().length > 0) {
+        const { workspace } = await alignWorkspaceByPath(workspacePath.trim(), clientOptions, { activate: false });
+        if (workspace.id) {
+          return { ...rest, workspace: workspace.id };
+        }
+        return { ...rest, workspacePath: workspacePath.trim() };
+      }
+      if (typeof rest.workspace === "string" && rest.workspace.trim().length > 0) {
+        return { ...rest, workspace: rest.workspace.trim() };
+      }
+      const wsListRes = await (0, projectforge_local_client_js_1.invokeLocalProjectForge)("ListWorkspaces", {}, clientOptions);
+      const allWorkspaces = extractWorkspaces(wsListRes);
+      const enabledWorkspaces = allWorkspaces.filter((w) => w.enabled !== false);
+      const activeWs = enabledWorkspaces.find((w) => w.active) ?? (enabledWorkspaces.length === 1 ? enabledWorkspaces[0] : void 0);
+      if (!activeWs) {
+        throw new Error("\u672A\u6307\u5B9A projectId \u4E14\u5F53\u524D\u65E0\u6FC0\u6D3B\u5DE5\u4F5C\u533A\uFF1A\u8BF7\u5148\u8C03\u7528 pf_ensure_workspace({ path }) \u6216\u5728\u53C2\u6570\u4E2D\u4F20\u5165 workspace / workspacePath / projectId");
+      }
+      return { ...rest, workspace: activeWs.id };
+    }
+    async function callLocalProjectForgeMcpTool2(name, rawArgs, clientOptions = {}) {
+      try {
+        const tool = TOOL_BY_NAME.get(name);
+        if (!tool) {
+          const migrationHint = LEGACY_TOOL_HINTS[name];
+          if (migrationHint) {
+            throw new Error(`\u5DE5\u5177 ${name} \u5DF2\u5BF9\u9F50\u4E0A\u6E38 ProjectForge MCP \u5951\u7EA6\u5347\u7EA7\u4E3A\u72EC\u7ACB\u5F3A\u7C7B\u578B\u5DE5\u5177\uFF1A${migrationHint}`);
+          }
+          throw new Error(`\u672A\u77E5\u5DE5\u5177: ${name}`);
+        }
+        const args = asObject(rawArgs);
+        validateCommandToolArgs(tool, args);
+        if (name === "pf_ensure_workspace") {
+          const res = await ensureLocalWorkspace(args, clientOptions);
+          return formatToolResult(res);
+        }
+        if (name === "pf_health") {
+          const res = await (0, projectforge_local_client_js_1.probeLocalProjectForge)(clientOptions);
+          return formatToolResult(res);
+        }
+        if (name === "pf_manage_workspaces") {
+          const action = asRequiredString(args.action, "action");
+          if (action === "list") {
+            return formatToolResult(await (0, projectforge_local_client_js_1.invokeLocalProjectForge)("ListWorkspaces", {}, clientOptions));
+          }
+          if (action === "upsert") {
+            return formatToolResult(await (0, projectforge_local_client_js_1.invokeLocalProjectForge)("UpsertWorkspace", {
+              ...args.id !== void 0 ? { id: args.id } : {},
+              alias: asRequiredString(args.alias, "alias"),
+              path: asRequiredString(args.path, "path"),
+              ...args.enabled !== void 0 ? { enabled: args.enabled } : {},
+              ...args.setActive !== void 0 ? { setActive: args.setActive } : {}
+            }, clientOptions));
+          }
+          if (action === "remove") {
+            const ref = typeof args.id === "string" && args.id.trim() ? args.id.trim() : asRequiredString(args.alias, "id/alias");
+            return formatToolResult(await (0, projectforge_local_client_js_1.invokeLocalProjectForge)("RemoveWorkspace", { id: ref }, clientOptions));
+          }
+          if (action === "set_active") {
+            const ref = typeof args.id === "string" && args.id.trim() ? args.id.trim() : asRequiredString(args.alias, "id/alias");
+            return formatToolResult(await (0, projectforge_local_client_js_1.invokeLocalProjectForge)("SetActiveWorkspace", { id: ref }, clientOptions));
+          }
+          throw new Error(`pf_manage_workspaces \u4E0D\u652F\u6301 action="${action}"`);
+        }
+        if (tool.command) {
+          const forwardArgs = READONLY_INSPECT_TOOLS.has(name) ? await resolveReadOnlyProjectArgs(args, clientOptions) : args;
+          const timeoutMs = resolveTransportTimeoutMs(tool.command, forwardArgs);
+          return formatToolResult(await (0, projectforge_local_client_js_1.invokeLocalProjectForge)(tool.command, forwardArgs, {
+            ...clientOptions,
+            ...timeoutMs !== void 0 ? { timeoutMs } : {}
+          }));
+        }
+        throw new Error(`\u5DE5\u5177 ${name} \u672A\u7ED1\u5B9A\u6267\u884C\u547D\u4EE4`);
+      } catch (error) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: error instanceof Error ? error.message : String(error)
+            }
+          ]
+        };
+      }
+    }
+    async function handleLocalProjectForgeMcpRequest3(req, clientOptions = {}) {
+      const id = req.id;
+      if (req.method === "notifications/initialized" || id === void 0) {
+        return null;
+      }
+      if (req.method === "initialize") {
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            protocolVersion: PROTOCOL_VERSION,
+            capabilities: { tools: {}, prompts: {}, resources: {} },
+            serverInfo: SERVER_INFO,
+            instructions: exports2.LOCAL_MCP_INSTRUCTIONS
+          }
+        };
+      }
+      if (req.method === "ping") {
+        return { jsonrpc: "2.0", id, result: {} };
+      }
+      if (req.method === "tools/list") {
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            tools: exports2.LOCAL_TOOLS.map(({ name, description, inputSchema, annotations }) => ({
+              name,
+              description,
+              inputSchema,
+              annotations
+            }))
+          }
+        };
+      }
+      if (req.method === "tools/call") {
+        const params = asObject(req.params, "params");
+        const toolName = asRequiredString(params.name, "params.name");
+        const result = await callLocalProjectForgeMcpTool2(toolName, params.arguments, clientOptions);
+        return { jsonrpc: "2.0", id, result };
+      }
+      if (req.method === "prompts/list") {
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            prompts: [
+              {
+                name: exports2.PROJECTFORGE_PROMPT_NAME,
+                description: "ProjectForge \u5DE5\u7A0B\u8C03\u67E5\u3001\u6279\u91CF\u7F16\u8F91\u4E0E\u9A8C\u8BC1\u5DE5\u4F5C\u6D41"
+              }
+            ]
+          }
+        };
+      }
+      if (req.method === "prompts/get") {
+        const params = asObject(req.params, "params");
+        const name = asRequiredString(params.name, "params.name");
+        if (name !== exports2.PROJECTFORGE_PROMPT_NAME) {
+          return {
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32602, message: `Unknown prompt: ${name}` }
+          };
+        }
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            messages: [
+              {
+                role: "user",
+                content: { type: "text", text: exports2.PROJECTFORGE_DEVELOPMENT_PROMPT }
+              }
+            ]
+          }
+        };
+      }
+      if (req.method === "resources/list") {
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            resources: [
+              {
+                uri: exports2.PROJECTFORGE_PROMPT_URI,
+                name: "ProjectForge development instructions",
+                mimeType: "text/markdown"
+              }
+            ]
+          }
+        };
+      }
+      if (req.method === "resources/templates/list") {
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: { resourceTemplates: [] }
+        };
+      }
+      if (req.method === "resources/read") {
+        const params = asObject(req.params, "params");
+        const uri = asRequiredString(params.uri, "params.uri");
+        if (uri !== exports2.PROJECTFORGE_PROMPT_URI) {
+          return {
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32602, message: `Unknown resource: ${uri}` }
+          };
+        }
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            contents: [
+              {
+                uri: exports2.PROJECTFORGE_PROMPT_URI,
+                mimeType: "text/markdown",
+                text: exports2.PROJECTFORGE_DEVELOPMENT_PROMPT
+              }
+            ]
+          }
+        };
+      }
+      return {
+        jsonrpc: "2.0",
+        id,
+        error: {
+          code: -32601,
+          message: `Method not found: ${req.method}`
+        }
+      };
+    }
+    function isLocalProjectForgeToolName2(name) {
+      return TOOL_BY_NAME.has(name) || Object.hasOwn(LEGACY_TOOL_HINTS, name);
+    }
+    function listLocalProjectForgeMcpTools2() {
+      return exports2.LOCAL_TOOLS.map(({ name, description, inputSchema, annotations }) => ({
+        name,
+        description,
+        inputSchema,
+        ...annotations ? { annotations } : {}
+      }));
+    }
+  }
+});
+
+// dist/projectforge-local-client.js
+var import_projectforge_local;
+var init_projectforge_local_client = __esm({
+  "dist/projectforge-local-client.js"() {
+    "use strict";
+    import_projectforge_local = __toESM(require_projectforge_local_mcp(), 1);
+  }
+});
+
+// dist/projectforge-local-mcp.js
+async function runLocalProjectForgeMcpServer(clientOptions = {}) {
+  const rl = readline.createInterface({
+    input: process.stdin,
+    crlfDelay: Number.POSITIVE_INFINITY
+  });
+  for await (const line of rl) {
+    const trimmed = line.trim();
+    if (!trimmed)
+      continue;
+    let req;
+    try {
+      req = JSON.parse(trimmed);
+    } catch {
+      process.stdout.write(`${JSON.stringify({
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32700, message: "Parse error" }
+      })}
+`);
+      continue;
+    }
+    const resp = await (0, import_projectforge_local2.handleLocalProjectForgeMcpRequest)(req, clientOptions);
+    if (resp) {
+      process.stdout.write(`${JSON.stringify(resp)}
+`);
+    }
+  }
+}
+var readline, import_projectforge_local2, import_projectforge_local3;
+var init_projectforge_local_mcp = __esm({
+  "dist/projectforge-local-mcp.js"() {
+    "use strict";
+    readline = __toESM(require("node:readline"), 1);
+    import_projectforge_local2 = __toESM(require_projectforge_local_mcp(), 1);
+    import_projectforge_local3 = __toESM(require_projectforge_local_mcp(), 1);
   }
 });
 
 // dist/projectforge-setup.js
 async function atomicWriteText(targetPath, content, mode) {
-  await (0, import_promises9.mkdir)((0, import_node_path7.dirname)(targetPath), { recursive: true });
+  await (0, import_promises9.mkdir)((0, import_node_path6.dirname)(targetPath), { recursive: true });
   const tmp = `${targetPath}.tmp-${process.pid}-${Date.now()}`;
   await (0, import_promises9.writeFile)(tmp, content, { encoding: "utf8", ...mode ? { mode } : {} });
   if (mode) {
@@ -24327,12 +24416,12 @@ async function atomicWriteText(targetPath, content, mode) {
   }
   await (0, import_promises9.rename)(tmp, targetPath);
 }
-function resolveCliEntryPath(home = (0, import_node_os7.homedir)(), explicit, argv1 = process.argv[1], platform = process.platform) {
-  const p = platform === "win32" ? import_node_path7.win32 : import_node_path7.posix;
+function resolveCliEntryPath(home = (0, import_node_os6.homedir)(), explicit, argv1 = process.argv[1], platform = process.platform) {
+  const p = platform === "win32" ? import_node_path6.win32 : import_node_path6.posix;
   if (explicit?.trim())
     return p.resolve(explicit.trim());
   const globalBin = p.join(home, ".vcpdeck", "bin", "vcpdeck.cjs");
-  if ((0, import_node_fs6.existsSync)(globalBin))
+  if ((0, import_node_fs5.existsSync)(globalBin))
     return globalBin;
   if (argv1?.trim())
     return p.resolve(argv1.trim());
@@ -24351,7 +24440,7 @@ function defaultWindowsEnvSetter(token) {
   });
 }
 async function runProjectForgeLocalSetup(options = {}) {
-  const home = options.homeDir ?? (0, import_node_os7.homedir)();
+  const home = options.homeDir ?? (0, import_node_os6.homedir)();
   const platform = options.platform ?? process.platform;
   const env = options.processEnv ?? process.env;
   const dryRun = Boolean(options.dryRun);
@@ -24359,16 +24448,16 @@ async function runProjectForgeLocalSetup(options = {}) {
   let token = null;
   let tokenSource = "env_or_cache";
   if (options.localToken?.trim()) {
-    token = (0, import_shared17.validateProjectForgeLocalToken)(options.localToken.trim());
+    token = (0, import_shared16.validateProjectForgeLocalToken)(options.localToken.trim());
     tokenSource = "flag";
   } else {
-    const cached = resolveLocalAuthToken(void 0, env, home);
+    const cached = (0, import_projectforge_local.resolveLocalAuthToken)(void 0, env, home);
     if (options.connectClient) {
       try {
         const sdk = await options.connectClient();
         const info = await sdk.projectforge.getLocalAuth({ reveal: true });
         if (info.token) {
-          token = (0, import_shared17.validateProjectForgeLocalToken)(info.token);
+          token = (0, import_shared16.validateProjectForgeLocalToken)(info.token);
           tokenSource = "server";
         }
       } catch (err) {
@@ -24378,17 +24467,17 @@ async function runProjectForgeLocalSetup(options = {}) {
       }
     }
     if (!token && cached) {
-      token = (0, import_shared17.validateProjectForgeLocalToken)(cached);
+      token = (0, import_shared16.validateProjectForgeLocalToken)(cached);
       tokenSource = "env_or_cache";
     }
   }
   if (!token) {
     throw new Error("\u672A\u83B7\u53D6\u5230\u96C6\u7FA4\u7EDF\u4E00 Token\uFF1A\u8BF7\u5148\u914D\u7F6E CLI \u73AF\u5883\uFF08vcpdeck env add\uFF09\u6216\u4F20\u5165 --local-token=<tok>");
   }
-  const skillPath = (0, import_node_path7.join)(home, ".agents", "skills", "projectforge-local", "SKILL.md");
-  const mcpConfigPath = options.skipAgy ? null : (0, import_node_path7.join)(home, ".gemini", "config", "mcp_config.json");
-  const rulePath = options.skipAgy ? null : (0, import_node_path7.join)(home, ".gemini", "config", "rules", "projectforge-local.md");
-  const posixEnvFile = platform === "win32" ? null : (0, import_node_path7.join)(home, ".vcpdeck", "pf-local.env");
+  const skillPath = (0, import_node_path6.join)(home, ".agents", "skills", "projectforge-local", "SKILL.md");
+  const mcpConfigPath = options.skipAgy ? null : (0, import_node_path6.join)(home, ".gemini", "config", "mcp_config.json");
+  const rulePath = options.skipAgy ? null : (0, import_node_path6.join)(home, ".gemini", "config", "rules", "projectforge-local.md");
+  const posixEnvFile = platform === "win32" ? null : (0, import_node_path6.join)(home, ".vcpdeck", "pf-local.env");
   let windowsUserEnvUpdated = false;
   if (!dryRun) {
     await atomicWriteText(skillPath, PROJECTFORGE_LOCAL_SKILL_MD);
@@ -24443,7 +24532,7 @@ export VCPDECK_PF_LOCAL_TOKEN=${safeQuoted}
   };
   if (!options.skipHealth) {
     try {
-      const probe = options.probeHealth ?? probeLocalProjectForge;
+      const probe = options.probeHealth ?? import_projectforge_local.probeLocalProjectForge;
       const res = await probe({
         token,
         processEnv: env,
@@ -24473,16 +24562,16 @@ export VCPDECK_PF_LOCAL_TOKEN=${safeQuoted}
     dryRun
   };
 }
-var import_node_child_process2, import_node_fs6, import_promises9, import_node_os7, import_node_path7, import_shared17, PROJECTFORGE_LOCAL_SKILL_MD, PROJECTFORGE_LOCAL_RULE_MD;
+var import_node_child_process2, import_node_fs5, import_promises9, import_node_os6, import_node_path6, import_shared16, PROJECTFORGE_LOCAL_SKILL_MD, PROJECTFORGE_LOCAL_RULE_MD;
 var init_projectforge_setup = __esm({
   "dist/projectforge-setup.js"() {
     "use strict";
     import_node_child_process2 = require("node:child_process");
-    import_node_fs6 = require("node:fs");
+    import_node_fs5 = require("node:fs");
     import_promises9 = require("node:fs/promises");
-    import_node_os7 = require("node:os");
-    import_node_path7 = require("node:path");
-    import_shared17 = __toESM(require_dist(), 1);
+    import_node_os6 = require("node:os");
+    import_node_path6 = require("node:path");
+    import_shared16 = __toESM(require_dist(), 1);
     init_projectforge_local_client();
     PROJECTFORGE_LOCAL_SKILL_MD = `---
 name: projectforge-local
@@ -24868,7 +24957,7 @@ async function runInvoke(argv, context) {
   const useLocal = forceLocal || !forceServer && (clientRef === "local" || clientRef === "self");
   let result;
   if (useLocal) {
-    result = await invokeLocalProjectForge(command, params, {
+    result = await (0, import_projectforge_local.invokeLocalProjectForge)(command, params, {
       token: stringOption(options, "local-token"),
       timeoutMs,
       processEnv: context.processEnv
@@ -24901,7 +24990,7 @@ async function runLocalToken(argv, context) {
       value: ["local-token"],
       boolean: ["json"]
     });
-    const health = await probeLocalProjectForge({
+    const health = await (0, import_projectforge_local.probeLocalProjectForge)({
       token: stringOption(options2, "local-token"),
       processEnv: context.processEnv
     });
@@ -25314,7 +25403,7 @@ ${agent.personaText}` : "\uFF08\u672A\u8BBE\u7F6E\uFF09"}`
       personaText = personaInline;
     }
     if (personaText !== void 0 && options["clean-persona"]) {
-      personaText = (0, import_shared18.cleanVcpPersonaText)(personaText);
+      personaText = (0, import_shared17.cleanVcpPersonaText)(personaText);
     }
     const input = {
       name,
@@ -25395,7 +25484,7 @@ ${agent.personaText}` : "\uFF08\u672A\u8BBE\u7F6E\uFF09"}`
       personaText = personaInline;
     }
     if (typeof personaText === "string" && options["clean-persona"]) {
-      personaText = (0, import_shared18.cleanVcpPersonaText)(personaText);
+      personaText = (0, import_shared17.cleanVcpPersonaText)(personaText);
     }
     const patch = {
       ...stringOption(options, "name") ? { name: stringOption(options, "name") } : {},
@@ -25587,12 +25676,12 @@ async function runOneRing(argv, context) {
 
 ${vcpUsage()}`);
 }
-var import_promises11, import_shared18;
+var import_promises11, import_shared17;
 var init_vcp_bridge_command = __esm({
   "dist/vcp-bridge-command.js"() {
     "use strict";
     import_promises11 = require("node:fs/promises");
-    import_shared18 = __toESM(require_dist(), 1);
+    import_shared17 = __toESM(require_dist(), 1);
     init_arguments();
     init_authenticated_client();
     init_environment();
@@ -26654,7 +26743,7 @@ async function runNotifyCommand(subcommand, rest, context = {}) {
       throw new Error("\u7F3A\u5C11 --body=<text> \u53C2\u6570");
     }
     const levelRaw = stringOption(parsed.options, "level");
-    if (levelRaw && !import_shared19.NOTIFICATION_LEVELS.includes(levelRaw)) {
+    if (levelRaw && !import_shared18.NOTIFICATION_LEVELS.includes(levelRaw)) {
       throw new Error(`\u65E0\u6548 --level: ${levelRaw}`);
     }
     const tagsRaw = stringOption(parsed.options, "tags");
@@ -26761,7 +26850,7 @@ async function runNotifyCommand(subcommand, rest, context = {}) {
         throw new Error("\u7F3A\u5C11 --topic");
       const kind = stringOption(parsed.options, "kind") ?? "ntfy";
       const authRaw = stringOption(parsed.options, "auth") ?? "none";
-      if (!import_shared19.NTFY_AUTH_TYPES.includes(authRaw)) {
+      if (!import_shared18.NTFY_AUTH_TYPES.includes(authRaw)) {
         throw new Error(`\u65E0\u6548 --auth: ${authRaw}`);
       }
       const priorityRaw = parseOptionalInt(stringOption(parsed.options, "priority"), "--priority");
@@ -26877,11 +26966,11 @@ ${notifyUsage()}`);
 
 ${notifyUsage()}`);
 }
-var import_shared19;
+var import_shared18;
 var init_notify_command = __esm({
   "dist/notify-command.js"() {
     "use strict";
-    import_shared19 = __toESM(require_dist(), 1);
+    import_shared18 = __toESM(require_dist(), 1);
     init_arguments();
     init_authenticated_client();
     init_environment();
@@ -26896,7 +26985,7 @@ __export(index_exports, {
   run: () => run
 });
 module.exports = __toCommonJS(index_exports);
-var import_shared20 = __toESM(require_dist(), 1);
+var import_shared19 = __toESM(require_dist(), 1);
 
 // dist/env-command.js
 init_authenticated_client();
@@ -27286,10 +27375,10 @@ function parseFileArgs(argv, extraValueOptions = [], booleanOptions = [], requir
     value: ["env", "environment", "root", ...extraValueOptions],
     boolean: ["json", ...booleanOptions]
   });
-  const [clientFilter, path2] = positionals;
-  if (!clientFilter || requirePath && !path2)
+  const [clientFilter, path] = positionals;
+  if (!clientFilter || requirePath && !path)
     throw new Error(filesUsage());
-  return { clientFilter, path: path2, options };
+  return { clientFilter, path, options };
 }
 async function openContext(context, options) {
   const environment = await resolveEnvironment({
@@ -27316,22 +27405,22 @@ async function runRoots(argv, context) {
     log(`  ${root}`);
 }
 async function runList(argv, context) {
-  const { clientFilter, path: path2, options } = parseFileArgs(argv, [], [], true);
+  const { clientFilter, path, options } = parseFileArgs(argv, [], [], true);
   const { environment, client } = await openContext(context, options);
   const clientId = await resolveClientId(clientFilter, client);
   const rootDir = await resolveRootDir(client, clientId, stringOption(options, "root"), context);
-  const entries = await runFileJob(client, clientId, "file.list", { rootDir, path: path2 }, context);
+  const entries = await runFileJob(client, clientId, "file.list", { rootDir, path }, context);
   if (options.json === true) {
     (context.log ?? console.log)(JSON.stringify(entries, null, 2));
     return;
   }
   const log = context.log ?? console.log;
   log(formatEnvironmentSummary(environment));
-  log(formatListing(rootDir, path2, entries.entries));
+  log(formatListing(rootDir, path, entries.entries));
 }
-function formatListing(rootDir, path2, entries) {
+function formatListing(rootDir, path, entries) {
   if (entries.length === 0)
-    return `${joinDisplayPath(rootDir, path2)}\uFF1A\u7A7A\u76EE\u5F55`;
+    return `${joinDisplayPath(rootDir, path)}\uFF1A\u7A7A\u76EE\u5F55`;
   const sorted = [...entries].sort((a, b) => {
     if (a.kind !== b.kind)
       return a.kind === "dir" ? -1 : 1;
@@ -27345,19 +27434,19 @@ function formatListing(rootDir, path2, entries) {
     mtime: entry.mtime
   }));
   return [
-    `${joinDisplayPath(rootDir, path2)}\uFF1A\u5171 ${sorted.length} \u9879 \xB7 \u76EE\u5F55 ${dirCount} \xB7 \u6587\u4EF6 ${sorted.length - dirCount}`,
+    `${joinDisplayPath(rootDir, path)}\uFF1A\u5171 ${sorted.length} \u9879 \xB7 \u76EE\u5F55 ${dirCount} \xB7 \u6587\u4EF6 ${sorted.length - dirCount}`,
     formatTable2(lines, ["name", "kind", "size", "mtime"])
   ].join("\n");
 }
-function joinDisplayPath(rootDir, path2) {
-  return `${rootDir.replace(/[\\/]+$/, "")}/${path2.replace(/^[\\/]+/, "")}`;
+function joinDisplayPath(rootDir, path) {
+  return `${rootDir.replace(/[\\/]+$/, "")}/${path.replace(/^[\\/]+/, "")}`;
 }
 async function runStat(argv, context) {
-  const { clientFilter, path: path2, options } = parseFileArgs(argv, [], [], true);
+  const { clientFilter, path, options } = parseFileArgs(argv, [], [], true);
   const { environment, client } = await openContext(context, options);
   const clientId = await resolveClientId(clientFilter, client);
   const rootDir = await resolveRootDir(client, clientId, stringOption(options, "root"), context);
-  const stat3 = await runFileJob(client, clientId, "file.stat", { rootDir, path: path2 }, context);
+  const stat3 = await runFileJob(client, clientId, "file.stat", { rootDir, path }, context);
   if (options.json === true) {
     (context.log ?? console.log)(JSON.stringify(stat3, null, 2));
     return;
@@ -27365,30 +27454,30 @@ async function runStat(argv, context) {
   const log = context.log ?? console.log;
   log(formatEnvironmentSummary(environment));
   log([
-    `Path: ${joinDisplayPath(rootDir, path2)}`,
+    `Path: ${joinDisplayPath(rootDir, path)}`,
     `Kind: ${stat3.kind}`,
     `Size: ${stat3.size}`,
     `Mtime: ${stat3.mtime}`
   ].join("\n"));
 }
 async function runRead(argv, context) {
-  const { clientFilter, path: path2, options } = parseFileArgs(argv, ["max-bytes"], [], true);
+  const { clientFilter, path, options } = parseFileArgs(argv, ["max-bytes"], [], true);
   const { environment, client } = await openContext(context, options);
   const clientId = await resolveClientId(clientFilter, client);
   const rootDir = await resolveRootDir(client, clientId, stringOption(options, "root"), context);
   const maxBytes = parseMaxBytes(stringOption(options, "max-bytes"));
-  const result = await runFileJob(client, clientId, "file.readText", { rootDir, path: path2, ...maxBytes === void 0 ? {} : { maxBytes } }, context);
+  const result = await runFileJob(client, clientId, "file.readText", { rootDir, path, ...maxBytes === void 0 ? {} : { maxBytes } }, context);
   if (options.json === true) {
     (context.log ?? console.log)(JSON.stringify(result, null, 2));
     return;
   }
   const log = context.log ?? console.log;
   log(formatEnvironmentSummary(environment));
-  log(`\u2500\u2500 ${joinDisplayPath(rootDir, path2)}\uFF08${result.size} bytes\uFF09\u2500\u2500`);
+  log(`\u2500\u2500 ${joinDisplayPath(rootDir, path)}\uFF08${result.size} bytes\uFF09\u2500\u2500`);
   log(result.content.trimEnd());
 }
 async function runReadRange(argv, context) {
-  const { clientFilter, path: path2, options } = parseFileArgs(argv, ["offset", "length"], ["from-end"], true);
+  const { clientFilter, path, options } = parseFileArgs(argv, ["offset", "length"], ["from-end"], true);
   const offset = parseRangeOffset(stringOption(options, "offset"));
   const length = parseRangeLength(stringOption(options, "length"));
   const fromEnd = options["from-end"] === true;
@@ -27400,7 +27489,7 @@ async function runReadRange(argv, context) {
   const rootDir = await resolveRootDir(client, clientId, stringOption(options, "root"), context);
   const result = await runFileJob(client, clientId, "file.readRange", {
     rootDir,
-    path: path2,
+    path,
     ...offset === void 0 ? {} : { offset },
     ...length === void 0 ? {} : { length },
     ...fromEnd ? { fromEnd: true } : {}
@@ -27414,7 +27503,7 @@ async function runReadRange(argv, context) {
   const endOffset = result.offset + result.length;
   const beforeHint = result.hasMoreBefore ? "\u524D\u5411\u8FD8\u6709" : "\u5DF2\u5230\u6587\u4EF6\u5934";
   const afterHint = result.hasMoreAfter ? "\u540E\u5411\u8FD8\u6709" : "\u5DF2\u5230\u6587\u4EF6\u5C3E";
-  log(`\u2500\u2500 ${joinDisplayPath(rootDir, path2)}\uFF08${result.offset}..${endOffset} / ${result.totalSize} bytes \xB7 ${beforeHint} \xB7 ${afterHint}\uFF09\u2500\u2500`);
+  log(`\u2500\u2500 ${joinDisplayPath(rootDir, path)}\uFF08${result.offset}..${endOffset} / ${result.totalSize} bytes \xB7 ${beforeHint} \xB7 ${afterHint}\uFF09\u2500\u2500`);
   if (result.isBinary) {
     log("[\u4E8C\u8FDB\u5236\u6587\u4EF6\uFF0C\u5DF2\u8DF3\u8FC7\u6B63\u6587\u5C55\u793A]");
     return;
@@ -27434,7 +27523,7 @@ async function readWriteContent(options) {
   return Buffer.concat(chunks).toString("utf8");
 }
 async function runWrite(argv, context) {
-  const { clientFilter, path: path2, options } = parseFileArgs(argv, ["input"], [], true);
+  const { clientFilter, path, options } = parseFileArgs(argv, ["input"], [], true);
   const { environment, client } = await openContext(context, options);
   const clientId = await resolveClientId(clientFilter, client);
   const rootDir = await resolveRootDir(client, clientId, stringOption(options, "root"), context);
@@ -27443,50 +27532,50 @@ async function runWrite(argv, context) {
   const log = context.log ?? console.log;
   if (options.json !== true) {
     log(formatEnvironmentSummary(environment));
-    log(`[vcpdeck] \u5199\u5165 ${clientFilter}:${joinDisplayPath(rootDir, path2)}\uFF08${bytes} bytes\uFF0C\u8986\u76D6\u5DF2\u6709\u6587\u4EF6\uFF09`);
+    log(`[vcpdeck] \u5199\u5165 ${clientFilter}:${joinDisplayPath(rootDir, path)}\uFF08${bytes} bytes\uFF0C\u8986\u76D6\u5DF2\u6709\u6587\u4EF6\uFF09`);
   }
-  const result = await runFileJob(client, clientId, "file.writeText", { rootDir, path: path2, content }, context);
+  const result = await runFileJob(client, clientId, "file.writeText", { rootDir, path, content }, context);
   if (options.json === true) {
     log(JSON.stringify({ ...result, bytes }, null, 2));
     return;
   }
-  logChangeResult(log, "\u5199\u5165", joinDisplayPath(rootDir, path2), result, `${bytes} bytes`);
+  logChangeResult(log, "\u5199\u5165", joinDisplayPath(rootDir, path), result, `${bytes} bytes`);
 }
 async function runMkdir(argv, context) {
-  const { clientFilter, path: path2, options } = parseFileArgs(argv, [], [], true);
+  const { clientFilter, path, options } = parseFileArgs(argv, [], [], true);
   const { environment, client } = await openContext(context, options);
   const clientId = await resolveClientId(clientFilter, client);
   const rootDir = await resolveRootDir(client, clientId, stringOption(options, "root"), context);
   const log = context.log ?? console.log;
   if (options.json !== true)
     log(formatEnvironmentSummary(environment));
-  log(`[vcpdeck] \u521B\u5EFA\u76EE\u5F55 ${clientFilter}:${joinDisplayPath(rootDir, path2)}\uFF08\u9012\u5F52\uFF09`);
-  const result = await runFileJob(client, clientId, "file.mkdir", { rootDir, path: path2 }, context);
+  log(`[vcpdeck] \u521B\u5EFA\u76EE\u5F55 ${clientFilter}:${joinDisplayPath(rootDir, path)}\uFF08\u9012\u5F52\uFF09`);
+  const result = await runFileJob(client, clientId, "file.mkdir", { rootDir, path }, context);
   if (options.json === true) {
     log(JSON.stringify(result, null, 2));
     return;
   }
-  logChangeResult(log, "\u521B\u5EFA\u76EE\u5F55", joinDisplayPath(rootDir, path2), result);
+  logChangeResult(log, "\u521B\u5EFA\u76EE\u5F55", joinDisplayPath(rootDir, path), result);
 }
 async function runDelete(argv, context) {
-  const { clientFilter, path: path2, options } = parseFileArgs(argv, [], ["recursive"], true);
+  const { clientFilter, path, options } = parseFileArgs(argv, [], ["recursive"], true);
   const { environment, client } = await openContext(context, options);
   const clientId = await resolveClientId(clientFilter, client);
   const rootDir = await resolveRootDir(client, clientId, stringOption(options, "root"), context);
   const recursive = options.recursive === true;
-  const payload = { rootDir, path: path2 };
+  const payload = { rootDir, path };
   if (recursive)
     payload.recursive = true;
   const log = context.log ?? console.log;
   if (options.json !== true)
     log(formatEnvironmentSummary(environment));
-  log(`[vcpdeck] \u5220\u9664 ${clientFilter}:${joinDisplayPath(rootDir, path2)}${recursive ? "\uFF08\u9012\u5F52\u5220\u9664\u6574\u4E2A\u76EE\u5F55\u6811\uFF0C\u4E0D\u53EF\u6062\u590D\uFF09" : "\uFF08\u4E0D\u53EF\u6062\u590D\uFF09"}`);
+  log(`[vcpdeck] \u5220\u9664 ${clientFilter}:${joinDisplayPath(rootDir, path)}${recursive ? "\uFF08\u9012\u5F52\u5220\u9664\u6574\u4E2A\u76EE\u5F55\u6811\uFF0C\u4E0D\u53EF\u6062\u590D\uFF09" : "\uFF08\u4E0D\u53EF\u6062\u590D\uFF09"}`);
   const result = await runFileJob(client, clientId, "file.delete", payload, context);
   if (options.json === true) {
     log(JSON.stringify(result, null, 2));
     return;
   }
-  logChangeResult(log, "\u5220\u9664", joinDisplayPath(rootDir, path2), result);
+  logChangeResult(log, "\u5220\u9664", joinDisplayPath(rootDir, path), result);
 }
 async function runMove(argv, context) {
   const { positionals, options } = parseCommandArgs(argv, {
@@ -27776,7 +27865,7 @@ function resolveServerUrl(baseUrl, url2) {
   }
 }
 function sleep3(ms) {
-  return new Promise((resolve3) => setTimeout(resolve3, ms));
+  return new Promise((resolve2) => setTimeout(resolve2, ms));
 }
 async function putFilePart(client, jobId, partNumber, initialUrl, bytes, context) {
   const fetcher = context.directFetch ?? globalThis.fetch;
@@ -29069,7 +29158,7 @@ function parseTimeoutSeconds(options) {
   return seconds;
 }
 function sleep4(ms) {
-  return new Promise((resolve3) => setTimeout(resolve3, ms));
+  return new Promise((resolve2) => setTimeout(resolve2, ms));
 }
 function validateArchives(zipPaths) {
   const archives = zipPaths.map(platformOfFile);
@@ -29123,8 +29212,8 @@ function uploadOrderRank(archive) {
     return 0;
   return archive.artifactKind === "delta" ? 1 : 2;
 }
-function platformOfFile(path2) {
-  const name = path2.split(/[\\/]/).pop() ?? "";
+function platformOfFile(path) {
+  const name = path.split(/[\\/]/).pop() ?? "";
   const match = VERSION_RE.exec(name);
   if (!match) {
     throw new Error(`\u6587\u4EF6\u540D\u5E94\u5F62\u5982 vcpdeck-<x.y.z>-universal.zip / vcpdeck-<x.y.z>-win-x64.zip / vcpdeck-<x.y.z>-linux-x64.zip\uFF08\u53EF\u9644 -delta-<fromVersion>\uFF09: ${name}`);
@@ -29137,10 +29226,10 @@ function platformOfFile(path2) {
     fromVersion: match[3] ?? ""
   };
 }
-function sha256File(path2) {
-  return new Promise((resolve3, reject) => {
+function sha256File(path) {
+  return new Promise((resolve2, reject) => {
     const hash = (0, import_node_crypto3.createHash)("sha256");
-    (0, import_node_fs4.createReadStream)(path2).on("error", reject).on("data", (chunk) => hash.update(chunk)).on("end", () => resolve3(hash.digest("hex")));
+    (0, import_node_fs4.createReadStream)(path).on("error", reject).on("data", (chunk) => hash.update(chunk)).on("end", () => resolve2(hash.digest("hex")));
   });
 }
 async function uploadOne(client, zipPath, log, context, archive) {
@@ -29634,7 +29723,7 @@ async function run(argv, context = {}) {
   const [command, subcommand, ...rest] = argv;
   try {
     if (command === "version" || command === "--version" || command === "-v") {
-      log(import_shared20.VERSION);
+      log(import_shared19.VERSION);
       return 0;
     }
     if (command === "env") {

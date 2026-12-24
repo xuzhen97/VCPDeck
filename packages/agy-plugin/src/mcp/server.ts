@@ -8,6 +8,18 @@ import type {
 	VcpBridgeHealthStatus,
 	VcpOneRingReadResult,
 } from "@vcpdeck/shared";
+import {
+	callLocalProjectForgeMcpTool,
+	isLocalProjectForgeToolName,
+	listLocalProjectForgeMcpTools,
+	type LocalProjectForgeClientOptions,
+	PROJECTFORGE_DEVELOPMENT_PROMPT,
+	PROJECTFORGE_PROMPT_NAME,
+	PROJECTFORGE_PROMPT_URI,
+	probeLocalProjectForge,
+	resolveLocalAuthToken,
+	resolveLocalEndpointUrl,
+} from "@vcpdeck/shared/projectforge-local";
 import { buildAgentContextBlock } from "../core/context-builder.js";
 import {
 	type AntigravityConversationRecord,
@@ -17,7 +29,9 @@ import {
 	isConversationOwnedByAgent,
 } from "../core/conversation-service.js";
 import {
+	type DeckAuthContext,
 	type DeckEnvSummary,
+	resolveDeckAuthContext,
 	resolveDeckClient,
 	withTimeout,
 } from "../core/env-client.js";
@@ -26,6 +40,7 @@ import {
 	type StudioLocalClientSnapshot,
 	savePluginSelfClientBinding,
 } from "../core/local-client.js";
+import { detectGlobalMcpConflicts } from "../core/mcp-conflict-detector.js";
 import {
 	appendToolCallRecord,
 	DEFAULT_TOPIC_CATEGORIES,
@@ -38,6 +53,7 @@ import {
 	loadCachedAgents,
 	loadSessionState,
 	loadSettings,
+	normalizeMcpGatewayProfile,
 	type StudioSettings,
 	type StudioTopic,
 	saveCachedAgents,
@@ -47,6 +63,7 @@ import {
 	upsertCachedAgent,
 	upsertTopic,
 } from "../core/studio-store.js";
+import { VcpDeckGatewayBridge } from "./gateway-bridge.js";
 import { clampText, matchBinding } from "../core/transcript-parser.js";
 import {
 	buildHoronManualPointerNotice,
@@ -107,7 +124,12 @@ export interface StudioServerDeps {
 	appHtmlPath?: string;
 	processEnv?: NodeJS.ProcessEnv;
 	resolveClient?: () => Promise<{ client: VcpDeckClient; summary: DeckEnvSummary }>;
+	resolveAuth?: () => Promise<DeckAuthContext>;
 	horonFetch?: typeof fetch;
+	gatewayFetch?: typeof fetch;
+	pfClientOptions?: LocalProjectForgeClientOptions;
+	globalMcpConfigPath?: string;
+	onNotify?: (notification: Record<string, unknown>) => void;
 }
 
 interface McpToolDef {
@@ -368,6 +390,19 @@ const TOOLS: McpToolDef[] = [
 					},
 					additionalProperties: false,
 				},
+				mcpBridgeAction: {
+					type: "string",
+					enum: ["get", "save", "probe"],
+				},
+				mcpBridgeConfig: {
+					type: "object",
+					properties: {
+						mcpGatewayEnabled: { type: "boolean" },
+						mcpGatewayProfile: { type: "string" },
+						pfLocalEnabled: { type: "boolean" },
+					},
+					additionalProperties: false,
+				},
 			},
 			additionalProperties: false,
 		},
@@ -588,6 +623,150 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 		return resolveDeckClient({ processEnv });
 	};
 
+	const getAuthContext = async (): Promise<DeckAuthContext> => {
+		if (deps.resolveAuth) return deps.resolveAuth();
+		const { auth } = await resolveDeckAuthContext({ processEnv });
+		return auth;
+	};
+
+	const pfOptions: LocalProjectForgeClientOptions = {
+		processEnv,
+		...(deps.pfClientOptions ?? {}),
+	};
+
+	let cachedLocalClientId: string | undefined;
+	const gatewayBridge = new VcpDeckGatewayBridge({
+		resolveAuth: getAuthContext,
+		resolveLocalClientId: async () => cachedLocalClientId,
+		fetchImpl: deps.gatewayFetch,
+	});
+
+	const notifyToolsListChanged = () => {
+		deps.onNotify?.({
+			jsonrpc: "2.0",
+			method: "notifications/tools/list_changed",
+		});
+	};
+
+	const buildMcpBridgeSnapshot = async (includeProbe: boolean) => {
+		const settings = loadSettings(dataDir);
+		const conflicts = detectGlobalMcpConflicts(
+			deps.globalMcpConfigPath
+				? { configPath: deps.globalMcpConfigPath }
+				: undefined,
+		);
+		const pfEndpoint = resolveLocalEndpointUrl(
+			pfOptions.processEnv ?? processEnv,
+			pfOptions.homeDir,
+		);
+		const pfHasToken = Boolean(
+			resolveLocalAuthToken(
+				pfOptions.token,
+				pfOptions.processEnv ?? processEnv,
+				pfOptions.homeDir,
+			),
+		);
+
+		let gatewayProbe: Awaited<ReturnType<VcpDeckGatewayBridge["probe"]>> | null =
+			null;
+		let pfProbe: {
+			ok: boolean;
+			baseUrl: string;
+			source: string;
+			hasToken: boolean;
+			detail?: Record<string, unknown>;
+			error?: string;
+		} | null = null;
+
+		if (includeProbe) {
+			const [gwRes, pfRes] = await Promise.all([
+				settings.mcpGatewayEnabled
+					? gatewayBridge.probe(settings.mcpGatewayProfile)
+					: Promise.resolve({
+							ok: false,
+							profile: settings.mcpGatewayProfile,
+							toolCount: 0,
+							fallback: false,
+							error: "已关闭",
+						}),
+				settings.pfLocalEnabled
+					? probeLocalProjectForge({ ...pfOptions, timeoutMs: 3000 })
+							.then((detail) => ({
+								ok: true,
+								baseUrl: pfOptions.baseUrl ?? pfEndpoint.baseUrl,
+								source: pfEndpoint.source,
+								hasToken: pfHasToken,
+								detail,
+							}))
+							.catch((err) => ({
+								ok: false,
+								baseUrl: pfOptions.baseUrl ?? pfEndpoint.baseUrl,
+								source: pfEndpoint.source,
+								hasToken: pfHasToken,
+								error: err instanceof Error ? err.message : String(err),
+							}))
+					: Promise.resolve({
+							ok: false,
+							baseUrl: pfOptions.baseUrl ?? pfEndpoint.baseUrl,
+							source: pfEndpoint.source,
+							hasToken: pfHasToken,
+							error: "已关闭",
+						}),
+			]);
+			gatewayProbe = gwRes;
+			pfProbe = pfRes;
+		}
+
+		return {
+			mcpGatewayEnabled: settings.mcpGatewayEnabled,
+			mcpGatewayProfile: settings.mcpGatewayProfile,
+			pfLocalEnabled: settings.pfLocalEnabled,
+			pfToolCount: listLocalProjectForgeMcpTools().length,
+			pfEndpoint: {
+				baseUrl: pfOptions.baseUrl ?? pfEndpoint.baseUrl,
+				source: pfEndpoint.source,
+				hasToken: pfHasToken,
+			},
+			conflicts,
+			gatewayProbe,
+			pfProbe,
+		};
+	};
+
+	const applyMcpBridgeConfigPatch = async (
+		cfg: Record<string, unknown>,
+	): Promise<McpToolResult> => {
+		const cur = loadSettings(dataDir);
+		const next: StudioSettings = {
+			...cur,
+			mcpGatewayEnabled:
+				typeof cfg.mcpGatewayEnabled === "boolean"
+					? cfg.mcpGatewayEnabled
+					: cur.mcpGatewayEnabled,
+			mcpGatewayProfile:
+				typeof cfg.mcpGatewayProfile === "string"
+					? normalizeMcpGatewayProfile(cfg.mcpGatewayProfile)
+					: cur.mcpGatewayProfile,
+			pfLocalEnabled:
+				typeof cfg.pfLocalEnabled === "boolean"
+					? cfg.pfLocalEnabled
+					: cur.pfLocalEnabled,
+		};
+		saveSettings(next, dataDir);
+		gatewayBridge.invalidate();
+		notifyToolsListChanged();
+		const snap = await buildMcpBridgeSnapshot(false);
+		return {
+			content: [
+				{
+					type: "text",
+					text: `MCP 集成配置已保存（网关=${next.mcpGatewayEnabled ? `开/${next.mcpGatewayProfile}` : "关"}，ProjectForge=${next.pfLocalEnabled ? "开" : "关"}）`,
+				},
+			],
+			structuredContent: snap as unknown as Record<string, unknown>,
+		};
+	};
+
 	const syncAgentTopicsWithIde = async (
 		agentName: string,
 		includeArchived = false,
@@ -660,6 +839,9 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 			]);
 			agents = page.data;
 			localClient = detectedLocal;
+			if (detectedLocal?.client?.clientId) {
+				cachedLocalClientId = detectedLocal.client.clientId;
+			}
 			saveCachedAgents(agents, summary.server, dataDir);
 
 			if (includeHealth) {
@@ -677,6 +859,7 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 		}
 
 		const topicState = await syncAgentTopicsWithIde(settings.activeAgent, false);
+		const mcpBridge = await buildMcpBridgeSnapshot(false);
 		return {
 			activeAgent: settings.activeAgent,
 			defaultUserName: settings.defaultUserName,
@@ -686,6 +869,7 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 			health,
 			localClient,
 			agents,
+			mcpBridge,
 			...topicState,
 		};
 	};
@@ -1571,6 +1755,31 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 			if (horonAction === "install-starter") {
 				return await executeHoronStarterInstall(horonSessionId);
 			}
+			const mcpBridgeAction =
+				typeof args.mcpBridgeAction === "string"
+					? args.mcpBridgeAction.trim()
+					: "";
+			if (mcpBridgeAction === "get") {
+				const snap = await buildMcpBridgeSnapshot(false);
+				return {
+					content: [{ type: "text", text: JSON.stringify(snap) }],
+					structuredContent: snap as unknown as Record<string, unknown>,
+				};
+			}
+			if (mcpBridgeAction === "probe") {
+				const snap = await buildMcpBridgeSnapshot(true);
+				return {
+					content: [{ type: "text", text: JSON.stringify(snap) }],
+					structuredContent: snap as unknown as Record<string, unknown>,
+				};
+			}
+			if (mcpBridgeAction === "save") {
+				const cfg =
+					args.mcpBridgeConfig && typeof args.mcpBridgeConfig === "object"
+						? (args.mcpBridgeConfig as Record<string, unknown>)
+						: {};
+				return await applyMcpBridgeConfigPatch(cfg);
+			}
 			const state = await buildFullState(!args.skipHealth);
 			return {
 				content: [{ type: "text", text: "ok" }],
@@ -1822,6 +2031,91 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 			return await handleTopicsTool({ ...args, action: "delete" });
 		}
 
+		// ── 内嵌本机 ProjectForge 工具（受 pfLocalEnabled 开关控制） ──
+		if (isLocalProjectForgeToolName(name)) {
+			const settings = loadSettings(dataDir);
+			if (!settings.pfLocalEnabled) {
+				return {
+					isError: true,
+					content: [
+						{
+							type: "text",
+							text: "本机 ProjectForge (pf_*) 工具已在 VCPDeck Agent Studio 中关闭，请在右侧「VCP Agents (Deck) → MCP 集成」页签开启后再试。",
+						},
+					],
+				};
+			}
+			const startedAt = Date.now();
+			const result = await callLocalProjectForgeMcpTool(name, args, pfOptions);
+			const preview = result.content[0]?.text ?? "";
+			recordAuditCall({
+				toolName: name,
+				agentName: settings.activeAgent,
+				command: "pf-local",
+				summary: result.isError ? "error" : "ok",
+				args,
+				startedAt,
+				status: result.isError ? "failure" : "success",
+				resultPreview: clampText(preview, 600),
+				...(result.isError ? { errorMessage: clampText(preview, 240) } : {}),
+			});
+			return result;
+		}
+
+		// ── 内嵌 VCPDeck MCP 网关工具（受 mcpGatewayEnabled 开关控制） ──
+		if (gatewayBridge.isGatewayToolName(name)) {
+			const settings = loadSettings(dataDir);
+			if (!settings.mcpGatewayEnabled) {
+				return {
+					isError: true,
+					content: [
+						{
+							type: "text",
+							text: "VCPDeck MCP 网关已在 VCPDeck Agent Studio 中关闭，请在右侧「VCP Agents (Deck) → MCP 集成」页签开启后再试。",
+						},
+					],
+				};
+			}
+			const startedAt = Date.now();
+			try {
+				const result = await gatewayBridge.callTool(
+					settings.mcpGatewayProfile,
+					name,
+					args,
+				);
+				const preview = result.content[0]?.text ?? "";
+				recordAuditCall({
+					toolName: name,
+					agentName: settings.activeAgent,
+					command: `gateway:${settings.mcpGatewayProfile}`,
+					summary: result.isError ? "error" : "ok",
+					args,
+					startedAt,
+					status: result.isError ? "failure" : "success",
+					resultPreview: clampText(preview, 600),
+					...(result.isError ? { errorMessage: clampText(preview, 240) } : {}),
+				});
+				return result;
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				recordAuditCall({
+					toolName: name,
+					agentName: settings.activeAgent,
+					command: `gateway:${settings.mcpGatewayProfile}`,
+					summary: "error",
+					args,
+					startedAt,
+					status: "failure",
+					resultPreview: "",
+					errorMessage: clampText(msg, 240),
+				});
+				return {
+					isError: true,
+					content: [{ type: "text", text: msg }],
+				};
+			}
+		}
+
 		return {
 			isError: true,
 			content: [{ type: "text", text: `Unknown tool: ${name}` }],
@@ -2040,7 +2334,11 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 					id,
 					result: {
 						protocolVersion: PROTOCOL_VERSION,
-						capabilities: { tools: {}, resources: {} },
+						capabilities: {
+							tools: { listChanged: true },
+							resources: {},
+							prompts: {},
+						},
 						serverInfo: SERVER_INFO,
 					},
 				};
@@ -2048,26 +2346,89 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 			if (method === "ping") {
 				return { jsonrpc: "2.0", id, result: {} };
 			}
-			if (method === "resources/list") {
+			if (method === "prompts/list") {
+				const settings = loadSettings(dataDir);
 				return {
 					jsonrpc: "2.0",
 					id,
 					result: {
-						resources: [
+						prompts: settings.pfLocalEnabled
+							? [
+									{
+										name: PROJECTFORGE_PROMPT_NAME,
+										description: "ProjectForge 工程调查、批量编辑与验证工作流",
+									},
+								]
+							: [],
+					},
+				};
+			}
+			if (method === "prompts/get") {
+				const settings = loadSettings(dataDir);
+				const name = typeof params?.name === "string" ? params.name : "";
+				if (!settings.pfLocalEnabled || name !== PROJECTFORGE_PROMPT_NAME) {
+					return {
+						jsonrpc: "2.0",
+						id,
+						error: { code: -32602, message: `Unknown prompt: ${name}` },
+					};
+				}
+				return {
+					jsonrpc: "2.0",
+					id,
+					result: {
+						messages: [
 							{
-								uri: APP_URI,
-								name: "VCPDeck Agent Studio",
-								description:
-									"基于 VCPDeck 的交互式 VCP Agent 切换、OneRing 与话题面板。",
-								mimeType: "text/html;profile=mcp-app",
-								_meta: { ui: { prefersBorder: false } },
+								role: "user",
+								content: { type: "text", text: PROJECTFORGE_DEVELOPMENT_PROMPT },
 							},
 						],
 					},
 				};
 			}
+			if (method === "resources/list") {
+				const settings = loadSettings(dataDir);
+				const resources: Array<Record<string, unknown>> = [
+					{
+						uri: APP_URI,
+						name: "VCPDeck Agent Studio",
+						description:
+							"基于 VCPDeck 的交互式 VCP Agent 切换、OneRing 与话题面板。",
+						mimeType: "text/html;profile=mcp-app",
+						_meta: { ui: { prefersBorder: false } },
+					},
+				];
+				if (settings.pfLocalEnabled) {
+					resources.push({
+						uri: PROJECTFORGE_PROMPT_URI,
+						name: "ProjectForge development instructions",
+						mimeType: "text/markdown",
+					});
+				}
+				return {
+					jsonrpc: "2.0",
+					id,
+					result: { resources },
+				};
+			}
 			if (method === "resources/read") {
+				const settings = loadSettings(dataDir);
 				const uri = typeof params?.uri === "string" ? params.uri : "";
+				if (uri === PROJECTFORGE_PROMPT_URI && settings.pfLocalEnabled) {
+					return {
+						jsonrpc: "2.0",
+						id,
+						result: {
+							contents: [
+								{
+									uri: PROJECTFORGE_PROMPT_URI,
+									mimeType: "text/markdown",
+									text: PROJECTFORGE_DEVELOPMENT_PROMPT,
+								},
+							],
+						},
+					};
+				}
 				if (uri !== APP_URI) {
 					return {
 						jsonrpc: "2.0",
@@ -2094,7 +2455,30 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 				};
 			}
 			if (method === "tools/list") {
-				return { jsonrpc: "2.0", id, result: { tools: TOOLS } };
+				const settings = loadSettings(dataDir);
+				const assembled: unknown[] = [...TOOLS];
+				const seen = new Set<string>(TOOLS.map((t) => t.name));
+
+				if (settings.pfLocalEnabled) {
+					for (const tool of listLocalProjectForgeMcpTools()) {
+						if (!seen.has(tool.name)) {
+							seen.add(tool.name);
+							assembled.push(tool);
+						}
+					}
+				}
+				if (settings.mcpGatewayEnabled) {
+					const { tools: gwTools } = await gatewayBridge.listTools(
+						settings.mcpGatewayProfile,
+					);
+					for (const tool of gwTools) {
+						if (!seen.has(tool.name)) {
+							seen.add(tool.name);
+							assembled.push(tool);
+						}
+					}
+				}
+				return { jsonrpc: "2.0", id, result: { tools: assembled } };
 			}
 			if (method === "tools/call") {
 				const toolName = typeof params?.name === "string" ? params.name : "";
@@ -2167,7 +2551,11 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 }
 
 if (!process.env.VITEST) {
-	const handler = createStudioMcpHandler();
+	const handler = createStudioMcpHandler({
+		onNotify: (notification) => {
+			process.stdout.write(`${JSON.stringify(notification)}\n`);
+		},
+	});
 	const rl = readline.createInterface({
 		input: process.stdin,
 		crlfDelay: Number.POSITIVE_INFINITY,
