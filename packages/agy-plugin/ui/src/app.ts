@@ -98,7 +98,7 @@ declare const __VCPDECK_STUDIO_VERSION__: string | undefined;
 const STUDIO_VERSION =
 	typeof __VCPDECK_STUDIO_VERSION__ === "string"
 		? __VCPDECK_STUDIO_VERSION__
-		: "0.45.1";
+		: "0.46.0";
 
 const app = new App({ name: "VCP Agents (Deck)", version: STUDIO_VERSION }, {});
 const $ = (id: string) => document.getElementById(id);
@@ -302,6 +302,11 @@ const tcrState = {
 const expandedTcr = new Set<string>();
 let topicSearch = "";
 let topicCat = "all";
+let topicIncludeArchived = false;
+const selectedTopics = new Set<string>();
+let topicEditingId: string | null = null;
+let topicEditingMode: "title" | "note" | null = null;
+let topicEditingValue = "";
 let localPickerOpen = false;
 let appConnected = false;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -806,15 +811,25 @@ function renderMcpBridgeTab(root: HTMLElement) {
 					arguments: { skipHealth: true, configAction: "pull" },
 				});
 				const sc = (res?.structuredContent ?? {}) as Partial<StudioUiState> & {
-					lastSyncResult?: { configVersion?: number };
+					lastSyncResult?: { configVersion?: number; uninitialized?: boolean };
 				};
 				state = { ...state, ...sc };
 				mcpBridgeState.data = (sc.mcpBridge as McpBridgeUiSnapshot) ?? null;
 				renderAll();
-				showToast(
-					`已拉取云端配置（v${sc.lastSyncResult?.configVersion ?? 0}）`,
-					"ok",
-				);
+				if (!sc.lastSyncResult) {
+					showToast(
+						"当前运行中的 MCP 后端尚未重启到最新版，请在「扩展插件」重切 vcpdeck-studio 开关后重试",
+						"err",
+						4500,
+					);
+				} else {
+					showToast(
+						sc.lastSyncResult.uninitialized
+							? "云端配置中心尚未初始化"
+							: `已拉取云端配置（v${sc.lastSyncResult.configVersion ?? 0}）`,
+						"ok",
+					);
+				}
 			} catch (err) {
 				showToast(`拉取失败：${String(err)}`, "err");
 			}
@@ -947,52 +962,431 @@ function renderTopicsTab(root: HTMLElement) {
 				}
       </div>`;
 
-	const filtered = state.topics.filter((t) => {
-		if (topicCat !== "all" && t.categoryId !== topicCat) return false;
-		if (topicSearch) {
-			const q = topicSearch.toLowerCase();
-			return (
-				t.title.toLowerCase().includes(q) || t.note.toLowerCase().includes(q)
-			);
-		}
-		return true;
-	});
+	const getFilteredTopics = () =>
+		state.topics.filter((t) => {
+			if (!topicIncludeArchived && t.archived) return false;
+			if (topicCat !== "all" && t.categoryId !== topicCat) return false;
+			if (topicSearch) {
+				const q = topicSearch.toLowerCase();
+				return (
+					t.title.toLowerCase().includes(q) ||
+					t.note.toLowerCase().includes(q) ||
+					(t.lastUserInput || "").toLowerCase().includes(q)
+				);
+			}
+			return true;
+		});
 
+	const applyTopicResponse = (res: unknown) => {
+		const sc = (res as { structuredContent?: Partial<StudioUiState> } | null)
+			?.structuredContent;
+		if (sc && Array.isArray(sc.topics)) {
+			state = {
+				...state,
+				topics: sc.topics,
+				...(sc.topicCategories ? { topicCategories: sc.topicCategories } : {}),
+				...(sc.topicCounts ? { topicCounts: sc.topicCounts } : {}),
+			};
+			const existingIds = new Set(state.topics.map((x) => x.id));
+			for (const id of [...selectedTopics]) {
+				if (!existingIds.has(id)) selectedTopics.delete(id);
+			}
+		}
+	};
+
+	const initialFiltered = getFilteredTopics();
 	const topicsHtml = `<div class="card">
     <div class="card-head">
-      <span class="card-title">本地话题台账 (${filtered.length})</span>
-      ${state.activeAgent ? '<button id="newTopicBtn" class="btn-primary" type="button">+ 新话题</button>' : ""}
+      <span class="card-title">本地话题台账 (<span id="topicCountNum">${initialFiltered.length}</span>)</span>
+      <div class="actions">
+        <button id="toggleArchivedBtn" type="button" class="btn-xs ${topicIncludeArchived ? "btn-primary" : ""}">${topicIncludeArchived ? "含归档" : "仅活跃"}</button>
+        ${state.activeAgent ? '<button id="newTopicBtn" class="btn-primary btn-xs" type="button">+ 新话题</button>' : ""}
+      </div>
     </div>
     <div style="display:flex;gap:6px;">
-      <input id="topicSearchInput" type="search" placeholder="搜索标题或备注…" value="${escapeHtml(topicSearch)}" />
-      <select id="topicCatSelect" style="width:120px;flex-shrink:0;">
+      <input id="topicSearchInput" type="search" placeholder="搜索标题、备注或首句摘要…" value="${escapeHtml(topicSearch)}" />
+      <select id="topicCatSelect" style="width:116px;flex-shrink:0;">
         <option value="all" ${topicCat === "all" ? "selected" : ""}>全部分类</option>
         ${cats.map((c) => `<option value="${escapeHtml(c.id)}" ${topicCat === c.id ? "selected" : ""}>${escapeHtml(c.name)}</option>`).join("")}
       </select>
     </div>
-    ${
-			filtered.length === 0
-				? '<div style="color:var(--fg-2);">暂无记录；新建或激活角色对话后 Hook 会自动登记。</div>'
-				: filtered
-						.map((t) => {
-							const cat = t.categoryId ? catMap.get(t.categoryId) : null;
-							return `<div class="topic-item">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-            <span class="topic-title">${cat ? `<span class="cat-dot" style="background:${escapeHtml(cat.color)};margin-right:4px;"></span>` : ""}${escapeHtml(t.title)}</span>
-            <span class="tag">${t.leftSynced ? "左栏✓" : "待同步"}</span>
-          </div>
-          ${t.note ? `<div style="color:var(--fg-2);font-size:11.5px;">${escapeHtml(t.note)}</div>` : ""}
-          <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
-            <button type="button" data-pin="${escapeHtml(t.id)}">${t.pinned ? "取消置顶" : "置顶"}</button>
-            <button type="button" data-del="${escapeHtml(t.id)}">删除</button>
-          </div>
-        </div>`;
-						})
-						.join("")
-		}
+    <div id="topicBatchBar" class="batch-bar"></div>
+    <div id="topicListBody" style="display:flex;flex-direction:column;gap:6px;"></div>
   </div>`;
 
 	root.innerHTML = oneRingHtml + topicsHtml;
+
+	const renderTopicsListOnly = () => {
+		const filtered = getFilteredTopics();
+		const countEl = $("topicCountNum");
+		if (countEl) countEl.textContent = String(filtered.length);
+
+		const batchBar = $("topicBatchBar");
+		if (batchBar) {
+			const selectedInView = filtered.filter((t) => selectedTopics.has(t.id));
+			const selCount = selectedTopics.size;
+			batchBar.innerHTML = `
+        <button id="selAllBtn" type="button" class="btn-xs">${selectedInView.length === filtered.length && filtered.length > 0 ? "取消全选" : "全选"}</button>
+        <button id="selCleanableBtn" type="button" class="btn-xs" title="一键勾选未加锁且非置顶条目">选可清理</button>
+        ${
+					selCount > 0
+						? `<button id="selClearBtn" type="button" class="btn-xs">清空(${selCount})</button>
+               <span style="color:var(--fg-3);">|</span>
+               ${cats.map((c) => `<button type="button" class="topic-cat-dot" data-batch-cat="${escapeHtml(c.id)}" style="background:${escapeHtml(c.color)};opacity:0.9;" title="批量设为：${escapeHtml(c.name)}"></button>`).join("")}
+               <button id="batchArchiveBtn" type="button" class="btn-xs">归档</button>
+               <button id="batchUnarchiveBtn" type="button" class="btn-xs">恢复</button>
+               <button id="batchDelBtn" type="button" class="btn-xs btn-danger">🗑 批量删除 (${selCount})</button>`
+						: '<span style="color:var(--fg-3);">勾选条目可批量删改</span>'
+				}
+      `;
+		}
+
+		const listBody = $("topicListBody");
+		if (!listBody) return;
+		if (filtered.length === 0) {
+			listBody.innerHTML =
+				'<div style="color:var(--fg-2);padding:4px 0;">暂无匹配话题；新对话结束时 Hook 会自动精炼登记。</div>';
+		} else {
+			listBody.innerHTML = filtered
+				.map((t) => {
+					const cat = t.categoryId ? catMap.get(t.categoryId) : null;
+					const checked = selectedTopics.has(t.id);
+					const isEditingTitle =
+						topicEditingId === t.id && topicEditingMode === "title";
+					const isEditingNote =
+						topicEditingId === t.id && topicEditingMode === "note";
+					const timeLabel = t.updatedAt
+						? t.updatedAt.slice(5, 16).replace("T", " ")
+						: "";
+					const borderStyle = cat
+						? `border-left:3px solid ${escapeHtml(cat.color)};`
+						: "";
+					return `<div class="topic-item ${checked ? "selected" : ""} ${t.archived ? "archived" : ""}" style="${borderStyle}">
+          <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:6px;">
+            <div style="display:flex;align-items:flex-start;gap:6px;flex:1;min-width:0;">
+              <input type="checkbox" class="topic-check" style="margin-top:3px;" data-check="${escapeHtml(t.id)}" ${checked ? "checked" : ""} />
+              <div style="flex:1;min-width:0;">
+                <div class="topic-title" title="${escapeHtml(t.title)}">${t.pinned ? "📌 " : ""}${t.deleteProtected ? "🔒 " : ""}${escapeHtml(t.title)}</div>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px;font-size:10.5px;color:var(--fg-3);">
+                  <span>${escapeHtml(timeLabel)}</span>
+                  <span class="tag" style="padding:0 5px;font-size:10px;">${t.leftSynced ? "左栏✓" : "本地"}</span>
+                  ${t.archived ? '<span class="tag" style="padding:0 5px;font-size:10px;">已归档</span>' : ""}
+                </div>
+              </div>
+            </div>
+            <div style="display:flex;gap:3px;align-items:center;flex-shrink:0;margin-top:2px;">
+              ${cats
+								.map(
+									(c) =>
+										`<button type="button" class="topic-cat-dot ${t.categoryId === c.id ? "active" : ""}" data-cat-topic="${escapeHtml(t.id)}" data-cat-id="${escapeHtml(c.id)}" style="background:${escapeHtml(c.color)};" title="${escapeHtml(c.name)}"></button>`,
+								)
+								.join("")}
+            </div>
+          </div>
+          ${
+						isEditingTitle || isEditingNote
+							? `<div style="display:flex;gap:4px;align-items:center;">
+                  <input id="topicInlineInput" type="text" value="${escapeHtml(topicEditingValue)}" placeholder="${isEditingTitle ? "输入新标题…" : "输入备注…"}" />
+                  <button id="topicInlineSaveBtn" type="button" class="btn-primary btn-xs">保存</button>
+                  <button id="topicInlineCancelBtn" type="button" class="btn-xs">取消</button>
+                </div>`
+							: `${t.note ? `<div style="color:var(--fg);font-size:11.5px;">📝 ${escapeHtml(t.note)}</div>` : ""}${t.lastUserInput ? `<div style="color:var(--fg-2);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escapeHtml(t.lastUserInput)}">💬 ${escapeHtml(t.lastUserInput)}</div>` : ""}`
+					}
+          <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
+            <button type="button" class="btn-xs" data-pin="${escapeHtml(t.id)}">${t.pinned ? "取消置顶" : "置顶"}</button>
+            <button type="button" class="btn-xs" data-rename="${escapeHtml(t.id)}">改名</button>
+            <button type="button" class="btn-xs" data-note="${escapeHtml(t.id)}">备注</button>
+            <button type="button" class="btn-xs" data-lock="${escapeHtml(t.id)}" title="${t.deleteProtected ? "解除防误删锁" : "锁定防误删"}">${t.deleteProtected ? "解锁" : "🔒锁"}</button>
+            <button type="button" class="btn-xs" data-archive="${escapeHtml(t.id)}">${t.archived ? "恢复" : "归档"}</button>
+            <button type="button" class="btn-xs" data-copy-id="${escapeHtml(t.id)}" title="复制会话 ID">${escapeHtml(t.id.slice(0, 6))}…</button>
+            <button type="button" class="btn-xs btn-danger" data-del="${escapeHtml(t.id)}">删除</button>
+          </div>
+        </div>`;
+				})
+				.join("");
+		}
+
+		// 绑定批量操作事件
+		const selAllBtn = $("selAllBtn");
+		if (selAllBtn) {
+			selAllBtn.onclick = () => {
+				const allSelected =
+					filtered.length > 0 && filtered.every((t) => selectedTopics.has(t.id));
+				if (allSelected) {
+					for (const t of filtered) selectedTopics.delete(t.id);
+				} else {
+					for (const t of filtered) selectedTopics.add(t.id);
+				}
+				renderTopicsListOnly();
+			};
+		}
+		const selCleanableBtn = $("selCleanableBtn");
+		if (selCleanableBtn) {
+			selCleanableBtn.onclick = () => {
+				selectedTopics.clear();
+				for (const t of filtered) {
+					if (!t.deleteProtected && !t.pinned) selectedTopics.add(t.id);
+				}
+				renderTopicsListOnly();
+				showToast(
+					selectedTopics.size > 0
+						? `已选中 ${selectedTopics.size} 条未加锁且非置顶话题`
+						: "当前没有可清理条目",
+					"ok",
+					1800,
+				);
+			};
+		}
+		const selClearBtn = $("selClearBtn");
+		if (selClearBtn) {
+			selClearBtn.onclick = () => {
+				selectedTopics.clear();
+				renderTopicsListOnly();
+			};
+		}
+		const runBatch = async (
+			action: "delete" | "archive" | "unarchive" | "category",
+			extra: Record<string, unknown> = {},
+		) => {
+			const ids = [...selectedTopics];
+			if (ids.length === 0) return;
+			try {
+				const res = await app.callServerTool({
+					name: "vcpdeck_studio_batch_topics",
+					arguments: {
+						action,
+						conversationIds: ids,
+						agentName: state.activeAgent,
+						includeArchived: topicIncludeArchived,
+						...extra,
+					},
+				});
+				applyTopicResponse(res);
+				const br = (res?.structuredContent as {
+					batchResult?: {
+						deletedIds?: string[];
+						skippedProtectedIds?: string[];
+						updatedCount?: number;
+					};
+				} | null)?.batchResult;
+				if (action === "delete") {
+					const delN = br?.deletedIds?.length ?? 0;
+					const skipN = br?.skippedProtectedIds?.length ?? 0;
+					for (const d of br?.deletedIds ?? []) selectedTopics.delete(d);
+					showToast(
+						skipN > 0
+							? `已删除 ${delN} 条，跳过 ${skipN} 条 🔒 加锁保护话题`
+							: `已批量删除 ${delN} 条话题`,
+						delN > 0 ? "ok" : "err",
+					);
+				} else {
+					selectedTopics.clear();
+					showToast(`已批量更新 ${br?.updatedCount ?? 0} 条话题`, "ok", 1800);
+				}
+				renderTopicsListOnly();
+			} catch (err) {
+				showToast(`批量操作失败：${String(err)}`, "err");
+			}
+		};
+		const batchDelBtn = $("batchDelBtn");
+		if (batchDelBtn) batchDelBtn.onclick = () => void runBatch("delete");
+		const batchArchiveBtn = $("batchArchiveBtn");
+		if (batchArchiveBtn) batchArchiveBtn.onclick = () => void runBatch("archive");
+		const batchUnarchiveBtn = $("batchUnarchiveBtn");
+		if (batchUnarchiveBtn) {
+			batchUnarchiveBtn.onclick = () => void runBatch("unarchive");
+		}
+		for (const b of Array.from(
+			batchBar?.querySelectorAll<HTMLElement>("[data-batch-cat]") || [],
+		)) {
+			b.onclick = () =>
+				void runBatch("category", { categoryId: b.dataset.batchCat || null });
+		}
+
+		// 绑定卡片逐条事件
+		for (const cb of Array.from(
+			listBody.querySelectorAll<HTMLInputElement>("[data-check]"),
+		)) {
+			cb.onchange = () => {
+				const id = cb.dataset.check || "";
+				if (!id) return;
+				if (cb.checked) selectedTopics.add(id);
+				else selectedTopics.delete(id);
+				renderTopicsListOnly();
+			};
+		}
+		for (const b of Array.from(
+			listBody.querySelectorAll<HTMLElement>("[data-cat-topic]"),
+		)) {
+			b.onclick = async () => {
+				const id = b.dataset.catTopic || "";
+				const cid = b.dataset.catId || "";
+				const cur = state.topics.find((x) => x.id === id);
+				const nextCat = cur?.categoryId === cid ? "" : cid;
+				const res = await app.callServerTool({
+					name: "vcpdeck_studio_update_topic",
+					arguments: { conversationId: id, categoryId: nextCat },
+				});
+				applyTopicResponse(res);
+				renderTopicsListOnly();
+			};
+		}
+		for (const b of Array.from(
+			listBody.querySelectorAll<HTMLElement>("[data-pin]"),
+		)) {
+			b.onclick = async () => {
+				const id = b.dataset.pin || "";
+				const cur = state.topics.find((x) => x.id === id);
+				const res = await app.callServerTool({
+					name: "vcpdeck_studio_update_topic",
+					arguments: { conversationId: id, pinned: !cur?.pinned },
+				});
+				applyTopicResponse(res);
+				renderTopicsListOnly();
+			};
+		}
+		for (const b of Array.from(
+			listBody.querySelectorAll<HTMLElement>("[data-lock]"),
+		)) {
+			b.onclick = async () => {
+				const id = b.dataset.lock || "";
+				const cur = state.topics.find((x) => x.id === id);
+				const res = await app.callServerTool({
+					name: "vcpdeck_studio_update_topic",
+					arguments: {
+						conversationId: id,
+						deleteProtected: !cur?.deleteProtected,
+					},
+				});
+				applyTopicResponse(res);
+				renderTopicsListOnly();
+			};
+		}
+		for (const b of Array.from(
+			listBody.querySelectorAll<HTMLElement>("[data-archive]"),
+		)) {
+			b.onclick = async () => {
+				const id = b.dataset.archive || "";
+				const cur = state.topics.find((x) => x.id === id);
+				const res = await app.callServerTool({
+					name: "vcpdeck_studio_update_topic",
+					arguments: { conversationId: id, archived: !cur?.archived },
+				});
+				applyTopicResponse(res);
+				renderTopicsListOnly();
+			};
+		}
+		for (const b of Array.from(
+			listBody.querySelectorAll<HTMLElement>("[data-rename]"),
+		)) {
+			b.onclick = () => {
+				const id = b.dataset.rename || "";
+				const cur = state.topics.find((x) => x.id === id);
+				topicEditingId = id;
+				topicEditingMode = "title";
+				topicEditingValue = cur?.title || "";
+				renderTopicsListOnly();
+				($("topicInlineInput") as HTMLInputElement | null)?.focus();
+			};
+		}
+		for (const b of Array.from(
+			listBody.querySelectorAll<HTMLElement>("[data-note]"),
+		)) {
+			b.onclick = () => {
+				const id = b.dataset.note || "";
+				const cur = state.topics.find((x) => x.id === id);
+				topicEditingId = id;
+				topicEditingMode = "note";
+				topicEditingValue = cur?.note || "";
+				renderTopicsListOnly();
+				($("topicInlineInput") as HTMLInputElement | null)?.focus();
+			};
+		}
+		for (const b of Array.from(
+			listBody.querySelectorAll<HTMLElement>("[data-copy-id]"),
+		)) {
+			b.onclick = async () => {
+				const id = b.dataset.copyId || "";
+				try {
+					await navigator.clipboard?.writeText(id);
+					showToast(`已复制 ID：${id}`, "ok", 1800);
+				} catch {
+					showToast(id, "ok", 3000);
+				}
+			};
+		}
+		for (const b of Array.from(
+			listBody.querySelectorAll<HTMLElement>("[data-del]"),
+		)) {
+			b.onclick = async () => {
+				const id = b.dataset.del || "";
+				const cur = state.topics.find((x) => x.id === id);
+				if (cur?.deleteProtected) {
+					showToast("该话题已开启 🔒 防误删锁，请先解锁再删除", "err");
+					return;
+				}
+				try {
+					const res = await app.callServerTool({
+						name: "vcpdeck_studio_delete_topic",
+						arguments: {
+							conversationId: id,
+							includeArchived: topicIncludeArchived,
+						},
+					});
+					selectedTopics.delete(id);
+					applyTopicResponse(res);
+					renderTopicsListOnly();
+				} catch (err) {
+					showToast(String(err), "err");
+				}
+			};
+		}
+
+		const inlineInp = $("topicInlineInput") as HTMLInputElement | null;
+		const inlineSave = $("topicInlineSaveBtn");
+		const inlineCancel = $("topicInlineCancelBtn");
+		if (inlineInp) {
+			inlineInp.oninput = () => {
+				topicEditingValue = inlineInp.value;
+			};
+			inlineInp.onkeydown = (ev) => {
+				if (ev.key === "Enter") inlineSave?.click();
+				if (ev.key === "Escape") inlineCancel?.click();
+			};
+		}
+		if (inlineCancel) {
+			inlineCancel.onclick = () => {
+				topicEditingId = null;
+				topicEditingMode = null;
+				renderTopicsListOnly();
+			};
+		}
+		if (inlineSave) {
+			inlineSave.onclick = async () => {
+				if (!topicEditingId || !topicEditingMode) return;
+				const payload: Record<string, unknown> = {
+					conversationId: topicEditingId,
+				};
+				if (topicEditingMode === "title") payload.title = topicEditingValue.trim();
+				else payload.note = topicEditingValue.trim();
+				topicEditingId = null;
+				topicEditingMode = null;
+				try {
+					const res = await app.callServerTool({
+						name: "vcpdeck_studio_update_topic",
+						arguments: payload,
+					});
+					applyTopicResponse(res);
+					renderTopicsListOnly();
+					showToast("已更新话题", "ok", 1600);
+				} catch (err) {
+					showToast(String(err), "err");
+				}
+			};
+		}
+	};
+
+	renderTopicsListOnly();
 
 	const gotoHoronBtn = $("gotoHoronTabBtn");
 	if (gotoHoronBtn) {
@@ -1011,14 +1405,21 @@ function renderTopicsTab(root: HTMLElement) {
 	if (searchInp) {
 		searchInp.oninput = () => {
 			topicSearch = searchInp.value;
-			renderMain();
+			renderTopicsListOnly();
 		};
 	}
 	const catSel = $("topicCatSelect") as HTMLSelectElement | null;
 	if (catSel) {
 		catSel.onchange = () => {
 			topicCat = catSel.value;
-			renderMain();
+			renderTopicsListOnly();
+		};
+	}
+	const toggleArchivedBtn = $("toggleArchivedBtn");
+	if (toggleArchivedBtn) {
+		toggleArchivedBtn.onclick = async () => {
+			topicIncludeArchived = !topicIncludeArchived;
+			await refreshState();
 		};
 	}
 	const newTopicBtn = $("newTopicBtn");
@@ -1035,31 +1436,6 @@ function renderTopicsTab(root: HTMLElement) {
 				}
 				await refreshState();
 				showToast("已新建话题", "ok");
-			} catch (err) {
-				showToast(String(err), "err");
-			}
-		};
-	}
-	for (const b of Array.from(root.querySelectorAll<HTMLElement>("[data-pin]"))) {
-		b.onclick = async () => {
-			const id = b.dataset.pin || "";
-			const cur = state.topics.find((x) => x.id === id);
-			await app.callServerTool({
-				name: "vcpdeck_studio_update_topic",
-				arguments: { conversationId: id, pinned: !cur?.pinned },
-			});
-			await refreshState();
-		};
-	}
-	for (const b of Array.from(root.querySelectorAll<HTMLElement>("[data-del]"))) {
-		b.onclick = async () => {
-			const id = b.dataset.del || "";
-			try {
-				await app.callServerTool({
-					name: "vcpdeck_studio_delete_topic",
-					arguments: { conversationId: id },
-				});
-				await refreshState();
 			} catch (err) {
 				showToast(String(err), "err");
 			}
@@ -1618,7 +1994,7 @@ async function refreshState() {
 	try {
 		const res = await app.callServerTool({
 			name: "vcpdeck_studio_get_state",
-			arguments: {},
+			arguments: { includeArchivedTopics: topicIncludeArchived },
 		});
 		const sc = res?.structuredContent as StudioUiState | undefined;
 		if (sc && Array.isArray(sc.agents)) {

@@ -18,6 +18,7 @@ import {
 	loadSettings,
 	markFailure,
 	saveSessionState,
+	summarizeTopicTitle,
 	upsertCachedAgent,
 	upsertTopic,
 } from "../core/studio-store.js";
@@ -274,7 +275,7 @@ export async function runStopHook(
 
 	const fallbackTitle =
 		(!resolvedTitle || isPlaceholderTitle(agentName, resolvedTitle)) && snippet
-			? formatAgentTitle(agentName, snippet.slice(0, 28))
+			? formatAgentTitle(agentName, summarizeTopicTitle(snippet, 22))
 			: resolvedTitle || formatAgentTitle(agentName, "新话题");
 
 	try {

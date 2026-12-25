@@ -294,6 +294,25 @@ export function isPlaceholderTitle(agentName: string, title: string): boolean {
 	return isOpeningTemplateText(base);
 }
 
+/** 从用户输入中提炼简洁易读的短标题（清洗反引号/路径/礼貌前缀与多余标点）。 */
+export function summarizeTopicTitle(rawInput: string, maxLen = 22): string {
+	let clean = (rawInput || "")
+		.replace(/```[\s\S]*?```/g, " ")
+		.replace(/`+/g, "")
+		.replace(/[#*_~>\[\]]+/g, " ")
+		.replace(/[A-Za-z]:\\[^\s]+/g, (p) => {
+			const segs = p.split(/[\\/]/).filter(Boolean);
+			return segs[segs.length - 1] || "";
+		})
+		.replace(/^(?:请(?:你)?(?:帮我)?|麻烦|帮我|请问|你看看)\s*/i, "")
+		.replace(/\s+/g, " ")
+		.trim();
+	if (!clean) return "新话题";
+	const firstLine = clean.split(/[。\n！？!?]/)[0]?.trim() || clean;
+	if (firstLine.length <= maxLen) return firstLine;
+	return `${firstLine.slice(0, maxLen).trim()}…`;
+}
+
 function normalizeTopic(raw: Partial<StudioTopic>): StudioTopic | null {
 	const id = String(raw.id || "").trim();
 	const agentName = String(raw.agentName || "").trim();
@@ -473,6 +492,84 @@ export function deleteTopic(
 	store.topics.splice(idx, 1);
 	saveTopicStore(store, dataDir);
 	return { deleted: true, topic: target };
+}
+
+/** 批量删除本地话题记录（默认跳过开启防误删锁的条目，除非 `force: true`）。 */
+export function deleteTopicsBatch(
+	ids: string[],
+	options: { force?: boolean } = {},
+	dataDir?: string,
+): {
+	deletedIds: string[];
+	skippedProtectedIds: string[];
+	notFoundIds: string[];
+} {
+	const want = new Set(ids.map((x) => String(x || "").trim()).filter(Boolean));
+	if (want.size === 0) {
+		return { deletedIds: [], skippedProtectedIds: [], notFoundIds: [] };
+	}
+	const store = loadTopicStore(dataDir);
+	const foundIds = new Set<string>();
+	const deletedIds: string[] = [];
+	const skippedProtectedIds: string[] = [];
+	const remaining: StudioTopic[] = [];
+
+	for (const topic of store.topics) {
+		if (!want.has(topic.id)) {
+			remaining.push(topic);
+			continue;
+		}
+		foundIds.add(topic.id);
+		if (topic.deleteProtected && !options.force) {
+			skippedProtectedIds.push(topic.id);
+			remaining.push(topic);
+		} else {
+			deletedIds.push(topic.id);
+		}
+	}
+
+	const notFoundIds = [...want].filter((id) => !foundIds.has(id));
+	if (deletedIds.length > 0) {
+		store.topics = remaining;
+		saveTopicStore(store, dataDir);
+	}
+	return { deletedIds, skippedProtectedIds, notFoundIds };
+}
+
+/** 批量更新本地话题字段（分类 / 归档 / 置顶）。 */
+export function updateTopicsBatch(
+	ids: string[],
+	patch: {
+		categoryId?: string | null;
+		archived?: boolean;
+		pinned?: boolean;
+	},
+	dataDir?: string,
+): { updatedCount: number } {
+	const want = new Set(ids.map((x) => String(x || "").trim()).filter(Boolean));
+	if (want.size === 0) return { updatedCount: 0 };
+	const store = loadTopicStore(dataDir);
+	const now = new Date().toISOString();
+	let updatedCount = 0;
+
+	store.topics = store.topics.map((t) => {
+		if (!want.has(t.id)) return t;
+		const normalized = normalizeTopic({
+			...t,
+			...(patch.categoryId !== undefined ? { categoryId: patch.categoryId } : {}),
+			...(patch.archived !== undefined ? { archived: patch.archived } : {}),
+			...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
+			updatedAt: now,
+		});
+		if (!normalized) return t;
+		updatedCount += 1;
+		return normalized;
+	});
+
+	if (updatedCount > 0) {
+		saveTopicStore(store, dataDir);
+	}
+	return { updatedCount };
 }
 
 /** 按会话 ID 读取单个话题绑定。 */

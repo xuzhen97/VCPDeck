@@ -50,9 +50,11 @@ import {
 	appendToolCallRecord,
 	DEFAULT_TOPIC_CATEGORIES,
 	deleteTopic,
+	deleteTopicsBatch,
 	formatAgentTitle,
 	getToolCallRecordById,
 	getTopicById,
+	isPlaceholderTitle,
 	listToolCallRecords,
 	listTopicsByAgent,
 	loadCachedAgents,
@@ -65,6 +67,7 @@ import {
 	saveSessionState,
 	saveSettings,
 	updateTopic,
+	updateTopicsBatch,
 	upsertCachedAgent,
 	upsertTopic,
 } from "../core/studio-store.js";
@@ -108,10 +111,28 @@ import {
 import { installHoronStarterCircuits } from "../horon/starter-circuits.js";
 
 declare const __VCPDECK_STUDIO_VERSION__: string | undefined;
-const STUDIO_VERSION =
-	typeof __VCPDECK_STUDIO_VERSION__ === "string"
-		? __VCPDECK_STUDIO_VERSION__
-		: "0.45.1";
+function resolveStudioVersion(): string {
+	if (typeof __VCPDECK_STUDIO_VERSION__ === "string") {
+		return __VCPDECK_STUDIO_VERSION__;
+	}
+	try {
+		const raw = readFileSync(
+			resolve(
+				typeof __dirname !== "undefined" ? __dirname : process.cwd(),
+				"..",
+				"..",
+				"package.json",
+			),
+			"utf8",
+		);
+		const v = (JSON.parse(raw) as { version?: unknown })?.version;
+		if (typeof v === "string" && v.trim()) return v.trim();
+	} catch {
+		/* fallback */
+	}
+	return "0.46.0";
+}
+const STUDIO_VERSION = resolveStudioVersion();
 const SERVER_INFO = { name: "vcpdeck-studio", version: STUDIO_VERSION };
 const PROTOCOL_VERSION = "2024-11-05";
 const APP_URI = "ui://vcpdeck-studio/app.html";
@@ -415,6 +436,7 @@ const TOOLS: McpToolDef[] = [
 				connectServerUrl: { type: "string" },
 				connectToken: { type: "string" },
 				autoSyncConfig: { type: "boolean" },
+				includeArchivedTopics: { type: "boolean" },
 			},
 			additionalProperties: false,
 		},
@@ -529,6 +551,31 @@ const TOOLS: McpToolDef[] = [
 			properties: {
 				conversationId: { type: "string" },
 				force: { type: "boolean" },
+				includeArchived: { type: "boolean" },
+			},
+			additionalProperties: false,
+		},
+		_meta: APP_ONLY_META,
+	},
+	{
+		name: "vcpdeck_studio_batch_topics",
+		description: "App-only: 批量删除、归档、恢复或设色本地话题。",
+		inputSchema: {
+			type: "object",
+			required: ["action", "conversationIds"],
+			properties: {
+				action: {
+					type: "string",
+					enum: ["delete", "archive", "unarchive", "category"],
+				},
+				conversationIds: {
+					type: "array",
+					items: { type: "string" },
+				},
+				categoryId: { type: ["string", "null"] },
+				force: { type: "boolean" },
+				agentName: { type: "string" },
+				includeArchived: { type: "boolean" },
 			},
 			additionalProperties: false,
 		},
@@ -817,21 +864,35 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 					{ timeoutMs: 3000, processEnv },
 				);
 				for (const conv of list?.conversations ?? []) {
-					if (isConversationOwnedByAgent(conv, agentName) && conv.id) {
-						const item = formatConvItem(conv);
-						upsertTopic(
-							{
-								id: item.id,
-								agentName,
-								title: item.title,
-								pinned: item.pinned,
-								archived: item.archived,
-								updatedAt: item.updateTime || new Date().toISOString(),
-								leftSynced: item.title.startsWith(`[${agentName}]`),
-							},
-							dataDir,
-						);
-					}
+					if (!conv.id) continue;
+					const localExisting = getTopicById(conv.id, dataDir);
+					const owned =
+						isConversationOwnedByAgent(conv, agentName) ||
+						localExisting?.agentName === agentName;
+					if (!owned) continue;
+					const item = formatConvItem(conv);
+					const hasCleanTitle =
+						item.title &&
+						item.title !== "(未命名话题)" &&
+						!isPlaceholderTitle(agentName, item.title);
+					const tags = Array.isArray(conv.annotations?.tags)
+						? conv.annotations.tags
+						: [];
+					const isLeftTagged =
+						tags.includes(agentTopicTag(agentName)) ||
+						item.title.startsWith(`[${agentName}]`);
+					upsertTopic(
+						{
+							id: item.id,
+							agentName,
+							...(hasCleanTitle ? { title: formatAgentTitle(agentName, item.title) } : {}),
+							pinned: item.pinned,
+							archived: item.archived,
+							updatedAt: item.updateTime || new Date().toISOString(),
+							leftSynced: Boolean(isLeftTagged || hasCleanTitle),
+						},
+						dataDir,
+					);
 				}
 			} catch {
 				/* 降级使用本地话题台账 */
@@ -847,7 +908,10 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 		};
 	};
 
-	const buildFullState = async (includeHealth: boolean) => {
+	const buildFullState = async (
+		includeHealth: boolean,
+		includeArchivedTopics = false,
+	) => {
 		let settings: StudioSettings = loadSettings(dataDir);
 		let envSummary: DeckEnvSummary | null = null;
 		let envError: string | null = null;
@@ -932,7 +996,10 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 			agents = loadCachedAgents(undefined, dataDir);
 		}
 
-		const topicState = await syncAgentTopicsWithIde(settings.activeAgent, false);
+		const topicState = await syncAgentTopicsWithIde(
+			settings.activeAgent,
+			includeArchivedTopics,
+		);
 		const mcpBridge = await buildMcpBridgeSnapshot(false);
 		return {
 			activeAgent: settings.activeAgent,
@@ -1956,7 +2023,10 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 					structuredContent: { ...state, pushedConfig: updated },
 				};
 			}
-			const state = await buildFullState(!args.skipHealth);
+			const state = await buildFullState(
+				!args.skipHealth,
+				Boolean(args.includeArchivedTopics),
+			);
 			return {
 				content: [{ type: "text", text: "ok" }],
 				structuredContent: state,
@@ -2207,6 +2277,54 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 			return await handleTopicsTool({ ...args, action: "delete" });
 		}
 
+		if (name === "vcpdeck_studio_batch_topics") {
+			const settings = loadSettings(dataDir);
+			const targetAgent =
+				typeof args.agentName === "string" && args.agentName.trim()
+					? args.agentName.trim()
+					: settings.activeAgent;
+			const ids = Array.isArray(args.conversationIds)
+				? args.conversationIds.map((x) => String(x || "").trim()).filter(Boolean)
+				: [];
+			const batchAction =
+				typeof args.action === "string" ? args.action.trim() : "";
+			const includeArchived = Boolean(args.includeArchived);
+			let summaryPayload: Record<string, unknown> = {};
+
+			if (batchAction === "delete") {
+				summaryPayload = deleteTopicsBatch(
+					ids,
+					{ force: Boolean(args.force) },
+					dataDir,
+				);
+			} else if (batchAction === "archive" || batchAction === "unarchive") {
+				summaryPayload = updateTopicsBatch(
+					ids,
+					{ archived: batchAction === "archive" },
+					dataDir,
+				);
+			} else if (batchAction === "category") {
+				const categoryId =
+					typeof args.categoryId === "string"
+						? args.categoryId.trim() || null
+						: null;
+				summaryPayload = updateTopicsBatch(ids, { categoryId }, dataDir);
+			} else {
+				return {
+					isError: true,
+					content: [{ type: "text", text: `未知批量动作：${batchAction}` }],
+				};
+			}
+
+			return {
+				content: [{ type: "text", text: JSON.stringify(summaryPayload) }],
+				structuredContent: {
+					batchResult: summaryPayload,
+					...(await syncAgentTopicsWithIde(targetAgent, includeArchived)),
+				},
+			};
+		}
+
 		// ── 内嵌本机 ProjectForge 工具（受 pfLocalEnabled 开关控制） ──
 		if (isLocalProjectForgeToolName(name)) {
 			const settings = loadSettings(dataDir);
@@ -2447,12 +2565,16 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 		}
 
 		if (action === "delete") {
-			const res = deleteTopic(convId, { force: Boolean(args.value) }, dataDir);
+			const force = Boolean(args.force ?? args.value);
+			const res = deleteTopic(convId, { force }, dataDir);
 			return {
 				content: [{ type: "text", text: res.deleted ? "Deleted" : "Not found" }],
 				structuredContent: {
 					...res,
-					...(await syncAgentTopicsWithIde(agentName, true)),
+					...(await syncAgentTopicsWithIde(
+						agentName,
+						Boolean(args.includeArchived),
+					)),
 				},
 			};
 		}

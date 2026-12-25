@@ -26,6 +26,7 @@ import {
 	type DeckEnvSummary,
 	DEFAULT_TOPIC_CATEGORIES,
 	deleteTopic,
+	deleteTopicsBatch,
 	detectDshConflicts,
 	filterHoronLoginOutput,
 	formatCompileResult,
@@ -69,6 +70,7 @@ import {
 	syncRulesIfNeeded,
 	syncSession,
 	updateTopic,
+	updateTopicsBatch,
 	upsertCachedAgent,
 	upsertTopic,
 	VcpDeckGatewayBridge,
@@ -1111,6 +1113,17 @@ export class DshStudioRuntime {
 
 	deleteLocalTopic(id: string, force = false) {
 		return deleteTopic(id, { force }, this.dataDir);
+	}
+
+	batchDeleteTopics(ids: string[], force = false) {
+		return deleteTopicsBatch(ids, { force }, this.dataDir);
+	}
+
+	batchUpdateTopics(
+		ids: string[],
+		patch: { categoryId?: string | null; archived?: boolean; pinned?: boolean },
+	) {
+		return updateTopicsBatch(ids, patch, this.dataDir);
 	}
 
 	listAuditCalls(opts?: {

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { formatRecallOutput, } from "@vcpdeck/shared";
-import { buildAgentContextBlock, buildHoronManualPointerNotice, buildHoronWakeupReminder, buildVcpPersonaPriorityNotice, clampText, drainNotifications, evaluateToolGuardsReadOnly, filterHoronLoginOutput, getTopicById, guardToolAsync, HoronEvaluator, isNodeSqliteAvailable, isTrivialShortInput, loadCachedAgents, loadSessionState, matchBinding, openRulesDatabase, popPendingNotifications, pushPendingNotifications, resolvePluginLocalClient, rulesDatabaseExists, runHoronCli, saveSessionState, senseAsync, sha256Short, summarizeForOneRing, syncRulesIfNeeded, syncSession, upsertCachedAgent, upsertTopic, withTimeout, wrapHarnessMessage, writeHoronLoginCache, } from "@vcpdeck/studio-core";
+import { buildAgentContextBlock, buildHoronManualPointerNotice, buildHoronWakeupReminder, buildVcpPersonaPriorityNotice, clampText, drainNotifications, evaluateToolGuardsReadOnly, filterHoronLoginOutput, getTopicById, guardToolAsync, HoronEvaluator, isNodeSqliteAvailable, isTrivialShortInput, loadCachedAgents, loadSessionState, matchBinding, openRulesDatabase, popPendingNotifications, pushPendingNotifications, resolvePluginLocalClient, rulesDatabaseExists, runHoronCli, saveSessionState, senseAsync, sha256Short, summarizeForOneRing, summarizeTopicTitle, syncRulesIfNeeded, syncSession, upsertCachedAgent, upsertTopic, withTimeout, wrapHarnessMessage, writeHoronLoginCache, } from "@vcpdeck/studio-core";
 import { readVolatile, } from "./types.js";
 const SOURCE_KIND = "vcpdeck-studio";
 function bannerMessage(text, summary) {
@@ -45,7 +45,7 @@ function syncLocalTopic(runtime, agent, sid, userSnippet) {
         const resolvedTitle = !isPlaceholder
             ? existing.title
             : headerTitle ||
-                (cleanSnippet ? clampText(cleanSnippet, 28) : "新话题");
+                (cleanSnippet ? summarizeTopicTitle(cleanSnippet, 22) : "新话题");
         upsertTopic({
             id: sid,
             agentName: activeAgent || "__horon_only__",

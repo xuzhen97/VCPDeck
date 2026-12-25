@@ -180,6 +180,35 @@ export function createDshStudioApiHandler(runtime, registry) {
                 sendJson(res, 200, { ok: true, data: topic });
                 return;
             }
+            if (method === "POST" && route === "topics/batch") {
+                const body = await readJsonBody(req);
+                const ids = Array.isArray(body.ids)
+                    ? body.ids.map((x) => String(x || "").trim()).filter(Boolean)
+                    : [];
+                const action = typeof body.action === "string" ? body.action.trim() : "";
+                if (action === "delete") {
+                    const out = runtime.batchDeleteTopics(ids, Boolean(body.force));
+                    sendJson(res, 200, { ok: true, data: out });
+                    return;
+                }
+                if (action === "archive" || action === "unarchive") {
+                    const out = runtime.batchUpdateTopics(ids, {
+                        archived: action === "archive",
+                    });
+                    sendJson(res, 200, { ok: true, data: out });
+                    return;
+                }
+                if (action === "category") {
+                    const categoryId = typeof body.categoryId === "string"
+                        ? body.categoryId.trim() || null
+                        : null;
+                    const out = runtime.batchUpdateTopics(ids, { categoryId });
+                    sendJson(res, 200, { ok: true, data: out });
+                    return;
+                }
+                sendJson(res, 400, { ok: false, error: `未知批量动作：${action}` });
+                return;
+            }
             if (method === "PATCH" && route.startsWith("topics/")) {
                 const id = decodeURIComponent(route.slice("topics/".length));
                 const body = await readJsonBody(req);

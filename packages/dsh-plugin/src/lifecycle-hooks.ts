@@ -31,6 +31,7 @@ import {
 	senseAsync,
 	sha256Short,
 	summarizeForOneRing,
+	summarizeTopicTitle,
 	syncRulesIfNeeded,
 	syncSession,
 	upsertCachedAgent,
@@ -105,7 +106,7 @@ function syncLocalTopic(
 		const resolvedTitle = !isPlaceholder
 			? existing.title
 			: headerTitle ||
-				(cleanSnippet ? clampText(cleanSnippet, 28) : "新话题");
+				(cleanSnippet ? summarizeTopicTitle(cleanSnippet, 22) : "新话题");
 
 		upsertTopic(
 			{

@@ -196,6 +196,9 @@ window.__ModuleLoader__.load({
 
 			// 本地话题台账交互状态
 			const [showArchivedTopics, setShowArchivedTopics] = useState(false);
+			const [topicSearch, setTopicSearch] = useState("");
+			const [topicCatFilter, setTopicCatFilter] = useState("all");
+			const [selectedTopicIds, setSelectedTopicIds] = useState(() => new Set());
 			const [topicsOverride, setTopicsOverride] = useState(null);
 			const [editingNoteId, setEditingNoteId] = useState(null);
 			const [editingNoteText, setEditingNoteText] = useState("");
@@ -600,9 +603,59 @@ window.__ModuleLoader__.load({
 				}
 			};
 
+			const batchTopics = async (action, extra = {}) => {
+				const ids = Array.from(selectedTopicIds);
+				if (ids.length === 0) return;
+				try {
+					const res = await apiFetch("/topics/batch", {
+						method: "POST",
+						body: JSON.stringify({ action, ids, ...extra }),
+					});
+					if (action === "delete") {
+						const delN = res?.deletedIds?.length ?? 0;
+						const skipN = res?.skippedProtectedIds?.length ?? 0;
+						setSelectedTopicIds((prev) => {
+							const next = new Set(prev);
+							for (const id of res?.deletedIds || []) next.delete(id);
+							return next;
+						});
+						notify(
+							skipN > 0
+								? `已删除 ${delN} 条，跳过 ${skipN} 条 🔒 加锁话题`
+								: `已批量删除 ${delN} 条话题`,
+							delN > 0 ? "ok" : "err",
+						);
+					} else {
+						setSelectedTopicIds(new Set());
+						notify(`已批量更新 ${res?.updatedCount ?? 0} 条话题`);
+					}
+					await refreshTopics(showArchivedTopics);
+				} catch (err) {
+					notify(`批量操作失败：${err.message}`, "err");
+				}
+			};
+
 			const renderTopicsTab = () => {
 				const horon = state?.horon;
-				const topicsList = topicsOverride ?? state?.topics ?? [];
+				const rawTopics = topicsOverride ?? state?.topics ?? [];
+				const topicsList = rawTopics.filter((t) => {
+					if (topicCatFilter !== "all" && t.categoryId !== topicCatFilter) {
+						return false;
+					}
+					if (topicSearch.trim()) {
+						const q = topicSearch.trim().toLowerCase();
+						return (
+							(t.title || "").toLowerCase().includes(q) ||
+							(t.note || "").toLowerCase().includes(q) ||
+							(t.lastUserInput || "").toLowerCase().includes(q)
+						);
+					}
+					return true;
+				});
+				const selectedCount = selectedTopicIds.size;
+				const allVisibleSelected =
+					topicsList.length > 0 &&
+					topicsList.every((t) => selectedTopicIds.has(t.id));
 				return h(
 					React.Fragment,
 					null,
@@ -731,6 +784,148 @@ window.__ModuleLoader__.load({
 								),
 							),
 						),
+						h(
+							"div",
+							{ className: "vds-row", style: { gap: 6 } },
+							h("input", {
+								className: "vds-input",
+								style: { flex: 1 },
+								value: topicSearch,
+								onChange: (e) => setTopicSearch(e.target.value),
+								placeholder: "搜索标题、备注或摘要…",
+							}),
+							h(
+								"select",
+								{
+									className: "vds-input",
+									style: { width: 108 },
+									value: topicCatFilter,
+									onChange: (e) => setTopicCatFilter(e.target.value),
+								},
+								h("option", { value: "all" }, "全部分类"),
+								...TOPIC_CATS.map((c) =>
+									h("option", { key: c.id, value: c.id }, c.label),
+								),
+							),
+						),
+						h(
+							"div",
+							{
+								className: "vds-row",
+								style: {
+									gap: 4,
+									padding: "5px 7px",
+									borderRadius: 6,
+									background: "var(--dsw-alias-bg-base)",
+									border: "1px solid var(--dsw-alias-border-l2)",
+								},
+							},
+							h(
+								"button",
+								{
+									type: "button",
+									className: "vds-btn",
+									style: { padding: "2px 6px", fontSize: 10.5 },
+									onClick: () => {
+										setSelectedTopicIds((prev) => {
+											const next = new Set(prev);
+											if (allVisibleSelected) {
+												for (const t of topicsList) next.delete(t.id);
+											} else {
+												for (const t of topicsList) next.add(t.id);
+											}
+											return next;
+										});
+									},
+								},
+								allVisibleSelected ? "取消全选" : "全选",
+							),
+							h(
+								"button",
+								{
+									type: "button",
+									className: "vds-btn",
+									style: { padding: "2px 6px", fontSize: 10.5 },
+									onClick: () => {
+										const next = new Set(
+											topicsList
+												.filter((t) => !t.deleteProtected && !t.pinned)
+												.map((t) => t.id),
+										);
+										setSelectedTopicIds(next);
+										notify(
+											next.size > 0
+												? `已选中 ${next.size} 条未加锁非置顶话题`
+												: "暂无可清理条目",
+										);
+									},
+								},
+								"选可清理",
+							),
+							selectedCount > 0
+								? h(
+										React.Fragment,
+										null,
+										h(
+											"button",
+											{
+												type: "button",
+												className: "vds-btn",
+												style: { padding: "2px 6px", fontSize: 10.5 },
+												onClick: () => setSelectedTopicIds(new Set()),
+											},
+											`清空(${selectedCount})`,
+										),
+										...TOPIC_CATS.map((cat) =>
+											h("button", {
+												type: "button",
+												key: `batch-${cat.id}`,
+												title: `批量设为：${cat.label}`,
+												onClick: () =>
+													void batchTopics("category", { categoryId: cat.id }),
+												style: {
+													width: 10,
+													height: 10,
+													borderRadius: "50%",
+													padding: 0,
+													border: "1px solid transparent",
+													background: cat.color,
+													cursor: "pointer",
+												},
+											}),
+										),
+										h(
+											"button",
+											{
+												type: "button",
+												className: "vds-btn",
+												style: { padding: "2px 6px", fontSize: 10.5 },
+												onClick: () => void batchTopics("archive"),
+											},
+											"归档",
+										),
+										h(
+											"button",
+											{
+												type: "button",
+												className: "vds-btn",
+												style: {
+													padding: "2px 6px",
+													fontSize: 10.5,
+													color: "#ef4444",
+													borderColor: "#ef444466",
+												},
+												onClick: () => void batchTopics("delete"),
+											},
+											`🗑 批量删除(${selectedCount})`,
+										),
+									)
+								: h(
+										"span",
+										{ className: "vds-muted", style: { fontSize: 10.5 } },
+										"勾选可批量删改",
+									),
+						),
 						topicsList.length === 0
 							? h(
 									"div",
@@ -740,6 +935,7 @@ window.__ModuleLoader__.load({
 							: topicsList.map((t) => {
 									const curCat = TOPIC_CATS.find((c) => c.id === t.categoryId);
 									const isEditing = editingNoteId === t.id;
+									const isChecked = selectedTopicIds.has(t.id);
 									return h(
 										"div",
 										{
@@ -747,8 +943,16 @@ window.__ModuleLoader__.load({
 											style: {
 												padding: "7px 8px",
 												borderRadius: 6,
-												background: "var(--dsw-alias-bg-base)",
-												border: `1px solid ${curCat ? curCat.color + "55" : "var(--dsw-alias-border-l2)"}`,
+												background: isChecked
+													? "var(--dsw-alias-bg-layer-2)"
+													: "var(--dsw-alias-bg-base)",
+												border: `1px solid ${
+													isChecked
+														? "var(--dsw-alias-brand-primary, #3b82f6)"
+														: curCat
+															? curCat.color + "55"
+															: "var(--dsw-alias-border-l2)"
+												}`,
 												borderLeft: `3px solid ${curCat ? curCat.color : "var(--dsw-alias-border-l1)"}`,
 												display: "flex",
 												flexDirection: "column",
@@ -761,9 +965,27 @@ window.__ModuleLoader__.load({
 											{ className: "vds-row", style: { justifyContent: "space-between", alignItems: "flex-start" } },
 											h(
 												"div",
-												{ style: { fontWeight: 600, flex: 1, minWidth: 0, wordBreak: "break-word" } },
-												t.pinned ? "📌 " : "",
-												maskText(t.title || "未命名话题"),
+												{ className: "vds-row", style: { flex: 1, minWidth: 0, alignItems: "flex-start", gap: 6 } },
+												h("input", {
+													type: "checkbox",
+													checked: isChecked,
+													onChange: (e) => {
+														setSelectedTopicIds((prev) => {
+															const next = new Set(prev);
+															if (e.target.checked) next.add(t.id);
+															else next.delete(t.id);
+															return next;
+														});
+													},
+													style: { marginTop: 3, cursor: "pointer", flexShrink: 0 },
+												}),
+												h(
+													"div",
+													{ style: { fontWeight: 600, flex: 1, minWidth: 0, wordBreak: "break-word" } },
+													t.pinned ? "📌 " : "",
+													t.deleteProtected ? "🔒 " : "",
+													maskText(t.title || "未命名话题"),
+												),
 											),
 											h(
 												"div",
