@@ -301,7 +301,6 @@ const tcrState = {
 };
 const expandedTcr = new Set<string>();
 let topicSearch = "";
-let topicCat = "all";
 let topicIncludeArchived = false;
 const selectedTopics = new Set<string>();
 let topicEditingId: string | null = null;
@@ -909,9 +908,6 @@ function renderMcpBridgeTab(root: HTMLElement) {
 }
 
 function renderTopicsTab(root: HTMLElement) {
-	const cats = state.topicCategories;
-	const catMap = new Map(cats.map((c) => [c.id, c]));
-
 	const horonEnabled = horonState.config.source !== "none";
 	const horonVer = horonState.localVersion
 		? horonState.localVersion.slice(0, 12)
@@ -965,7 +961,6 @@ function renderTopicsTab(root: HTMLElement) {
 	const getFilteredTopics = () =>
 		state.topics.filter((t) => {
 			if (!topicIncludeArchived && t.archived) return false;
-			if (topicCat !== "all" && t.categoryId !== topicCat) return false;
 			if (topicSearch) {
 				const q = topicSearch.toLowerCase();
 				return (
@@ -1003,13 +998,7 @@ function renderTopicsTab(root: HTMLElement) {
         ${state.activeAgent ? '<button id="newTopicBtn" class="btn-primary btn-xs" type="button">+ 新话题</button>' : ""}
       </div>
     </div>
-    <div style="display:flex;gap:6px;">
-      <input id="topicSearchInput" type="search" placeholder="搜索标题、备注或首句摘要…" value="${escapeHtml(topicSearch)}" />
-      <select id="topicCatSelect" style="width:116px;flex-shrink:0;">
-        <option value="all" ${topicCat === "all" ? "selected" : ""}>全部分类</option>
-        ${cats.map((c) => `<option value="${escapeHtml(c.id)}" ${topicCat === c.id ? "selected" : ""}>${escapeHtml(c.name)}</option>`).join("")}
-      </select>
-    </div>
+    <input id="topicSearchInput" type="search" placeholder="搜索标题、备注或首句摘要…" value="${escapeHtml(topicSearch)}" />
     <div id="topicBatchBar" class="batch-bar"></div>
     <div id="topicListBody" style="display:flex;flex-direction:column;gap:6px;"></div>
   </div>`;
@@ -1031,8 +1020,6 @@ function renderTopicsTab(root: HTMLElement) {
         ${
 					selCount > 0
 						? `<button id="selClearBtn" type="button" class="btn-xs">清空(${selCount})</button>
-               <span style="color:var(--fg-3);">|</span>
-               ${cats.map((c) => `<button type="button" class="topic-cat-dot" data-batch-cat="${escapeHtml(c.id)}" style="background:${escapeHtml(c.color)};opacity:0.9;" title="批量设为：${escapeHtml(c.name)}"></button>`).join("")}
                <button id="batchArchiveBtn" type="button" class="btn-xs">归档</button>
                <button id="batchUnarchiveBtn" type="button" class="btn-xs">恢复</button>
                <button id="batchDelBtn" type="button" class="btn-xs btn-danger">🗑 批量删除 (${selCount})</button>`
@@ -1049,7 +1036,6 @@ function renderTopicsTab(root: HTMLElement) {
 		} else {
 			listBody.innerHTML = filtered
 				.map((t) => {
-					const cat = t.categoryId ? catMap.get(t.categoryId) : null;
 					const checked = selectedTopics.has(t.id);
 					const isEditingTitle =
 						topicEditingId === t.id && topicEditingMode === "title";
@@ -1058,29 +1044,16 @@ function renderTopicsTab(root: HTMLElement) {
 					const timeLabel = t.updatedAt
 						? t.updatedAt.slice(5, 16).replace("T", " ")
 						: "";
-					const borderStyle = cat
-						? `border-left:3px solid ${escapeHtml(cat.color)};`
-						: "";
-					return `<div class="topic-item ${checked ? "selected" : ""} ${t.archived ? "archived" : ""}" style="${borderStyle}">
-          <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:6px;">
-            <div style="display:flex;align-items:flex-start;gap:6px;flex:1;min-width:0;">
-              <input type="checkbox" class="topic-check" style="margin-top:3px;" data-check="${escapeHtml(t.id)}" ${checked ? "checked" : ""} />
-              <div style="flex:1;min-width:0;">
-                <div class="topic-title" title="${escapeHtml(t.title)}">${t.pinned ? "📌 " : ""}${t.deleteProtected ? "🔒 " : ""}${escapeHtml(t.title)}</div>
-                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px;font-size:10.5px;color:var(--fg-3);">
-                  <span>${escapeHtml(timeLabel)}</span>
-                  <span class="tag" style="padding:0 5px;font-size:10px;">${t.leftSynced ? "左栏✓" : "本地"}</span>
-                  ${t.archived ? '<span class="tag" style="padding:0 5px;font-size:10px;">已归档</span>' : ""}
-                </div>
+					return `<div class="topic-item ${checked ? "selected" : ""} ${t.archived ? "archived" : ""}">
+          <div style="display:flex;align-items:flex-start;gap:6px;">
+            <input type="checkbox" class="topic-check" style="margin-top:3px;" data-check="${escapeHtml(t.id)}" ${checked ? "checked" : ""} />
+            <div style="flex:1;min-width:0;">
+              <div class="topic-title" title="${escapeHtml(t.title)}">${t.pinned ? "📌 " : ""}${t.deleteProtected ? "🔒 " : ""}${escapeHtml(t.title)}</div>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px;font-size:10.5px;color:var(--fg-3);">
+                <span>${escapeHtml(timeLabel)}</span>
+                <span class="tag" style="padding:0 5px;font-size:10px;">${t.leftSynced ? "左栏✓" : "本地"}</span>
+                ${t.archived ? '<span class="tag" style="padding:0 5px;font-size:10px;">已归档</span>' : ""}
               </div>
-            </div>
-            <div style="display:flex;gap:3px;align-items:center;flex-shrink:0;margin-top:2px;">
-              ${cats
-								.map(
-									(c) =>
-										`<button type="button" class="topic-cat-dot ${t.categoryId === c.id ? "active" : ""}" data-cat-topic="${escapeHtml(t.id)}" data-cat-id="${escapeHtml(c.id)}" style="background:${escapeHtml(c.color)};" title="${escapeHtml(c.name)}"></button>`,
-								)
-								.join("")}
             </div>
           </div>
           ${
@@ -1196,12 +1169,6 @@ function renderTopicsTab(root: HTMLElement) {
 		if (batchUnarchiveBtn) {
 			batchUnarchiveBtn.onclick = () => void runBatch("unarchive");
 		}
-		for (const b of Array.from(
-			batchBar?.querySelectorAll<HTMLElement>("[data-batch-cat]") || [],
-		)) {
-			b.onclick = () =>
-				void runBatch("category", { categoryId: b.dataset.batchCat || null });
-		}
 
 		// 绑定卡片逐条事件
 		for (const cb of Array.from(
@@ -1212,22 +1179,6 @@ function renderTopicsTab(root: HTMLElement) {
 				if (!id) return;
 				if (cb.checked) selectedTopics.add(id);
 				else selectedTopics.delete(id);
-				renderTopicsListOnly();
-			};
-		}
-		for (const b of Array.from(
-			listBody.querySelectorAll<HTMLElement>("[data-cat-topic]"),
-		)) {
-			b.onclick = async () => {
-				const id = b.dataset.catTopic || "";
-				const cid = b.dataset.catId || "";
-				const cur = state.topics.find((x) => x.id === id);
-				const nextCat = cur?.categoryId === cid ? "" : cid;
-				const res = await app.callServerTool({
-					name: "vcpdeck_studio_update_topic",
-					arguments: { conversationId: id, categoryId: nextCat },
-				});
-				applyTopicResponse(res);
 				renderTopicsListOnly();
 			};
 		}
@@ -1405,13 +1356,6 @@ function renderTopicsTab(root: HTMLElement) {
 	if (searchInp) {
 		searchInp.oninput = () => {
 			topicSearch = searchInp.value;
-			renderTopicsListOnly();
-		};
-	}
-	const catSel = $("topicCatSelect") as HTMLSelectElement | null;
-	if (catSel) {
-		catSel.onchange = () => {
-			topicCat = catSel.value;
 			renderTopicsListOnly();
 		};
 	}

@@ -197,7 +197,6 @@ window.__ModuleLoader__.load({
 			// 本地话题台账交互状态
 			const [showArchivedTopics, setShowArchivedTopics] = useState(false);
 			const [topicSearch, setTopicSearch] = useState("");
-			const [topicCatFilter, setTopicCatFilter] = useState("all");
 			const [selectedTopicIds, setSelectedTopicIds] = useState(() => new Set());
 			const [topicsOverride, setTopicsOverride] = useState(null);
 			const [editingNoteId, setEditingNoteId] = useState(null);
@@ -527,14 +526,6 @@ window.__ModuleLoader__.load({
 				(a) => a.name === state?.activeAgent,
 			);
 
-			const TOPIC_CATS = [
-				{ id: "project", color: "#3b82f6", label: "工程项目" },
-				{ id: "knowledge", color: "#8b5cf6", label: "知识路标" },
-				{ id: "pending", color: "#f59e0b", label: "待续未完" },
-				{ id: "pinned", color: "#ef4444", label: "重点置顶" },
-				{ id: "archived", color: "#10b981", label: "定案归档" },
-			];
-
 			const refreshTopics = useCallback(
 				async (includeArch = showArchivedTopics, agentOverride) => {
 					const ag =
@@ -593,7 +584,6 @@ window.__ModuleLoader__.load({
 							id,
 							agentName,
 							title: title.trim(),
-							categoryId: "project",
 						}),
 					});
 					notify("已登记到本地话题台账");
@@ -639,9 +629,6 @@ window.__ModuleLoader__.load({
 				const horon = state?.horon;
 				const rawTopics = topicsOverride ?? state?.topics ?? [];
 				const topicsList = rawTopics.filter((t) => {
-					if (topicCatFilter !== "all" && t.categoryId !== topicCatFilter) {
-						return false;
-					}
 					if (topicSearch.trim()) {
 						const q = topicSearch.trim().toLowerCase();
 						return (
@@ -784,30 +771,12 @@ window.__ModuleLoader__.load({
 								),
 							),
 						),
-						h(
-							"div",
-							{ className: "vds-row", style: { gap: 6 } },
-							h("input", {
-								className: "vds-input",
-								style: { flex: 1 },
-								value: topicSearch,
-								onChange: (e) => setTopicSearch(e.target.value),
-								placeholder: "搜索标题、备注或摘要…",
-							}),
-							h(
-								"select",
-								{
-									className: "vds-input",
-									style: { width: 108 },
-									value: topicCatFilter,
-									onChange: (e) => setTopicCatFilter(e.target.value),
-								},
-								h("option", { value: "all" }, "全部分类"),
-								...TOPIC_CATS.map((c) =>
-									h("option", { key: c.id, value: c.id }, c.label),
-								),
-							),
-						),
+						h("input", {
+							className: "vds-input",
+							value: topicSearch,
+							onChange: (e) => setTopicSearch(e.target.value),
+							placeholder: "搜索标题、备注或首句摘要…",
+						}),
 						h(
 							"div",
 							{
@@ -876,24 +845,6 @@ window.__ModuleLoader__.load({
 											},
 											`清空(${selectedCount})`,
 										),
-										...TOPIC_CATS.map((cat) =>
-											h("button", {
-												type: "button",
-												key: `batch-${cat.id}`,
-												title: `批量设为：${cat.label}`,
-												onClick: () =>
-													void batchTopics("category", { categoryId: cat.id }),
-												style: {
-													width: 10,
-													height: 10,
-													borderRadius: "50%",
-													padding: 0,
-													border: "1px solid transparent",
-													background: cat.color,
-													cursor: "pointer",
-												},
-											}),
-										),
 										h(
 											"button",
 											{
@@ -933,7 +884,6 @@ window.__ModuleLoader__.load({
 									"暂无登记话题（开启对话后将自动登记，也可点击「+ 登记」或由 vcp_topics 记录）",
 								)
 							: topicsList.map((t) => {
-									const curCat = TOPIC_CATS.find((c) => c.id === t.categoryId);
 									const isEditing = editingNoteId === t.id;
 									const isChecked = selectedTopicIds.has(t.id);
 									return h(
@@ -949,11 +899,8 @@ window.__ModuleLoader__.load({
 												border: `1px solid ${
 													isChecked
 														? "var(--dsw-alias-brand-primary, #3b82f6)"
-														: curCat
-															? curCat.color + "55"
-															: "var(--dsw-alias-border-l2)"
+														: "var(--dsw-alias-border-l2)"
 												}`,
-												borderLeft: `3px solid ${curCat ? curCat.color : "var(--dsw-alias-border-l1)"}`,
 												display: "flex",
 												flexDirection: "column",
 												gap: 4,
@@ -962,58 +909,26 @@ window.__ModuleLoader__.load({
 										},
 										h(
 											"div",
-											{ className: "vds-row", style: { justifyContent: "space-between", alignItems: "flex-start" } },
+											{ className: "vds-row", style: { alignItems: "flex-start", gap: 6 } },
+											h("input", {
+												type: "checkbox",
+												checked: isChecked,
+												onChange: (e) => {
+													setSelectedTopicIds((prev) => {
+														const next = new Set(prev);
+														if (e.target.checked) next.add(t.id);
+														else next.delete(t.id);
+														return next;
+													});
+												},
+												style: { marginTop: 3, cursor: "pointer", flexShrink: 0 },
+											}),
 											h(
 												"div",
-												{ className: "vds-row", style: { flex: 1, minWidth: 0, alignItems: "flex-start", gap: 6 } },
-												h("input", {
-													type: "checkbox",
-													checked: isChecked,
-													onChange: (e) => {
-														setSelectedTopicIds((prev) => {
-															const next = new Set(prev);
-															if (e.target.checked) next.add(t.id);
-															else next.delete(t.id);
-															return next;
-														});
-													},
-													style: { marginTop: 3, cursor: "pointer", flexShrink: 0 },
-												}),
-												h(
-													"div",
-													{ style: { fontWeight: 600, flex: 1, minWidth: 0, wordBreak: "break-word" } },
-													t.pinned ? "📌 " : "",
-													t.deleteProtected ? "🔒 " : "",
-													maskText(t.title || "未命名话题"),
-												),
-											),
-											h(
-												"div",
-												{ className: "vds-row", style: { gap: 3, flexShrink: 0 } },
-												...TOPIC_CATS.map((cat) =>
-													h("button", {
-														type: "button",
-														key: cat.id,
-														title: cat.label,
-														onClick: () =>
-															void patchTopic(t.id, {
-																categoryId: t.categoryId === cat.id ? null : cat.id,
-															}),
-														style: {
-															width: 10,
-															height: 10,
-															borderRadius: "50%",
-															padding: 0,
-															border:
-																t.categoryId === cat.id
-																	? "2px solid var(--dsw-alias-text-primary, #111)"
-																	: "1px solid transparent",
-															background: cat.color,
-															cursor: "pointer",
-															opacity: t.categoryId === cat.id ? 1 : 0.45,
-														},
-													}),
-												),
+												{ style: { fontWeight: 600, flex: 1, minWidth: 0, wordBreak: "break-word" } },
+												t.pinned ? "📌 " : "",
+												t.deleteProtected ? "🔒 " : "",
+												maskText(t.title || "未命名话题"),
 											),
 										),
 										h(
