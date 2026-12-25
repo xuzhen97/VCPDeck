@@ -271,8 +271,33 @@ export class DshStudioToolRegistry {
 				properties: {
 					agentName: { type: "string", description: "目标 VCP 角色名" },
 					query: { type: "string", description: "检索问题或关键词" },
-					k: { type: "integer", description: "返回条数（1–20）" },
+					diaries: {
+						type: "array",
+						items: { type: "string" },
+						description: "可选：限定检索的日记本列表",
+					},
+					k: { type: "integer", description: "返回条数（1–100）" },
 					associate: { type: "boolean", description: "是否开启二跳关联联想" },
+					coreTags: {
+						type: "array",
+						items: { type: "string" },
+						description: "可选：覆盖核心标签列表",
+					},
+					metaThinking: {
+						description: "可选：布尔值或 { pool?: string, group?: boolean }",
+					},
+					conversation: {
+						type: "array",
+						items: {
+							type: "object",
+							required: ["role", "content"],
+							properties: {
+								role: { type: "string", enum: ["user", "assistant", "system"] },
+								content: { type: "string" },
+							},
+						},
+						description: "可选：上下文消息数组",
+					},
 				},
 				additionalProperties: false,
 			},
@@ -287,15 +312,46 @@ export class DshStudioToolRegistry {
 				if (!agentName) throw new Error("请指定 agentName 或先激活 VCP 角色。");
 				if (!query) throw new Error("query 不能为空。");
 
+				const rawMeta = args.metaThinking;
+				const metaThinking =
+					typeof rawMeta === "boolean"
+						? rawMeta
+						: rawMeta && typeof rawMeta === "object" && !Array.isArray(rawMeta)
+							? (rawMeta as { pool?: string; group?: boolean })
+							: undefined;
+				const conversation = Array.isArray(args.conversation)
+					? args.conversation
+							.filter(
+								(m): m is { role: "user" | "assistant" | "system"; content: string } =>
+									Boolean(m) &&
+									typeof m === "object" &&
+									(m.role === "user" ||
+										m.role === "assistant" ||
+										m.role === "system") &&
+									typeof m.content === "string",
+							)
+							.map((m) => ({ role: m.role, content: m.content }))
+					: undefined;
+
 				const { client } = await rt.getClient();
 				const res = await withTimeout(8000, (signal) =>
 					client.vcpBridge.searchMemory(
 						{
 							agentName,
 							query,
+							...(Array.isArray(args.diaries)
+								? { diaries: args.diaries.map((d) => String(d)) }
+								: {}),
 							...(typeof args.k === "number" ? { k: args.k } : {}),
 							...(typeof args.associate === "boolean"
 								? { associate: args.associate }
+								: {}),
+							...(Array.isArray(args.coreTags)
+								? { coreTags: args.coreTags.map((t) => String(t)) }
+								: {}),
+							...(metaThinking !== undefined ? { metaThinking } : {}),
+							...(conversation && conversation.length > 0
+								? { conversation }
 								: {}),
 						},
 						signal,
@@ -322,10 +378,11 @@ export class DshStudioToolRegistry {
 				"写入或更新当前 VCP 角色的 RiverMemo 长期日记（里程碑收口、工程判例与架构决策）。",
 			parameters: {
 				type: "object",
-				required: ["content"],
 				properties: {
 					agentName: { type: "string", description: "目标 VCP 角色名" },
-					diaryName: { type: "string", description: "可选：目标日记本目录" },
+					folder: { type: "string", description: "可选：目标日记本目录（与 AGY/Shared 对齐）" },
+					diaryName: { type: "string", description: "可选：folder 的兼容别名" },
+					date: { type: "string", description: "可选：日期（YYYY-MM-DD）" },
 					mode: {
 						type: "string",
 						enum: ["create", "update"],
@@ -334,6 +391,10 @@ export class DshStudioToolRegistry {
 					target: {
 						type: "string",
 						description: "update 模式下用于定位已有日记的唯一锚点（>=15字符）",
+					},
+					replace: {
+						type: "string",
+						description: "update 模式下替换 target 的新文本",
 					},
 					title: { type: "string", description: "可选：日记文件名摘要" },
 					content: { type: "string", description: "日记正文" },
@@ -353,22 +414,42 @@ export class DshStudioToolRegistry {
 					(typeof args.agentName === "string" ? args.agentName.trim() : "") ||
 					rt.getEffectiveAgentName(sid);
 				if (!agentName) throw new Error("请指定 agentName 或先激活 VCP 角色。");
+				const mode = args.mode === "update" ? "update" : "create";
 				const content =
 					typeof args.content === "string" ? args.content.trim() : "";
-				if (!content) throw new Error("content 不能为空。");
+				if (mode === "create" && !content) {
+					throw new Error("create 模式需要非空 content。");
+				}
+				if (mode === "update") {
+					const target = typeof args.target === "string" ? args.target : "";
+					if (target.trim().length < 15) {
+						throw new Error("update 模式需要至少 15 个字符的 target。");
+					}
+					if (typeof args.replace !== "string") {
+						throw new Error("update 模式需要字符串 replace。");
+					}
+				}
+				const folder =
+					(typeof args.folder === "string" && args.folder.trim()) ||
+					(typeof args.diaryName === "string" && args.diaryName.trim()) ||
+					"";
 
 				const { client } = await rt.getClient();
 				const res = await withTimeout(10_000, (signal) =>
 					client.vcpBridge.writeDiary(
 						{
 							agentName,
-							content,
-							...(typeof args.diaryName === "string" && args.diaryName.trim()
-								? { diaryName: args.diaryName.trim() }
+							...(content ? { content } : {}),
+							...(folder ? { folder } : {}),
+							...(typeof args.date === "string" && args.date.trim()
+								? { date: args.date.trim() }
 								: {}),
-							...(args.mode === "update" ? { mode: "update" as const } : {}),
-							...(typeof args.target === "string" && args.target.trim()
-								? { target: args.target.trim() }
+							...(mode === "update" ? { mode: "update" as const } : {}),
+							...(mode === "update" && typeof args.target === "string"
+								? { target: args.target }
+								: {}),
+							...(mode === "update" && typeof args.replace === "string"
+								? { replace: args.replace }
 								: {}),
 							...(typeof args.title === "string" && args.title.trim()
 								? { title: args.title.trim() }
@@ -409,12 +490,14 @@ export class DshStudioToolRegistry {
 
 		registerCore({
 			name: "vcp_onering_read",
-			description: "读取当前 VCP 角色最近的 OneRing 跨端对话流水。",
+			description: "读取当前 VCP 角色最近的 OneRing 跨端对话流水（支持 sinceId 水位与 excludeSource 过滤）。",
 			parameters: {
 				type: "object",
 				properties: {
 					agentName: { type: "string", description: "目标 VCP 角色名" },
 					limit: { type: "integer", description: "返回条数（1–50）" },
+					sinceId: { type: "integer", description: "可选：增量水位 ID" },
+					excludeSource: { type: "string", description: "可选：排除来源端名称" },
 				},
 				additionalProperties: false,
 			},
@@ -432,6 +515,13 @@ export class DshStudioToolRegistry {
 						agentName,
 						{
 							...(typeof args.limit === "number" ? { limit: args.limit } : {}),
+							...(typeof args.sinceId === "number"
+								? { sinceId: args.sinceId }
+								: {}),
+							...(typeof args.excludeSource === "string" &&
+							args.excludeSource.trim()
+								? { excludeSource: args.excludeSource.trim() }
+								: {}),
 						},
 						signal,
 					),
@@ -456,11 +546,15 @@ export class DshStudioToolRegistry {
 			description: "手动向 VCP OneRing 写入一条精炼的跨端摘要流水（严禁灌入大段源码或长日志）。",
 			parameters: {
 				type: "object",
-				required: ["userMessage", "assistantMessage"],
 				properties: {
 					agentName: { type: "string", description: "目标 VCP 角色名" },
-					userMessage: { type: "string", description: "用户侧精炼摘要" },
-					assistantMessage: { type: "string", description: "角色侧精炼回复摘要" },
+					userText: { type: "string", description: "用户侧精炼摘要（与 AGY/Shared 对齐）" },
+					assistantText: { type: "string", description: "角色侧精炼回复摘要（与 AGY/Shared 对齐）" },
+					userMessage: { type: "string", description: "userText 的兼容别名" },
+					assistantMessage: { type: "string", description: "assistantText 的兼容别名" },
+					senderName: { type: "string", description: "可选：发送者名称" },
+					frontendSource: { type: "string", description: "可选：来源端标识（默认 DSH）" },
+					maxRecords: { type: "integer", description: "可选：保留记录上限（10–1000）" },
 				},
 				additionalProperties: false,
 			},
@@ -472,16 +566,41 @@ export class DshStudioToolRegistry {
 					(typeof args.agentName === "string" ? args.agentName.trim() : "") ||
 					rt.getEffectiveAgentName(sid);
 				if (!agentName) throw new Error("请指定 agentName 或先激活 VCP 角色。");
+				const rawUser =
+					typeof args.userText === "string" && args.userText.trim()
+						? args.userText
+						: typeof args.userMessage === "string"
+							? args.userMessage
+							: "";
+				const rawAssistant =
+					typeof args.assistantText === "string" && args.assistantText.trim()
+						? args.assistantText
+						: typeof args.assistantMessage === "string"
+							? args.assistantMessage
+							: "";
+				if (!rawUser.trim() && !rawAssistant.trim()) {
+					throw new Error("请至少提供 userText/userMessage 或 assistantText/assistantMessage。");
+				}
 				const settings = rt.getSettings();
 				const { client } = await rt.getClient();
 				const res = await withTimeout(6000, (signal) =>
 					client.vcpBridge.recordOneRing(
 						{
 							agentName,
-							userText: clampText(String(args.userMessage || ""), 600),
-							assistantText: clampText(String(args.assistantMessage || ""), 1000),
-							senderName: settings.defaultUserName,
-							frontendSource: "DSH",
+							userText: clampText(rawUser, 600),
+							assistantText: clampText(rawAssistant, 1000),
+							senderName:
+								typeof args.senderName === "string" && args.senderName.trim()
+									? args.senderName.trim()
+									: settings.defaultUserName,
+							frontendSource:
+								typeof args.frontendSource === "string" &&
+								args.frontendSource.trim()
+									? args.frontendSource.trim()
+									: "DSH",
+							...(typeof args.maxRecords === "number"
+								? { maxRecords: args.maxRecords }
+								: {}),
 						},
 						signal,
 					),
@@ -589,28 +708,44 @@ export class DshStudioToolRegistry {
 			const list = Array.isArray(args.args)
 				? args.args.map((x) => String(x))
 				: [];
-			const sid = sessionIdOf(exec);
-			const res = await rt.runHoronCliTool(list, sid);
+			const explicitSid =
+				typeof args.sessionId === "string" && args.sessionId.trim()
+					? args.sessionId.trim()
+					: undefined;
+			const sid = explicitSid || sessionIdOf(exec);
+			const batchText =
+				typeof args.batchText === "string" ? args.batchText : undefined;
+			const res = await rt.runHoronCliTool(list, sid, batchText);
 			if (!res.ok) throw new Error(res.text);
 			return res.text;
+		};
+
+		const horonCliParameters = {
+			type: "object",
+			required: ["args"],
+			properties: {
+				args: {
+					type: "array",
+					items: { type: "string" },
+					description: 'Horon CLI 参数数组，例如 ["login"] 或 ["read_concept","42"]',
+				},
+				batchText: {
+					type: "string",
+					description: "可选：batch 命令的脚本正文",
+				},
+				sessionId: {
+					type: "string",
+					description: "可选：覆盖默认会话 ID",
+				},
+			},
+			additionalProperties: false,
 		};
 
 		registerCore({
 			name: "horon_cli",
 			description:
-				'通过纯 TS 云端客户端执行 Horon CLI 命令（如 ["login"]、["read_concept","42"]、["compile","--target","<守卫名>"]），零 Python 依赖。',
-			parameters: {
-				type: "object",
-				required: ["args"],
-				properties: {
-					args: {
-						type: "array",
-						items: { type: "string" },
-						description: 'Horon CLI 参数数组，例如 ["login"] 或 ["read_concept","42"]',
-					},
-				},
-				additionalProperties: false,
-			},
+				'通过纯 TS 云端客户端执行 Horon CLI 命令（如 ["login"]、["read_concept","42"]、["compile","--target","<守卫名>"]、["batch"]），零 Python 依赖。',
+			parameters: horonCliParameters,
 			output: TEXT_OUTPUT,
 			execute: horonToolHandler,
 		});
@@ -620,19 +755,8 @@ export class DshStudioToolRegistry {
 			registerCore({
 				name: "horon",
 				description:
-					'horon_cli 的兼容别名：执行 Horon CLI 参数数组（如 ["login"]、["read_concept","42"]），由 VCPDeck Studio 纯 TS 引擎托管。',
-				parameters: {
-					type: "object",
-					required: ["args"],
-					properties: {
-						args: {
-							type: "array",
-							items: { type: "string" },
-							description: "Horon CLI 参数数组",
-						},
-					},
-					additionalProperties: false,
-				},
+					'horon_cli 的兼容别名：执行 Horon CLI 参数数组（如 ["login"]、["read_concept","42"]、["batch"]），由 VCPDeck Studio 纯 TS 引擎托管。',
+				parameters: horonCliParameters,
 				output: TEXT_OUTPUT,
 				execute: horonToolHandler,
 			});

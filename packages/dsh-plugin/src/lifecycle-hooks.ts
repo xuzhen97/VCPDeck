@@ -384,6 +384,8 @@ export function registerDshLifecycleHooks(
 					skipCleanup: true,
 				});
 				syncSession(db, sid, "dsh");
+				// 新用户回合入口先清零上一回合可能因异常中止残留的 turn 传感器（与 AGY PreInvocation 对齐）
+				new HoronEvaluator(db, sid).endTurn();
 				const jevConfig = await runtime.resolveHoronJevEffective();
 				const fired = await senseAsync(
 					db,
@@ -395,9 +397,7 @@ export function registerDshLifecycleHooks(
 						fetchImpl: runtime.deps.horonFetch,
 					},
 				);
-				const pending = drainNotifications(db, sid);
-				const notices = [...fired, ...pending].filter(Boolean);
-				const wrapped = wrapHarnessMessage(notices);
+				const wrapped = drainNotifications(db, sid, fired);
 				if (wrapped) chunks.push(wrapped);
 
 				if (
@@ -436,10 +436,10 @@ export function registerDshLifecycleHooks(
 			}
 		}
 
-		// 2. VCP RiverMemo / MetaThinking 被动召回
+		// 2. VCP RiverMemo / MetaThinking 被动召回（透传 recall.data 并执行 5 轮滑窗去重）
 		if (activeAgentName && !isTrivialShortInput(userPrompt)) {
 			const state = loadSessionState(sid, runtime.dataDir);
-			const inputHash = sha256Short(userPrompt);
+			const inputHash = sha256Short(`${activeAgentName}::${userPrompt}`);
 			if (state.lastRecalledInputHash !== inputHash) {
 				try {
 					const { client } = await runtime.getClient();
@@ -452,14 +452,28 @@ export function registerDshLifecycleHooks(
 							signal,
 						),
 					);
-					state.lastRecalledInputHash = inputHash;
-					saveSessionState(sid, state, runtime.dataDir);
-
+					const skipKeys = collectRecentRecallKeys(state.recentInjected, 5);
 					const formatted = formatRecallOutput(
 						activeAgentName,
-						recall,
+						recall?.data,
 						6000,
-						new Set<string>(),
+						skipKeys,
+					);
+					const nextRecent =
+						formatted.injectedKeys.length > 0
+							? [
+									...state.recentInjected.slice(-4),
+									{ at: Date.now(), keys: formatted.injectedKeys },
+								]
+							: state.recentInjected.slice(-5);
+					saveSessionState(
+						sid,
+						{
+							...state,
+							lastRecalledInputHash: inputHash,
+							recentInjected: nextRecent,
+						},
+						runtime.dataDir,
 					);
 					if (formatted.text) chunks.push(formatted.text);
 				} catch {

@@ -262,6 +262,7 @@ const TOOLS: McpToolDef[] = [
 				agentName: { type: "string", description: "目标 VCP Agent 名称" },
 				mode: { type: "string", enum: ["create", "update"] },
 				folder: { type: "string" },
+				diaryName: { type: "string", description: "可选：folder 的兼容别名" },
 				date: { type: "string" },
 				title: { type: "string" },
 				content: { type: "string" },
@@ -1748,10 +1749,19 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 					? args.agentName.trim()
 					: settings.activeAgent;
 			const mode = args.mode === "update" ? "update" : "create";
+			const { diaryName: rawDiaryName, ...forwardArgs } = args as Record<
+				string,
+				unknown
+			>;
+			const resolvedFolder =
+				(typeof forwardArgs.folder === "string" && forwardArgs.folder.trim()) ||
+				(typeof rawDiaryName === "string" && rawDiaryName.trim()) ||
+				undefined;
 			try {
 				const { client } = await getClient();
 				const res = await client.vcpBridge.writeDiary({
-					...(args as Record<string, unknown>),
+					...forwardArgs,
+					...(resolvedFolder ? { folder: resolvedFolder } : {}),
 					agentName,
 					mode,
 				});

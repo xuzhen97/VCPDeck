@@ -271,12 +271,39 @@ export function compilePythonRegex(
 	return new RegExp(finalPattern, [...flagSet].join(""));
 }
 
+const STUDIO_BARE_TOOL_NAMES = new Set([
+	"horon_cli",
+	"horon_circuit_status",
+	"vcp_open_agents_panel",
+	"vcp_agents",
+	"vcp_memory_search",
+	"vcp_diary_write",
+	"vcp_onering_read",
+	"vcp_onering_sync",
+	"vcp_topics",
+	"mcp_list_catalog",
+	"mcp_search_tools",
+	"mcp_describe_tools",
+	"mcp_call_tool",
+]);
+
+function addStudioMcpCandidates(
+	candidates: Set<string>,
+	innerTool: string,
+): void {
+	candidates.add(`mcp__vcpdeck-studio__${innerTool}`);
+	candidates.add(`mcp__vcpdeck-studio_vcpdeck-studio__${innerTool}`);
+}
+
 /**
  * 为宿主工具名派生匹配候选集：
  * - 始终保留原始 `toolName`；
  * - 若为 Antigravity Lazy MCP 包装调用 `call_mcp_tool`（入参含 `ServerName` / `ToolName`），
  *   额外派生跨宿主标准名 `mcp__<ServerName>__<ToolName>`（及去重双段插件前缀短名，如 `mcp__vcpdeck-studio__horon_cli`）；
- * - 若为 Eager MCP 单下划线形式 `mcp_<server>_<tool>`，额外派生 `mcp__<server>__<tool>`。
+ * - 若为 Eager MCP 单下划线形式 `mcp_<server>_<tool>`，额外派生 `mcp__<server>__<tool>`；
+ * - 若为 DSH 原生注册的 Studio 裸工具名（如 `horon_cli`、`horon`、`vcp_diary_write`、`mcp_*`、`pf_*`），
+ *   额外派生 `mcp__vcpdeck-studio__<tool>` 与 `mcp__vcpdeck-studio_vcpdeck-studio__<tool>`（`horon` 同时派生 `horon_cli`），
+ *   确保同一套云端规则在 AGY 与 DSH 双端一致匹配。
  */
 export function resolveToolNameCandidates(
 	toolName: string | null | undefined,
@@ -319,6 +346,12 @@ export function resolveToolNameCandidates(
 				}
 			}
 		}
+	} else if (primary === "horon") {
+		candidates.add("horon_cli");
+		addStudioMcpCandidates(candidates, "horon_cli");
+		addStudioMcpCandidates(candidates, "horon");
+	} else if (STUDIO_BARE_TOOL_NAMES.has(primary) || primary.startsWith("pf_")) {
+		addStudioMcpCandidates(candidates, primary);
 	} else if (primary.startsWith("mcp_") && !primary.startsWith("mcp__")) {
 		const rest = primary.slice(4);
 		// Antigravity 插件 Eager 工具名形如 mcp_<plugin>_<plugin>_<tool>（如 mcp_vcpdeck-studio_vcpdeck-studio_horon_cli）

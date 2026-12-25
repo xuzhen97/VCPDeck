@@ -1511,6 +1511,33 @@ describe("Horon VCP closed-loop enhancements", () => {
 		expect(resolveToolNameCandidates("mcp_git_git_push")).toContain(
 			"mcp__git__git_push",
 		);
+		// DSH 原生裸工具名归一化：确保与云端 mcp__vcpdeck-studio__* 种子规则互通
+		expect(resolveToolNameCandidates("horon_cli")).toEqual(
+			expect.arrayContaining([
+				"horon_cli",
+				"mcp__vcpdeck-studio__horon_cli",
+				"mcp__vcpdeck-studio_vcpdeck-studio__horon_cli",
+			]),
+		);
+		expect(resolveToolNameCandidates("horon")).toEqual(
+			expect.arrayContaining([
+				"horon",
+				"horon_cli",
+				"mcp__vcpdeck-studio__horon_cli",
+			]),
+		);
+		expect(resolveToolNameCandidates("vcp_diary_write")).toEqual(
+			expect.arrayContaining([
+				"vcp_diary_write",
+				"mcp__vcpdeck-studio__vcp_diary_write",
+			]),
+		);
+		expect(resolveToolNameCandidates("pf_edit_code")).toContain(
+			"mcp__vcpdeck-studio__pf_edit_code",
+		);
+		expect(resolveToolNameCandidates("mcp_call_tool")).toContain(
+			"mcp__vcpdeck-studio__mcp_call_tool",
+		);
 
 		saveHoronCredentials(
 			{

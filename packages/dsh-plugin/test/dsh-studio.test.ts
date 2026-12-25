@@ -763,6 +763,35 @@ describe("@vcpdeck/dsh-studio 全功能 DSH 原生插件", () => {
 		expect(typeof diaryOut1.horonSyncHint).toBe("string");
 		expect(String(diaryOut1.horonSyncHint)).toContain("horon_cli");
 
+		// 2a. update 模式必须暴露并透传 replace（回归：曾因 schema 缺 replace 报 DailyNote update 错误）
+		const diaryParams = diaryTool!.parameters as {
+			properties?: Record<string, unknown>;
+			required?: string[];
+		};
+		expect(diaryParams.properties?.replace).toBeDefined();
+		expect(diaryParams.required ?? []).not.toContain("content");
+		writeDiary.mockClear();
+		await diaryTool!.execute(
+			{
+				agentName: "yinyue",
+				mode: "update",
+				diaryName: "yinyue",
+				target: "这是需要定位的旧内容，长度至少十五个字符。",
+				replace: "这是修订后的新内容。",
+			},
+			{ agent: agent1 },
+		);
+		expect(writeDiary).toHaveBeenCalledWith(
+			expect.objectContaining({
+				agentName: "yinyue",
+				mode: "update",
+				folder: "yinyue",
+				target: "这是需要定位的旧内容，长度至少十五个字符。",
+				replace: "这是修订后的新内容。",
+			}),
+			expect.anything(),
+		);
+
 		// 3. 切到 circuit-only：开局跳过 /v1/cli login 请求，且不注入 concept-hints 与 diary horonSyncHint
 		saveHoronCredentials({ bootPolicy: "circuit-only" }, dataDir);
 		horonFetch.mockClear();
@@ -798,6 +827,372 @@ describe("@vcpdeck/dsh-studio 全功能 DSH 原生插件", () => {
 			),
 		) as Record<string, unknown>;
 		expect(diaryOutCircuit.horonSyncHint).toBeUndefined();
+
+		plugin.dispose();
+	});
+
+	it("DSH 回归闭环：裸工具名命中云端种子写入传感器、pending 提醒不拆字、新回合自动 endTurn、RiverMemo .data 召回与全工具契约透传", async () => {
+		const mock = createMockDshContext();
+		saveSettings({ activeAgent: "yinyue" }, dataDir);
+		saveHoronCredentials(
+			{
+				enabled: true,
+				remoteUrl: "https://horon.test",
+				remoteKey: "hk-dsh-parity",
+				bootPolicy: "skip-persona-tagged",
+			},
+			dataDir,
+		);
+
+		const horonCliPayloads: Array<Record<string, unknown>> = [];
+		const horonFetch = vi.fn(async (url: string | URL, init?: RequestInit) => {
+			if (String(url).endsWith("/v1/cli")) {
+				const body = JSON.parse(String(init?.body || "{}")) as Record<
+					string,
+					unknown
+				>;
+				horonCliPayloads.push(body);
+				const cmd = Array.isArray(body.args) ? String(body.args[0] ?? "") : "";
+				if (cmd === "login") {
+					return new Response(
+						JSON.stringify({
+							ok: true,
+							output: "════════ [2/2] 10 most recently modified nodes ════════\n[7] VCPToolBox 部署现状",
+							rules_version: "v-parity",
+						}),
+						{ status: 200, headers: { "Content-Type": "application/json" } },
+					);
+				}
+				return new Response(
+					JSON.stringify({ ok: true, output: "Success", rules_version: "v-parity" }),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			return new Response(
+				JSON.stringify({
+					version: "v-parity",
+					snapshot: {
+						concepts: [],
+						sensor_hooks: [],
+						tool_guards: [],
+						compose_members: [],
+						inhibitions: [],
+						aliases: [],
+					},
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		}) as unknown as typeof fetch;
+
+		const searchMemory = vi.fn(async () => ({
+			agentName: "yinyue",
+			diaries: ["yinyue"],
+			k: 5,
+			associate: true,
+			metaThinkingFallback: false,
+			data: {
+				direct: [
+					{
+						diary: "yinyue",
+						file: "2026-12-25-proxy.txt",
+						score: 0.92,
+						text: "mihomo-gateway 已替代已下线的 resin 代理，监听 2260 端口。",
+					},
+				],
+				metaFormula: "proxy-upgrade -> mihomo-gateway",
+			},
+		}));
+		const writeDiary = vi.fn(async () => ({
+			ok: true,
+			folder: "yinyue",
+			raw: { status: "ok" },
+		}));
+		const readOneRing = vi.fn(async () => ({
+			agentName: "yinyue",
+			messages: [],
+			latestMessageId: 0,
+		}));
+		const recordOneRing = vi.fn(async () => ({ insertedCount: 1, inserted: [] }));
+
+		const mockClient = {
+			vcpBridge: {
+				getAgent: vi.fn(async () => ({
+					id: "a-yinyue",
+					name: "yinyue",
+					maid: "银月",
+					enabled: true,
+					diaries: ["yinyue"],
+					oneRingEnabled: true,
+					oneRingReadLimit: 5,
+					autoDiaryEnabled: true,
+					personaText: "你是银月。",
+				})),
+				listAgents: vi.fn(async () => ({ data: [], total: 0 })),
+				readOneRing,
+				searchMemory,
+				writeDiary,
+				recordOneRing,
+			},
+			clients: {
+				list: vi.fn(async () => ({ data: [], total: 0 })),
+			},
+		} as any;
+
+		const plugin = createDshStudioPlugin(
+			mock.ctx,
+			{ mcpGatewayEnabled: false, pfLocalEnabled: false, autoSyncConfig: false },
+			{
+				dataDir,
+				fallbackDataDirs: [],
+				resolveClient: async () => ({
+					client: mockClient,
+					summary: {
+						name: "prod",
+						server: "https://vcpdeck.example",
+						authType: "bearer",
+						maskedCredential: "vcp...****",
+						source: "test",
+					},
+				}),
+				horonFetch,
+			},
+		);
+		await plugin.mountReady;
+
+		// 写入与云端一致的 4 节点种子电路（--tool 使用跨宿主标准 MCP 工具名）
+		const resolvedHoron = await plugin.runtime.resolveHoronRemoteEffective();
+		const db = openRulesDatabase(resolvedHoron!.rulesDbPath);
+		try {
+			const now = new Date().toISOString();
+			db.prepare(
+				"INSERT INTO concepts (id, name, role, lifespan, created_at, updated_at) VALUES (19, '模型口头承诺记住或下次注意', 'sensor', 'turn', ?, ?)",
+			).run(now, now);
+			db.prepare(
+				"INSERT INTO concepts (id, name, role, lifespan, created_at, updated_at) VALUES (20, '本回合已调用记忆写入工具', 'sensor', 'turn', ?, ?)",
+			).run(now, now);
+			db.prepare(
+				"INSERT INTO concepts (id, name, role, lifespan, created_at, updated_at) VALUES (21, '本回合已调用VCP日记写入工具', 'sensor', 'turn', ?, ?)",
+			).run(now, now);
+			db.prepare(
+				"INSERT INTO concepts (id, name, role, activation_type, on_fire, created_at, updated_at) VALUES (22, '说了记住但没调用写入工具', 'logic', 'AND', ?, ?, ?)",
+			).run(
+				JSON.stringify({ notify: "口头承诺记住但未调用写入工具，请立即落盘。" }),
+				now,
+				now,
+			);
+			db.prepare(
+				"INSERT INTO sensor_hooks (id, sensor_concept_id, event_type, tool, match_pattern, created_at) VALUES (2, 19, 'model_message', NULL, '我?(?:已经?)?记下(?:了|来)|我记住了|下次(?:一定)?注意', ?)",
+			).run(now);
+			db.prepare(
+				"INSERT INTO sensor_hooks (id, sensor_concept_id, event_type, tool, match_pattern, created_at) VALUES (3, 20, 'tool_call', 'mcp__vcpdeck-studio(?:_vcpdeck-studio)?__horon_cli', '\"args\"\\s*:\\s*\\[\\s*\"(?:create_concept|update|set|add|delete|place|cut|create_tag|delete_tag)\"|\"batchText\"\\s*:\\s*\"(?:(?:[^\"\\\\]|\\\\.)*?\\\\n)?(?:\\s|\\\\t)*(?:create_concept|update|set|add|delete|place|cut|create_tag|delete_tag)(?:\\s|\\\\t|\\\\n|\\\\r|\")', ?)",
+			).run(now);
+			db.prepare(
+				"INSERT INTO sensor_hooks (id, sensor_concept_id, event_type, tool, match_pattern, created_at) VALUES (4, 21, 'tool_call', 'mcp__vcpdeck-studio(?:_vcpdeck-studio)?__vcp_diary_write', '.', ?)",
+			).run(now);
+			db.prepare(
+				"INSERT INTO compose_members (parent_concept_id, member_concept_id, order_index) VALUES (22, 19, 1)",
+			).run();
+			db.prepare(
+				"INSERT INTO inhibitions (target_concept_id, inhibitor_concept_id, created_at) VALUES (22, 20, ?)",
+			).run(now);
+			db.prepare(
+				"INSERT INTO inhibitions (target_concept_id, inhibitor_concept_id, created_at) VALUES (22, 21, ?)",
+			).run(now);
+			// 预塞一条 session 与 pending_notifications 验证 buildUserTurnContext 排空绝不按字符拆分
+			db.prepare(
+				"INSERT INTO sessions (session_id, created_at, last_active_at, adapter) VALUES ('sess-parity-1', ?, ?, 'dsh')",
+			).run(now, now);
+			db.prepare(
+				"INSERT INTO pending_notifications (session_id, message, created_at) VALUES ('sess-parity-1', '请先核验代理状态后再继续。', ?)",
+			).run(now);
+		} finally {
+			db.close();
+		}
+
+		const steered: unknown[] = [];
+		const agent: DshAgentLike = {
+			id: "sess-parity-1",
+			session: { id: "sess-parity-1" },
+			steer: (msg) => steered.push(msg),
+		};
+
+		// 1. 首轮用户步：验证 pending 提醒完整输出（不被拆字）+ RiverMemo 从 recall.data 真实注入
+		const step1 = await mock.runMiddleware(
+			"agent/pre-step",
+			[
+				{
+					agent,
+					messages: [{ source: { kind: "user" }, content: "最新可用的代理是什么？" }],
+				},
+			],
+			async () => ({
+				kind: "enter",
+				messages: [{ source: { kind: "user" }, content: "最新可用的代理是什么？" }],
+			}),
+		);
+		const turnTexts1 = step1.messages
+			.filter((m: any) => m.source?.kind === "vcpdeck-studio")
+			.map((m: any) => m.content[0].text)
+			.join("\n");
+		expect(turnTexts1).toContain("请先核验代理状态后再继续。");
+		expect(turnTexts1).not.toContain("- 请\n- 先");
+		expect(turnTexts1).toContain("[vcp-memory-recall · yinyue]");
+		expect(turnTexts1).toContain("mihomo-gateway");
+		expect(turnTexts1).toContain("proxy-upgrade -> mihomo-gateway");
+
+		// 2. DSH 原生裸名调用 horon_cli 写命令 → 点亮云端标准传感器 20，抑制“说了记住”误抓包
+		await mock.runMiddleware(
+			"tools/pre-execute",
+			[
+				{
+					name: "horon_cli",
+					arguments: { args: ["update", "7", "--content", "最新代理是 mihomo-gateway"] },
+					agent,
+				},
+			],
+			async () => ({ kind: "allow" }),
+		);
+		// 本回合已写 Horon，写日记时不再附冗余 horonSyncHint
+		const diaryTool = mock.tools.get("vcp_diary_write")!;
+		const diaryNoHint = JSON.parse(
+			String(
+				await diaryTool.execute(
+					{
+						agentName: "yinyue",
+						folder: "yinyue",
+						date: "2026-12-25",
+						content: "已更新代理状态",
+						tags: ["proxy"],
+					},
+					{ agent },
+				),
+			),
+		) as Record<string, unknown>;
+		expect(diaryNoHint.horonSyncHint).toBeUndefined();
+		expect(writeDiary).toHaveBeenCalledWith(
+			expect.objectContaining({ folder: "yinyue", date: "2026-12-25" }),
+			expect.anything(),
+		);
+
+		await mock.emitAsync("session/event", agent.session, {
+			type: "assistant/message",
+			data: { message: { content: "主人，我已经记下了，最新代理是 mihomo-gateway。" } },
+		});
+		await mock.emitAsync("agent/turn-stopping", { agent });
+		expect(steered).toHaveLength(0);
+
+		// 3. 模拟上一回合点亮传感器 20 后异常中止（跳过 turn-stopping），新回合 pre-step 必须自动 endTurn() 清零
+		await mock.runMiddleware(
+			"tools/pre-execute",
+			[
+				{
+					name: "horon",
+					arguments: {
+						args: ["batch"],
+						batchText: 'update 7 --content "通过 horon 别名批量写入"',
+					},
+					agent,
+				},
+			],
+			async () => ({ kind: "allow" }),
+		);
+		// 新回合用户消息（同时验证 RiverMemo 5 轮滑窗去重：相同 direct 条目不重复注入）
+		const step2 = await mock.runMiddleware(
+			"agent/pre-step",
+			[
+				{
+					agent,
+					messages: [{ source: { kind: "user" }, content: "顺便再确认一下代理端口" }],
+				},
+			],
+			async () => ({
+				kind: "enter",
+				messages: [{ source: { kind: "user" }, content: "顺便再确认一下代理端口" }],
+			}),
+		);
+		const turnTexts2 = step2.messages
+			.filter((m: any) => m.source?.kind === "vcpdeck-studio")
+			.map((m: any) => m.content[0].text)
+			.join("\n");
+		expect(turnTexts2).not.toContain("mihomo-gateway 已替代已下线的 resin");
+
+		// 本新回合未调用写工具却口头承诺“记下了” → 必须精准触发 steer 抓包
+		await mock.emitAsync("session/event", agent.session, {
+			type: "assistant/message",
+			data: { message: { content: "好的主人，我记下了，下次一定注意。" } },
+		});
+		await mock.emitAsync("agent/turn-stopping", { agent });
+		expect(steered).toHaveLength(1);
+		expect(String((steered[0] as any).content[0].text)).toContain("口头承诺记住但未调用写入工具");
+
+		// 4. 全工具契约透传验证：horon_cli batchText/sessionId、vcp_memory_search、vcp_onering_read/sync
+		const horonTool = mock.tools.get("horon_cli")!;
+		await horonTool.execute(
+			{
+				args: ["batch"],
+				batchText: 'update 7 --content "batch test"',
+				sessionId: "custom-sid",
+			},
+			{ agent },
+		);
+		expect(horonCliPayloads.at(-1)).toMatchObject({
+			args: ["batch"],
+			batch_text: 'update 7 --content "batch test"',
+			session_id: "custom-sid",
+		});
+
+		const memTool = mock.tools.get("vcp_memory_search")!;
+		searchMemory.mockClear();
+		await memTool.execute(
+			{
+				agentName: "yinyue",
+				query: "代理",
+				diaries: ["yinyue"],
+				coreTags: ["proxy"],
+				metaThinking: { group: true },
+			},
+			{ agent },
+		);
+		expect(searchMemory).toHaveBeenCalledWith(
+			expect.objectContaining({
+				diaries: ["yinyue"],
+				coreTags: ["proxy"],
+				metaThinking: { group: true },
+			}),
+			expect.anything(),
+		);
+
+		const ringReadTool = mock.tools.get("vcp_onering_read")!;
+		readOneRing.mockClear();
+		await ringReadTool.execute(
+			{ agentName: "yinyue", limit: 10, sinceId: 42, excludeSource: "DSH" },
+			{ agent },
+		);
+		expect(readOneRing).toHaveBeenCalledWith(
+			"yinyue",
+			expect.objectContaining({ limit: 10, sinceId: 42, excludeSource: "DSH" }),
+			expect.anything(),
+		);
+
+		const ringSyncTool = mock.tools.get("vcp_onering_sync")!;
+		recordOneRing.mockClear();
+		await ringSyncTool.execute(
+			{
+				agentName: "yinyue",
+				userText: "标准字段用户摘要",
+				assistantText: "标准字段回复摘要",
+				maxRecords: 200,
+			},
+			{ agent },
+		);
+		expect(recordOneRing).toHaveBeenCalledWith(
+			expect.objectContaining({
+				userText: "标准字段用户摘要",
+				assistantText: "标准字段回复摘要",
+				maxRecords: 200,
+			}),
+			expect.anything(),
+		);
 
 		plugin.dispose();
 	});

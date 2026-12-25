@@ -641,8 +641,8 @@ export class DshStudioRuntime {
         await this.notifyMcpBridgeChanged();
         return this.buildMcpBridgeSnapshot(false);
     }
-    /** 执行 `horon_cli`（含本地 compile/reset 零副作用诊断、read_concept 本地电位叠加、login 缓存与规则同步）。 */
-    async runHoronCliTool(rawArgs, sessionId) {
+    /** 执行 `horon_cli`（含本地 compile/reset 零副作用诊断、read_concept 本地电位叠加、batchText 透传、login 缓存与规则同步）。 */
+    async runHoronCliTool(rawArgs, sessionId, batchText) {
         const cliArgs = rawArgs.map((item) => String(item));
         if (cliArgs.length === 0) {
             return {
@@ -730,7 +730,11 @@ export class DshStudioRuntime {
         const forwardArgs = subCmd === "login" && !cliArgs.includes("--without-manual")
             ? [...cliArgs, "--without-manual"]
             : cliArgs;
-        const res = await runHoronCli(resolved, { args: forwardArgs, sessionId: sid }, {
+        const res = await runHoronCli(resolved, {
+            args: forwardArgs,
+            sessionId: sid,
+            ...(batchText !== undefined ? { batchText } : {}),
+        }, {
             fetchImpl: this.deps.horonFetch,
             timeoutMs: 25_000,
         });
@@ -790,8 +794,8 @@ export class DshStudioRuntime {
                 db?.close();
             }
         }
-        // 若远端规则版本变化，异步同步 rules.db；写命令使 login 缓存失效
-        if (/^(?:create|update|delete|patch|write|append|add|remove|set|tag|rename)/i.test(subCmd)) {
+        // 若远端规则版本变化，异步同步 rules.db；写命令（含 place/cut/batch）使 login 缓存失效
+        if (/^(?:create|update|delete|patch|write|append|add|remove|set|tag|rename|place|cut|batch)/i.test(subCmd)) {
             markHoronLoginCacheStale(resolved.loginCachePath);
         }
         if (res.rulesVersion) {
