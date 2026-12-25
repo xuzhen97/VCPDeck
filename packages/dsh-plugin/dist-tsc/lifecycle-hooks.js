@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { formatRecallOutput, } from "@vcpdeck/shared";
-import { buildAgentContextBlock, buildHoronManualPointerNotice, buildHoronWakeupReminder, buildVcpPersonaPriorityNotice, clampText, drainNotifications, evaluateToolGuardsReadOnly, filterHoronLoginOutput, getTopicById, guardToolAsync, HoronEvaluator, isNodeSqliteAvailable, isTrivialShortInput, loadCachedAgents, loadSessionState, matchBinding, openRulesDatabase, popPendingNotifications, pushPendingNotifications, resolvePluginLocalClient, rulesDatabaseExists, runHoronCli, saveSessionState, senseAsync, sha256Short, summarizeForOneRing, summarizeTopicTitle, syncRulesIfNeeded, syncSession, upsertCachedAgent, upsertTopic, withTimeout, wrapHarnessMessage, writeHoronLoginCache, } from "@vcpdeck/studio-core";
+import { collectRecentRecallKeys, formatRecallOutput, } from "@vcpdeck/shared";
+import { buildAgentContextBlock, buildHoronManualPointerNotice, buildHoronWakeupReminder, buildVcpPersonaPriorityNotice, clampText, drainNotifications, evaluateToolGuardsReadOnly, filterHoronLoginOutput, getTopicById, guardToolAsync, HoronEvaluator, isNodeSqliteAvailable, isTrivialShortInput, loadCachedAgents, loadSessionState, matchBinding, matchLocalHoronConceptHints, openRulesDatabase, parseSkippedHoronHintIds, popPendingNotifications, pushPendingNotifications, resolvePluginLocalClient, rulesDatabaseExists, runHoronCli, saveSessionState, senseAsync, sha256Short, summarizeForOneRing, summarizeTopicTitle, syncRulesIfNeeded, syncSession, upsertCachedAgent, upsertTopic, withTimeout, wrapHarnessMessage, writeHoronLoginCache, } from "@vcpdeck/studio-core";
 import { readVolatile, } from "./types.js";
 const SOURCE_KIND = "vcpdeck-studio";
 function bannerMessage(text, summary) {
@@ -192,24 +192,32 @@ export function registerDshLifecycleHooks(ctx, runtime, registry) {
                     db?.close();
                 }
             }
+            const needBootLogin = !activeAgentName || horon.bootPolicy !== "circuit-only";
             let loginOutput = null;
-            const cliRes = await runHoronCli(horon, { args: ["login", "--without-manual"], sessionId: sid }, { fetchImpl: runtime.deps.horonFetch, timeoutMs: 3500 });
-            if (cliRes.ok && cliRes.output.trim()) {
-                loginOutput = cliRes.output;
-                writeHoronLoginCache(horon.loginCachePath, {
-                    output: loginOutput,
-                    rulesVersion: cliRes.rulesVersion ?? null,
-                });
-                if (cliRes.rulesVersion) {
-                    await withTimeout(3000, () => syncRulesIfNeeded(horon, cliRes.rulesVersion, {
-                        fetchImpl: runtime.deps.horonFetch,
-                    })).catch(() => { });
+            if (needBootLogin) {
+                const cliRes = await runHoronCli(horon, { args: ["login", "--without-manual"], sessionId: sid }, { fetchImpl: runtime.deps.horonFetch, timeoutMs: 3500 });
+                if (cliRes.ok && cliRes.output.trim()) {
+                    loginOutput = cliRes.output;
+                    writeHoronLoginCache(horon.loginCachePath, {
+                        output: loginOutput,
+                        rulesVersion: cliRes.rulesVersion ?? null,
+                    });
+                    if (cliRes.rulesVersion) {
+                        await withTimeout(3000, () => syncRulesIfNeeded(horon, cliRes.rulesVersion, {
+                            fetchImpl: runtime.deps.horonFetch,
+                        })).catch(() => { });
+                    }
+                }
+                else {
+                    const cached = runtime.readCachedHoronLogin(horon.loginCachePath);
+                    if (cached?.output)
+                        loginOutput = cached.output;
                 }
             }
             else {
-                const cached = runtime.readCachedHoronLogin(horon.loginCachePath);
-                if (cached?.output)
-                    loginOutput = cached.output;
+                await withTimeout(3000, () => syncRulesIfNeeded(horon, null, {
+                    fetchImpl: runtime.deps.horonFetch,
+                })).catch(() => { });
             }
             if (loginOutput) {
                 if (activeAgentName) {
@@ -229,18 +237,20 @@ export function registerDshLifecycleHooks(ctx, runtime, registry) {
                     parts.push([loginOutput, buildHoronManualPointerNotice()].join("\n\n"));
                 }
             }
-            else {
+            else if (needBootLogin) {
                 parts.push(buildHoronWakeupReminder());
             }
         }
         return parts.length > 0 ? parts.join("\n\n") : null;
     };
-    /** 评估常规用户消息：Horon user_message 传感器 + VCP RiverMemo/MetaThinking 语义召回。 */
+    /** 评估常规用户消息：Horon user_message 传感器 + 本地轻量概念索引提示 + VCP RiverMemo/MetaThinking 语义召回。 */
     const buildUserTurnContext = async (sid, userPrompt) => {
         const chunks = [];
+        const activeAgentName = runtime.getEffectiveAgentName(sid);
         // 1. Horon user_message 传感器与待发通知（优先级在前）
         const horon = await runtime.resolveHoronRemoteEffective();
         if (horon && isNodeSqliteAvailable() && rulesDatabaseExists(horon.rulesDbPath)) {
+            const allowHoronMemory = !activeAgentName || horon.bootPolicy !== "circuit-only";
             let db = null;
             try {
                 db = openRulesDatabase(horon.rulesDbPath, {
@@ -259,6 +269,27 @@ export function registerDshLifecycleHooks(ctx, runtime, registry) {
                 const wrapped = wrapHarnessMessage(notices);
                 if (wrapped)
                     chunks.push(wrapped);
+                if (allowHoronMemory &&
+                    userPrompt &&
+                    !userPrompt.startsWith("/") &&
+                    !isTrivialShortInput(userPrompt)) {
+                    const hintState = loadSessionState(sid, runtime.dataDir);
+                    const skipIds = parseSkippedHoronHintIds(collectRecentRecallKeys(hintState.recentHoronHints ?? [], 5));
+                    const hintRes = matchLocalHoronConceptHints(db, userPrompt, {
+                        limit: 3,
+                        skipIds,
+                    });
+                    if (hintRes.text) {
+                        chunks.push(hintRes.text);
+                        saveSessionState(sid, {
+                            ...hintState,
+                            recentHoronHints: [
+                                ...(hintState.recentHoronHints ?? []).slice(-4),
+                                { at: Date.now(), keys: hintRes.keys },
+                            ],
+                        }, runtime.dataDir);
+                    }
+                }
             }
             catch {
                 /* fail open */
@@ -268,7 +299,6 @@ export function registerDshLifecycleHooks(ctx, runtime, registry) {
             }
         }
         // 2. VCP RiverMemo / MetaThinking 被动召回
-        const activeAgentName = runtime.getEffectiveAgentName(sid);
         if (activeAgentName && !isTrivialShortInput(userPrompt)) {
             const state = loadSessionState(sid, runtime.dataDir);
             const inputHash = sha256Short(userPrompt);

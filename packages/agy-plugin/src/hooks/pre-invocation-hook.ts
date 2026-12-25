@@ -31,6 +31,10 @@ import {
 } from "../core/transcript-parser.js";
 import { buildHoronWakeupReminder } from "../horon/boot-filter.js";
 import {
+	matchLocalHoronConceptHints,
+	parseSkippedHoronHintIds,
+} from "../horon/concept-hints.js";
+import {
 	resolveHoronJevConfig,
 	resolveHoronRemote,
 } from "../horon/credentials.js";
@@ -154,31 +158,47 @@ export async function runPreInvocation(
 	const horonPromise = (async (): Promise<{
 		broadcast: string;
 		didWakeupReminder: boolean;
+		conceptHintsText: string;
+		conceptHintKeys: string[];
 	}> => {
 		const horonRemote = resolveHoronRemote({ dataDir, processEnv: env });
 		if (!horonRemote || !isNodeSqliteAvailable()) {
-			return { broadcast: "", didWakeupReminder: false };
+			return {
+				broadcast: "",
+				didWakeupReminder: false,
+				conceptHintsText: "",
+				conceptHintKeys: [],
+			};
 		}
-		const allowWakeupReminder =
+		const allowHoronMemory =
 			!isVcpSession || horonRemote.bootPolicy !== "circuit-only";
 
 		// 若本机尚未同步 rules.db（如首次配置后跳过 SessionStart 或开局断网），仍补发一次性唤醒提醒引导调 login 自动同步
 		if (!rulesDatabaseExists(horonRemote.rulesDbPath)) {
-			if (allowWakeupReminder) {
+			if (allowHoronMemory) {
 				const st = loadSessionState(convId, dataDir);
 				if (!st.horonLoginInjectedAt) {
 					return {
 						broadcast: wrapHarnessMessage([buildHoronWakeupReminder()]),
 						didWakeupReminder: true,
+						conceptHintsText: "",
+						conceptHintKeys: [],
 					};
 				}
 			}
-			return { broadcast: "", didWakeupReminder: false };
+			return {
+				broadcast: "",
+				didWakeupReminder: false,
+				conceptHintsText: "",
+				conceptHintKeys: [],
+			};
 		}
 
 		const jevConfig = resolveHoronJevConfig({ dataDir, processEnv: env });
 		let db: ReturnType<typeof openRulesDatabase> | null = null;
 		let didWakeupReminder = false;
+		let conceptHintsText = "";
+		let conceptHintKeys: string[] = [];
 		try {
 			db = openRulesDatabase(horonRemote.rulesDbPath, {
 				fastOpen: true,
@@ -189,7 +209,7 @@ export async function runPreInvocation(
 			if (initMsg) {
 				notifications.push(initMsg);
 				// 首次见到该会话（跳过 SessionStart）时，若允许唤醒且尚未加载过 login，补发一次性唤醒提示
-				if (allowWakeupReminder) {
+				if (allowHoronMemory) {
 					const st = loadSessionState(convId, dataDir);
 					if (!st.horonLoginInjectedAt) {
 						notifications.push(buildHoronWakeupReminder());
@@ -210,14 +230,43 @@ export async function runPreInvocation(
 						{ jevConfig, timeoutMs: 4500, fetchImpl: deps.jevFetch },
 					);
 					notifications.push(...fired);
+
+					if (
+						allowHoronMemory &&
+						!horonUserText.startsWith("/") &&
+						!isTrivialShortInput(horonUserText)
+					) {
+						const st = loadSessionState(convId, dataDir);
+						const skipIds = parseSkippedHoronHintIds(
+							collectRecentRecallKeys(
+								st.recentHoronHints ?? [],
+								RECENT_INJECT_WINDOW_TURNS,
+							),
+						);
+						const hintRes = matchLocalHoronConceptHints(db, horonUserText, {
+							limit: 3,
+							skipIds,
+						});
+						if (hintRes.text) {
+							conceptHintsText = hintRes.text;
+							conceptHintKeys = hintRes.keys;
+						}
+					}
 				}
 			}
 			return {
 				broadcast: drainNotifications(db, convId, notifications),
 				didWakeupReminder,
+				conceptHintsText,
+				conceptHintKeys,
 			};
 		} catch {
-			return { broadcast: "", didWakeupReminder: false };
+			return {
+				broadcast: "",
+				didWakeupReminder: false,
+				conceptHintsText: "",
+				conceptHintKeys: [],
+			};
 		} finally {
 			db?.close();
 		}
@@ -227,19 +276,40 @@ export async function runPreInvocation(
 		const horonRes = await horonPromise.catch(() => ({
 			broadcast: "",
 			didWakeupReminder: false,
+			conceptHintsText: "",
+			conceptHintKeys: [] as string[],
 		}));
-		if (horonRes.didWakeupReminder) {
+		if (horonRes.didWakeupReminder || horonRes.conceptHintKeys.length > 0) {
 			const st = loadSessionState(convId, dataDir);
-			if (!st.horonLoginInjectedAt) {
-				saveSessionState(
-					convId,
-					{ ...st, horonLoginInjectedAt: Date.now() },
-					dataDir,
-				);
-			}
+			const nextRecentHoronHints =
+				horonRes.conceptHintKeys.length > 0
+					? [
+							...(st.recentHoronHints ?? []).slice(
+								-(RECENT_INJECT_WINDOW_TURNS - 1),
+							),
+							{ at: Date.now(), keys: horonRes.conceptHintKeys },
+						]
+					: st.recentHoronHints;
+			saveSessionState(
+				convId,
+				{
+					...st,
+					...(horonRes.didWakeupReminder && !st.horonLoginInjectedAt
+						? { horonLoginInjectedAt: Date.now() }
+						: {}),
+					...(nextRecentHoronHints
+						? { recentHoronHints: nextRecentHoronHints }
+						: {}),
+				},
+				dataDir,
+			);
 		}
-		// Horon 提醒优先排在最前，永不被 RiverMemo 字符预算裁剪
-		const all = [horonRes.broadcast, ...vcpParts].filter(Boolean);
+		// Horon 提醒与本地概念索引提示优先排在最前，永不被 RiverMemo 字符预算裁剪
+		const all = [
+			horonRes.broadcast,
+			horonRes.conceptHintsText,
+			...vcpParts,
+		].filter(Boolean);
 		if (all.length === 0) return {};
 		return {
 			injectSteps: [{ systemMessage: { systemMessage: all.join("\n\n") } }],

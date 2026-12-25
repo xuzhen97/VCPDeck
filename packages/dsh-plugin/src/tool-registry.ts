@@ -2,7 +2,11 @@ import {
 	callLocalProjectForgeMcpTool,
 	listLocalProjectForgeMcpTools,
 } from "@vcpdeck/shared/projectforge-local";
-import { clampText, withTimeout } from "@vcpdeck/studio-core";
+import {
+	buildVcpDiaryHoronSyncHint,
+	clampText,
+	withTimeout,
+} from "@vcpdeck/studio-core";
 import type { DshStudioRuntime } from "./studio-runtime.js";
 import {
 	type DshAgentLike,
@@ -376,7 +380,19 @@ export class DshStudioToolRegistry {
 						signal,
 					),
 				);
-				const text = JSON.stringify(res, null, 2);
+				const horonRemote = await rt
+					.resolveHoronRemoteEffective()
+					.catch(() => null);
+				const horonSyncHint =
+					res.ok !== false
+						? buildVcpDiaryHoronSyncHint({
+								horonRemote,
+								sessionId: sid,
+								isVcpSession: Boolean(agentName),
+							})
+						: null;
+				const payload = horonSyncHint ? { ...res, horonSyncHint } : res;
+				const text = JSON.stringify(payload, null, 2);
 				rt.recordAudit({
 					toolName: "vcp_diary_write",
 					agentName,

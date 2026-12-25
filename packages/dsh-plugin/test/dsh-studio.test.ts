@@ -575,4 +575,230 @@ describe("@vcpdeck/dsh-studio 全功能 DSH 原生插件", () => {
 
 		plugin.dispose();
 	});
+
+	it("DSH 补齐本地概念索引提示、vcp_diary_write 温和联动与 circuit-only 不冲突行为", async () => {
+		const mock = createMockDshContext();
+
+		saveHoronCredentials(
+			{
+				enabled: true,
+				remoteUrl: "https://horon.example",
+				remoteKey: "hrn_dsh_hints_key_1234",
+				bootPolicy: "skip-persona-tagged",
+			},
+			dataDir,
+		);
+		saveSettings(
+			{
+				activeAgent: "yinyue",
+				mcpGatewayEnabled: false,
+				pfLocalEnabled: false,
+				autoSyncConfig: false,
+			},
+			dataDir,
+		);
+
+		const writeDiary = vi.fn(async () => ({
+			ok: true,
+			folder: "yinyue",
+			file: "2026-12-25-dsh.txt",
+		}));
+		const mockClient = {
+			vcpBridge: {
+				getAgent: vi.fn(async () => ({
+					id: "ag-1",
+					name: "yinyue",
+					maid: "银月",
+					diaries: ["yinyue"],
+					defaultK: 5,
+					defaultAssociate: true,
+					coreTags: [],
+					metaThinkingEnabled: false,
+					metaThinkingPool: null,
+					metaThinkingGroup: false,
+					personaText: "你是护道器灵银月。",
+					autoDiaryEnabled: true,
+					oneRingEnabled: false,
+					oneRingReadLimit: 10,
+					autoSyncProjectForgeReport: false,
+					autoSyncA2aTask: false,
+				})),
+				listAgents: vi.fn(async () => ({ total: 1, data: [] })),
+				readOneRing: vi.fn(async () => ({
+					agentName: "yinyue",
+					memo: null,
+					messageCount: 0,
+					messages: [],
+				})),
+				searchMemory: vi.fn(async () => ({
+					agentName: "yinyue",
+					diaries: ["yinyue"],
+					k: 5,
+					associate: true,
+					metaThinkingFallback: false,
+					data: { results: [] },
+				})),
+				writeDiary,
+			},
+			clients: {
+				list: vi.fn(async () => ({ data: [], total: 0 })),
+			},
+		} as any;
+
+		const horonFetch = vi.fn(async (input: string | URL) => {
+			const url = String(input);
+			if (url.endsWith("/v1/rules")) {
+				return new Response(
+					JSON.stringify({
+						version: "v-empty",
+						rules: {
+							concepts: [],
+							sensor_hooks: [],
+							tool_guards: [],
+							compose_members: [],
+							inhibitions: [],
+							aliases: [],
+						},
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			return new Response(
+				JSON.stringify({
+					ok: true,
+					output: "════════ [2/2] 10 most recently modified nodes ════════\n[16] OptiMinder 光路施工状态方案 v2",
+					rules_version: "v-dsh-hints-1",
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		}) as unknown as typeof fetch;
+
+		const plugin = createDshStudioPlugin(
+			mock.ctx,
+			{},
+			{
+				dataDir,
+				fallbackDataDirs: [],
+				resolveClient: async () => ({
+					client: mockClient,
+					summary: {
+						name: "prod",
+						server: "https://vcpdeck.example",
+						authType: "bearer",
+						maskedCredential: "vcp...****",
+						source: "test",
+					},
+				}),
+				horonFetch,
+			},
+		);
+		await plugin.mountReady;
+
+		const resolvedHoron = await plugin.runtime.resolveHoronRemoteEffective();
+		const db = openRulesDatabase(resolvedHoron!.rulesDbPath);
+		try {
+			const now = new Date().toISOString();
+			db.prepare(
+				"INSERT INTO concepts (id, name, role, created_at, updated_at) VALUES (16, 'OptiMinder 光路施工状态方案 v2 的落点核对结论', 'plain', ?, ?)",
+			).run(now, now);
+			db.prepare(
+				"INSERT INTO concepts (id, name, role, lifespan, created_at, updated_at) VALUES (20, '本回合已调用记忆写入工具', 'sensor', 'turn', ?, ?)",
+			).run(now, now);
+		} finally {
+			db.close();
+		}
+
+		// 1. skip-persona-tagged：用户步注入 [horon-concept-hints]，第二轮 5 轮滑窗去重
+		const agent1: DshAgentLike = { id: "sess-hints-1", session: { id: "sess-hints-1" } };
+		const step1 = await mock.runMiddleware(
+			"agent/pre-step",
+			[
+				{
+					agent: agent1,
+					messages: [{ source: { kind: "user" }, content: "复核 OptiMinder 光路施工方案" }],
+				},
+			],
+			async () => ({
+				kind: "enter",
+				messages: [{ source: { kind: "user" }, content: "复核 OptiMinder 光路施工方案" }],
+			}),
+		);
+		const texts1 = step1.messages
+			.filter((m: any) => m.source?.kind === "vcpdeck-studio")
+			.map((m: any) => m.content[0].text)
+			.join("\n");
+		expect(texts1).toContain("[horon-concept-hints]");
+		expect(texts1).toContain("[16] OptiMinder 光路施工状态方案 v2 的落点核对结论");
+
+		const step2 = await mock.runMiddleware(
+			"agent/pre-step",
+			[
+				{
+					agent: agent1,
+					messages: [{ source: { kind: "user" }, content: "OptiMinder 光路施工字段再查一遍" }],
+				},
+			],
+			async () => ({
+				kind: "enter",
+				messages: [{ source: { kind: "user" }, content: "OptiMinder 光路施工字段再查一遍" }],
+			}),
+		);
+		const texts2 = step2.messages
+			.filter((m: any) => m.source?.kind === "vcpdeck-studio")
+			.map((m: any) => m.content[0].text)
+			.join("\n");
+		expect(texts2).not.toContain("[horon-concept-hints]");
+
+		// 2. vcp_diary_write 工具返回温和 horonSyncHint
+		const diaryTool = mock.tools.get("vcp_diary_write");
+		expect(diaryTool).toBeDefined();
+		const diaryOut1 = JSON.parse(
+			String(
+				await diaryTool!.execute(
+					{ agentName: "yinyue", content: "交付记录" },
+					{ agent: agent1 },
+				),
+			),
+		) as Record<string, unknown>;
+		expect(typeof diaryOut1.horonSyncHint).toBe("string");
+		expect(String(diaryOut1.horonSyncHint)).toContain("horon_cli");
+
+		// 3. 切到 circuit-only：开局跳过 /v1/cli login 请求，且不注入 concept-hints 与 diary horonSyncHint
+		saveHoronCredentials({ bootPolicy: "circuit-only" }, dataDir);
+		horonFetch.mockClear();
+		const agent2: DshAgentLike = { id: "sess-circuit-only", session: { id: "sess-circuit-only" } };
+		const stepCircuit = await mock.runMiddleware(
+			"agent/pre-step",
+			[
+				{
+					agent: agent2,
+					messages: [{ source: { kind: "user" }, content: "复核 OptiMinder 光路施工方案" }],
+				},
+			],
+			async () => ({
+				kind: "enter",
+				messages: [{ source: { kind: "user" }, content: "复核 OptiMinder 光路施工方案" }],
+			}),
+		);
+		const textsCircuit = stepCircuit.messages
+			.filter((m: any) => m.source?.kind === "vcpdeck-studio")
+			.map((m: any) => m.content[0].text)
+			.join("\n");
+		expect(textsCircuit).not.toContain("[horon-concept-hints]");
+		expect(textsCircuit).not.toContain("Horon 开局唤醒");
+		const cliCalls = horonFetch.mock.calls.filter(([u]) => String(u).endsWith("/v1/cli"));
+		expect(cliCalls).toHaveLength(0);
+
+		const diaryOutCircuit = JSON.parse(
+			String(
+				await diaryTool!.execute(
+					{ agentName: "yinyue", content: "纯电路模式交付记录" },
+					{ agent: agent2 },
+				),
+			),
+		) as Record<string, unknown>;
+		expect(diaryOutCircuit.horonSyncHint).toBeUndefined();
+
+		plugin.dispose();
+	});
 });

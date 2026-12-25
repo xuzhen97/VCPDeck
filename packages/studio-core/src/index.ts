@@ -10,6 +10,7 @@ export * from "./core/transcript-parser.js";
 // ── 纯 TS Horon 引擎（活概念、node:sqlite 规则同步、求值器、逆推编译器、Jev、种子电路） ──
 export * from "./horon/boot-filter.js";
 export * from "./horon/compiler.js";
+export * from "./horon/concept-hints.js";
 export * from "./horon/credentials.js";
 export * from "./horon/evaluator.js";
 export * from "./horon/jev-client.js";

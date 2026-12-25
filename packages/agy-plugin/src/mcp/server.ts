@@ -90,6 +90,7 @@ import {
 	saveHoronCredentials,
 	summarizeHoronCredentials,
 } from "../horon/credentials.js";
+import { buildVcpDiaryHoronSyncHint } from "../horon/concept-hints.js";
 import { compileTarget, HoronEvaluator, syncSession } from "../horon/evaluator.js";
 import {
 	markHoronLoginCacheStale,
@@ -1767,10 +1768,19 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 					status: res.ok ? "success" : "failure",
 					resultPreview: JSON.stringify(res.raw ?? res),
 				});
+				const horonRemote = resolveHoronRemote({ dataDir, processEnv });
+				const horonSyncHint = res.ok
+					? buildVcpDiaryHoronSyncHint({
+							horonRemote,
+							sessionId: resolveHoronSessionId(undefined, callCtx),
+							isVcpSession: Boolean(agentName),
+						})
+					: null;
+				const payload = horonSyncHint ? { ...res, horonSyncHint } : res;
 				return {
 					isError: !res.ok,
-					content: [{ type: "text", text: JSON.stringify(res, null, 2) }],
-					structuredContent: res as unknown as Record<string, unknown>,
+					content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+					structuredContent: payload as unknown as Record<string, unknown>,
 				};
 			} catch (err) {
 				const msg = err instanceof Error ? err.message : String(err);

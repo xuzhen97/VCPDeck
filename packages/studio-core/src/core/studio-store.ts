@@ -90,6 +90,7 @@ export interface TopicStoreFile {
 export interface HookSessionState {
 	lastRecalledInputHash: string;
 	recentInjected: Array<{ at: number; keys: string[] }>;
+	recentHoronHints?: Array<{ at: number; keys: string[] }>;
 	lastSyncedTurnHash: string;
 	lastSeenOneRingId: number;
 	horonLoginInjectedAt?: number;
@@ -663,6 +664,9 @@ export function loadSessionState(
 	return {
 		lastRecalledInputHash: String(raw.lastRecalledInputHash || ""),
 		recentInjected: Array.isArray(raw.recentInjected) ? raw.recentInjected : [],
+		...(Array.isArray(raw.recentHoronHints)
+			? { recentHoronHints: raw.recentHoronHints }
+			: {}),
 		lastSyncedTurnHash: String(raw.lastSyncedTurnHash || ""),
 		lastSeenOneRingId:
 			typeof raw.lastSeenOneRingId === "number" &&
