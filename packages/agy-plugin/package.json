@@ -12,7 +12,8 @@
   },
   "dependencies": {
     "@vcpdeck/sdk": "workspace:*",
-    "@vcpdeck/shared": "workspace:*"
+    "@vcpdeck/shared": "workspace:*",
+    "@vcpdeck/studio-core": "workspace:*"
   },
   "devDependencies": {
     "@modelcontextprotocol/ext-apps": "^1.0.0",

@@ -26,6 +26,7 @@
   },
   "packageManager": "pnpm@10.26.0",
   "devDependencies": {
+    "@types/node": "^22.0.0",
     "typescript": "^7.0.2",
     "vitest": "3.2.7"
   }

@@ -1,0 +1,65 @@
+{
+  "name": "@vcpdeck/dsh-studio",
+  "version": "0.45.1",
+  "private": true,
+  "description": "VCPDeck Agent Studio for DeepSeek Harness (DSH)：一体化集成 VCP 多角色人设主权、RiverMemo/MetaThinking 记忆、OneRing 流水、纯 TS Horon 门禁电路、VCPDeck MCP 网关与本机 ProjectForge 热插拔工具。",
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "vcpdeck",
+    "horon",
+    "projectforge",
+    "mcp"
+  ],
+  "type": "module",
+  "main": "./dist/index.mjs",
+  "exports": {
+    ".": "./dist/index.mjs",
+    "./client": "./dist/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist/index.mjs",
+    "dist/client.js",
+    "dist/cordis.patch.yml",
+    "dist/skills/**"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./dist/cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-api-remotes"
+      ]
+    }
+  },
+  "scripts": {
+    "build": "tsc && node scripts/bundle.mjs",
+    "test": "vitest run",
+    "install:mydsh": "node scripts/install-mydsh.mjs"
+  },
+  "dependencies": {
+    "@vcpdeck/sdk": "workspace:*",
+    "@vcpdeck/shared": "workspace:*",
+    "@vcpdeck/studio-core": "workspace:*"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/schemastery": "^3.18.0 || ^3.19.0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.24.2",
+    "vitest": "^3.2.7"
+  }
+}

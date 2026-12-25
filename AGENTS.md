@@ -30,7 +30,9 @@ packages/
   frontend/  React + Vite 驾驶台
   cli/       命令入口和 Skill 构件
   launcher/  Server/Client 守护、更新和回退
-  agy-plugin/      Antigravity 插件（MCP + Hooks）；依赖 sdk/shared
+  studio-core/     跨宿主 Agent Studio 共享内核（VCP、Horon 纯 TS 引擎、MCP 网关桥接）；依赖 sdk/shared
+  agy-plugin/      Antigravity 插件（MCP + Hooks）；依赖 studio-core/sdk/shared
+  dsh-plugin/      DeepSeek Harness (DSH) 全功能原生 Cordis 插件；依赖 studio-core/sdk/shared
   vcp-plugin/      VCPToolBox stdio 插件；依赖 sdk/shared
   browser-bridge/  Gemini Web 浏览器 Hook 扩展（ADR-0079）；依赖 sdk/shared
 ```

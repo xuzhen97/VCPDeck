@@ -1,0 +1,723 @@
+import { callLocalProjectForgeMcpTool, listLocalProjectForgeMcpTools, } from "@vcpdeck/shared/projectforge-local";
+import { clampText, withTimeout } from "@vcpdeck/studio-core";
+import { getOptionalService, readVolatile, } from "./types.js";
+const TEXT_OUTPUT = {
+    schema: { type: "string" },
+    render: (_args, value) => [
+        {
+            type: "text",
+            text: typeof value === "string" ? value : JSON.stringify(value, null, 2),
+        },
+    ],
+};
+function isSubagent(agent) {
+    const header = agent?.session?.header;
+    return Boolean(header?.parentSession) && header?.origin === "subagent";
+}
+function sessionIdOf(exec) {
+    const id = exec?.agent?.id ?? exec?.agent?.session?.id;
+    return id !== undefined && id !== null ? String(id) : undefined;
+}
+/**
+ * 统一管理 DSH 侧的工具注册与毫秒级热插拔：
+ * - 核心工具（`vcp_*`、`horon_cli`、`horon`、`horon_circuit_status`）随插件常驻；
+ * - VCPDeck MCP 网关工具（`mcp_*`）与本机 ProjectForge 工具（`pf_*`）由设置开关实时热注册/热卸载。
+ */
+export class DshStudioToolRegistry {
+    ctx;
+    runtime;
+    coreDisposers = [];
+    gatewayDisposers = [];
+    pfDisposers = [];
+    registeredCoreNames = new Set();
+    registeredGatewayNames = new Set();
+    registeredPfNames = new Set();
+    subagentRestrictions = new Map();
+    mutedSubagents = new Set();
+    syncingGateway = null;
+    disposed = false;
+    constructor(ctx, runtime) {
+        this.ctx = ctx;
+        this.runtime = runtime;
+    }
+    isMutedSubagent(sessionId) {
+        return this.mutedSubagents.has(sessionId);
+    }
+    safeRegister(def, bucket, nameSet) {
+        const disposer = this.ctx.tools.register(def);
+        nameSet.add(def.name);
+        if (typeof disposer === "function") {
+            bucket.push(disposer);
+        }
+    }
+    disposeBucket(bucket, nameSet) {
+        while (bucket.length > 0) {
+            const off = bucket.pop();
+            try {
+                off?.();
+            }
+            catch {
+                /* ignore */
+            }
+        }
+        nameSet.clear();
+    }
+    /** 注册常驻核心工具、子代理隔离，并按当前配置初始化热插拔工具集。 */
+    async mount() {
+        this.registerCoreTools();
+        this.registerSubagentGate();
+        await this.syncDynamicTools();
+    }
+    /** 同步热插拔工具（供开关切换与初始化调用，无需重启 DSH）。 */
+    async syncDynamicTools() {
+        if (this.disposed)
+            return;
+        this.syncPfTools();
+        await this.syncGatewayTools();
+    }
+    registerSubagentGate() {
+        const muted = this.mutedSubagents;
+        const restrictions = this.subagentRestrictions;
+        const offCreate = this.ctx.on("agent/created", ({ agent }) => {
+            if (!isSubagent(agent) ||
+                Boolean(readVolatile(this.runtime.config, "subagents", false))) {
+                return;
+            }
+            const sid = agent?.id !== undefined && agent?.id !== null
+                ? String(agent.id)
+                : null;
+            if (!sid)
+                return;
+            muted.add(sid);
+            try {
+                const restrict = agent?.ctx?.tools?.restrict;
+                if (typeof restrict === "function") {
+                    const off = restrict({
+                        deny: ["horon", "horon_cli", "horon_circuit_status"],
+                    });
+                    if (typeof off === "function")
+                        restrictions.set(sid, off);
+                }
+            }
+            catch {
+                /* ignore */
+            }
+        });
+        const offDispose = this.ctx.on("agent/disposed", ({ agent }) => {
+            const sid = agent?.id !== undefined && agent?.id !== null
+                ? String(agent.id)
+                : null;
+            if (!sid)
+                return;
+            muted.delete(sid);
+            const off = restrictions.get(sid);
+            restrictions.delete(sid);
+            try {
+                off?.();
+            }
+            catch {
+                /* ignore */
+            }
+        });
+        if (typeof offCreate === "function")
+            this.coreDisposers.push(offCreate);
+        if (typeof offDispose === "function")
+            this.coreDisposers.push(offDispose);
+    }
+    registerCoreTools() {
+        const rt = this.runtime;
+        const registerCore = (def) => this.safeRegister(def, this.coreDisposers, this.registeredCoreNames);
+        registerCore({
+            name: "vcp_agents",
+            description: "列出 VCPDeck 中已启用的 VCP Agent 绑定清单，或查看/切换当前激活角色。",
+            parameters: {
+                type: "object",
+                properties: {
+                    action: {
+                        type: "string",
+                        enum: ["list", "get", "activate"],
+                        description: "list(默认) / get / activate",
+                    },
+                    agentName: { type: "string", description: "角色名或 maid" },
+                },
+                additionalProperties: false,
+            },
+            output: TEXT_OUTPUT,
+            execute: async (args, exec) => {
+                const startedAt = Date.now();
+                const action = typeof args.action === "string" ? args.action.trim() : "list";
+                const sid = sessionIdOf(exec);
+                const requested = typeof args.agentName === "string" ? args.agentName.trim() : "";
+                if (action === "activate") {
+                    const res = await rt.activateAgent({
+                        agentName: requested,
+                        sessionId: sid,
+                        scope: "global",
+                    });
+                    rt.recordAudit({
+                        toolName: "vcp_agents",
+                        agentName: requested || "(horon-only)",
+                        command: "activate",
+                        summary: res.message,
+                        args,
+                        startedAt,
+                        status: "success",
+                        resultPreview: clampText(res.contextBlock || res.message, 600),
+                    });
+                    return res.contextBlock || res.message;
+                }
+                const { client } = await rt.getClient();
+                if (action === "get") {
+                    const target = requested || rt.getEffectiveAgentName(sid);
+                    if (!target)
+                        return "当前处于仅 Horon 模式（未激活 VCP 角色）。";
+                    const info = await withTimeout(4000, (signal) => client.vcpBridge.getAgent(target, signal));
+                    const text = JSON.stringify(info, null, 2);
+                    rt.recordAudit({
+                        toolName: "vcp_agents",
+                        agentName: target,
+                        command: "get",
+                        summary: info ? "ok" : "not-found",
+                        args,
+                        startedAt,
+                        status: "success",
+                        resultPreview: clampText(text, 600),
+                    });
+                    return text;
+                }
+                const page = await withTimeout(4500, (signal) => client.vcpBridge.listAgents({ enabledOnly: true, page: 1, pageSize: 100 }, signal));
+                const summary = {
+                    activeAgent: rt.getEffectiveAgentName(sid),
+                    total: page.total,
+                    agents: page.data.map((a) => ({
+                        name: a.name,
+                        maid: a.maid,
+                        diaries: a.diaries,
+                        oneRingEnabled: a.oneRingEnabled,
+                        autoDiaryEnabled: a.autoDiaryEnabled,
+                    })),
+                };
+                const text = JSON.stringify(summary, null, 2);
+                rt.recordAudit({
+                    toolName: "vcp_agents",
+                    agentName: rt.getEffectiveAgentName(sid),
+                    command: "list",
+                    summary: `total=${page.total}`,
+                    args,
+                    startedAt,
+                    status: "success",
+                    resultPreview: clampText(text, 600),
+                });
+                return text;
+            },
+        });
+        registerCore({
+            name: "vcp_memory_search",
+            description: "主动检索当前 VCP 角色绑定的 RiverMemo 长期日记记忆（支持语义、关联与 MetaThinking 推理链）。多窗口防串台：务必显式传入 agentName。",
+            parameters: {
+                type: "object",
+                required: ["query"],
+                properties: {
+                    agentName: { type: "string", description: "目标 VCP 角色名" },
+                    query: { type: "string", description: "检索问题或关键词" },
+                    k: { type: "integer", description: "返回条数（1–20）" },
+                    associate: { type: "boolean", description: "是否开启二跳关联联想" },
+                },
+                additionalProperties: false,
+            },
+            output: TEXT_OUTPUT,
+            execute: async (args, exec) => {
+                const startedAt = Date.now();
+                const sid = sessionIdOf(exec);
+                const agentName = (typeof args.agentName === "string" ? args.agentName.trim() : "") ||
+                    rt.getEffectiveAgentName(sid);
+                const query = typeof args.query === "string" ? args.query.trim() : "";
+                if (!agentName)
+                    throw new Error("请指定 agentName 或先激活 VCP 角色。");
+                if (!query)
+                    throw new Error("query 不能为空。");
+                const { client } = await rt.getClient();
+                const res = await withTimeout(8000, (signal) => client.vcpBridge.searchMemory({
+                    agentName,
+                    query,
+                    ...(typeof args.k === "number" ? { k: args.k } : {}),
+                    ...(typeof args.associate === "boolean"
+                        ? { associate: args.associate }
+                        : {}),
+                }, signal));
+                const text = JSON.stringify(res, null, 2);
+                rt.recordAudit({
+                    toolName: "vcp_memory_search",
+                    agentName,
+                    command: "search",
+                    summary: `diaries=${res.diaries.length}`,
+                    args,
+                    startedAt,
+                    status: "success",
+                    resultPreview: clampText(text, 600),
+                });
+                return text;
+            },
+        });
+        registerCore({
+            name: "vcp_diary_write",
+            description: "写入或更新当前 VCP 角色的 RiverMemo 长期日记（里程碑收口、工程判例与架构决策）。",
+            parameters: {
+                type: "object",
+                required: ["content"],
+                properties: {
+                    agentName: { type: "string", description: "目标 VCP 角色名" },
+                    diaryName: { type: "string", description: "可选：目标日记本目录" },
+                    mode: {
+                        type: "string",
+                        enum: ["create", "update"],
+                        description: "create(默认) 或 update",
+                    },
+                    target: {
+                        type: "string",
+                        description: "update 模式下用于定位已有日记的唯一锚点（>=15字符）",
+                    },
+                    title: { type: "string", description: "可选：日记文件名摘要" },
+                    content: { type: "string", description: "日记正文" },
+                    tags: {
+                        type: "array",
+                        items: { type: "string" },
+                        description: "有序标签列表",
+                    },
+                },
+                additionalProperties: false,
+            },
+            output: TEXT_OUTPUT,
+            execute: async (args, exec) => {
+                const startedAt = Date.now();
+                const sid = sessionIdOf(exec);
+                const agentName = (typeof args.agentName === "string" ? args.agentName.trim() : "") ||
+                    rt.getEffectiveAgentName(sid);
+                if (!agentName)
+                    throw new Error("请指定 agentName 或先激活 VCP 角色。");
+                const content = typeof args.content === "string" ? args.content.trim() : "";
+                if (!content)
+                    throw new Error("content 不能为空。");
+                const { client } = await rt.getClient();
+                const res = await withTimeout(10_000, (signal) => client.vcpBridge.writeDiary({
+                    agentName,
+                    content,
+                    ...(typeof args.diaryName === "string" && args.diaryName.trim()
+                        ? { diaryName: args.diaryName.trim() }
+                        : {}),
+                    ...(args.mode === "update" ? { mode: "update" } : {}),
+                    ...(typeof args.target === "string" && args.target.trim()
+                        ? { target: args.target.trim() }
+                        : {}),
+                    ...(typeof args.title === "string" && args.title.trim()
+                        ? { title: args.title.trim() }
+                        : {}),
+                    ...(Array.isArray(args.tags)
+                        ? { tags: args.tags.map((t) => String(t)) }
+                        : {}),
+                }, signal));
+                const text = JSON.stringify(res, null, 2);
+                rt.recordAudit({
+                    toolName: "vcp_diary_write",
+                    agentName,
+                    command: args.mode === "update" ? "update" : "create",
+                    summary: res.folder || "ok",
+                    args,
+                    startedAt,
+                    status: "success",
+                    resultPreview: clampText(text, 600),
+                });
+                return text;
+            },
+        });
+        registerCore({
+            name: "vcp_onering_read",
+            description: "读取当前 VCP 角色最近的 OneRing 跨端对话流水。",
+            parameters: {
+                type: "object",
+                properties: {
+                    agentName: { type: "string", description: "目标 VCP 角色名" },
+                    limit: { type: "integer", description: "返回条数（1–50）" },
+                },
+                additionalProperties: false,
+            },
+            output: TEXT_OUTPUT,
+            execute: async (args, exec) => {
+                const startedAt = Date.now();
+                const sid = sessionIdOf(exec);
+                const agentName = (typeof args.agentName === "string" ? args.agentName.trim() : "") ||
+                    rt.getEffectiveAgentName(sid);
+                if (!agentName)
+                    throw new Error("请指定 agentName 或先激活 VCP 角色。");
+                const { client } = await rt.getClient();
+                const res = await withTimeout(6000, (signal) => client.vcpBridge.readOneRing(agentName, {
+                    ...(typeof args.limit === "number" ? { limit: args.limit } : {}),
+                }, signal));
+                const text = JSON.stringify(res, null, 2);
+                rt.recordAudit({
+                    toolName: "vcp_onering_read",
+                    agentName,
+                    command: "read",
+                    summary: `count=${res.messages?.length ?? 0}`,
+                    args,
+                    startedAt,
+                    status: "success",
+                    resultPreview: clampText(text, 600),
+                });
+                return text;
+            },
+        });
+        registerCore({
+            name: "vcp_onering_sync",
+            description: "手动向 VCP OneRing 写入一条精炼的跨端摘要流水（严禁灌入大段源码或长日志）。",
+            parameters: {
+                type: "object",
+                required: ["userMessage", "assistantMessage"],
+                properties: {
+                    agentName: { type: "string", description: "目标 VCP 角色名" },
+                    userMessage: { type: "string", description: "用户侧精炼摘要" },
+                    assistantMessage: { type: "string", description: "角色侧精炼回复摘要" },
+                },
+                additionalProperties: false,
+            },
+            output: TEXT_OUTPUT,
+            execute: async (args, exec) => {
+                const startedAt = Date.now();
+                const sid = sessionIdOf(exec);
+                const agentName = (typeof args.agentName === "string" ? args.agentName.trim() : "") ||
+                    rt.getEffectiveAgentName(sid);
+                if (!agentName)
+                    throw new Error("请指定 agentName 或先激活 VCP 角色。");
+                const settings = rt.getSettings();
+                const { client } = await rt.getClient();
+                const res = await withTimeout(6000, (signal) => client.vcpBridge.recordOneRing({
+                    agentName,
+                    userText: clampText(String(args.userMessage || ""), 600),
+                    assistantText: clampText(String(args.assistantMessage || ""), 1000),
+                    senderName: settings.defaultUserName,
+                    frontendSource: "DSH",
+                }, signal));
+                const text = JSON.stringify(res, null, 2);
+                rt.recordAudit({
+                    toolName: "vcp_onering_sync",
+                    agentName,
+                    command: "sync",
+                    summary: `inserted=${res.insertedCount}`,
+                    args,
+                    startedAt,
+                    status: "success",
+                    resultPreview: clampText(text, 600),
+                });
+                return text;
+            },
+        });
+        registerCore({
+            name: "vcp_topics",
+            description: "管理当前 VCP 角色的本地 5 色话题路标台账（list / upsert / update / delete）。",
+            parameters: {
+                type: "object",
+                properties: {
+                    action: {
+                        type: "string",
+                        enum: ["list", "upsert", "update", "delete"],
+                    },
+                    agentName: { type: "string" },
+                    conversationId: { type: "string" },
+                    title: { type: "string" },
+                    categoryId: { type: "string" },
+                    note: { type: "string" },
+                    pinned: { type: "boolean" },
+                    archived: { type: "boolean" },
+                    deleteProtected: { type: "boolean" },
+                },
+                additionalProperties: false,
+            },
+            output: TEXT_OUTPUT,
+            execute: async (args, exec) => {
+                const sid = sessionIdOf(exec);
+                const action = typeof args.action === "string" ? args.action.trim() : "list";
+                const agentName = (typeof args.agentName === "string" ? args.agentName.trim() : "") ||
+                    rt.getEffectiveAgentName(sid);
+                if (action === "list") {
+                    return JSON.stringify(rt.listTopics(agentName, Boolean(args.archived)), null, 2);
+                }
+                const convId = (typeof args.conversationId === "string"
+                    ? args.conversationId.trim()
+                    : "") || sid;
+                if (!convId)
+                    throw new Error("缺少 conversationId");
+                if (action === "delete") {
+                    return JSON.stringify(rt.deleteLocalTopic(convId, false), null, 2);
+                }
+                if (action === "upsert") {
+                    return JSON.stringify(rt.upsertLocalTopic({
+                        id: convId,
+                        agentName: agentName || "default",
+                        title: typeof args.title === "string" ? args.title : undefined,
+                        categoryId: typeof args.categoryId === "string" ? args.categoryId : null,
+                        note: typeof args.note === "string" ? args.note : "",
+                        pinned: Boolean(args.pinned),
+                        archived: Boolean(args.archived),
+                    }), null, 2);
+                }
+                return JSON.stringify(rt.updateLocalTopic(convId, {
+                    ...(typeof args.title === "string" ? { title: args.title } : {}),
+                    ...(typeof args.categoryId === "string"
+                        ? { categoryId: args.categoryId || null }
+                        : {}),
+                    ...(typeof args.note === "string" ? { note: args.note } : {}),
+                    ...(typeof args.pinned === "boolean" ? { pinned: args.pinned } : {}),
+                    ...(typeof args.archived === "boolean"
+                        ? { archived: args.archived }
+                        : {}),
+                    ...(typeof args.deleteProtected === "boolean"
+                        ? { deleteProtected: args.deleteProtected }
+                        : {}),
+                }), null, 2);
+            },
+        });
+        const horonToolHandler = async (args, exec) => {
+            const list = Array.isArray(args.args)
+                ? args.args.map((x) => String(x))
+                : [];
+            const sid = sessionIdOf(exec);
+            const res = await rt.runHoronCliTool(list, sid);
+            if (!res.ok)
+                throw new Error(res.text);
+            return res.text;
+        };
+        registerCore({
+            name: "horon_cli",
+            description: '通过纯 TS 云端客户端执行 Horon CLI 命令（如 ["login"]、["read_concept","42"]、["compile","--target","<守卫名>"]），零 Python 依赖。',
+            parameters: {
+                type: "object",
+                required: ["args"],
+                properties: {
+                    args: {
+                        type: "array",
+                        items: { type: "string" },
+                        description: 'Horon CLI 参数数组，例如 ["login"] 或 ["read_concept","42"]',
+                    },
+                },
+                additionalProperties: false,
+            },
+            output: TEXT_OUTPUT,
+            execute: horonToolHandler,
+        });
+        // 平滑兼容原 `horon-harness` 的 `horon` 工具名（如遇旧插件先注册则静默跳过，避免阻断激活）
+        try {
+            registerCore({
+                name: "horon",
+                description: 'horon_cli 的兼容别名：执行 Horon CLI 参数数组（如 ["login"]、["read_concept","42"]），由 VCPDeck Studio 纯 TS 引擎托管。',
+                parameters: {
+                    type: "object",
+                    required: ["args"],
+                    properties: {
+                        args: {
+                            type: "array",
+                            items: { type: "string" },
+                            description: "Horon CLI 参数数组",
+                        },
+                    },
+                    additionalProperties: false,
+                },
+                output: TEXT_OUTPUT,
+                execute: horonToolHandler,
+            });
+        }
+        catch {
+            /* 已有其他插件注册同名 horon 时忽略别名 */
+        }
+        registerCore({
+            name: "horon_circuit_status",
+            description: "纯本地只读查询 Horon 电路门禁实况（rules.db 同步版本、活跃传感器、守卫 PASS/BLOCKED 状态或按 target 诊断指定节点）。",
+            parameters: {
+                type: "object",
+                properties: {
+                    sessionId: { type: "string" },
+                    target: { type: "string" },
+                },
+                additionalProperties: false,
+            },
+            output: TEXT_OUTPUT,
+            execute: async (args, exec) => {
+                const sid = (typeof args.sessionId === "string" ? args.sessionId.trim() : "") ||
+                    sessionIdOf(exec);
+                const res = await rt.runHoronCircuitStatusTool({
+                    sessionId: sid,
+                    target: typeof args.target === "string" ? args.target : undefined,
+                });
+                return JSON.stringify(res, null, 2);
+            },
+        });
+    }
+    /** 按 `pfLocalEnabled` 实时热注册/热卸载 31 个本机 ProjectForge 工具。 */
+    syncPfTools() {
+        const settings = this.runtime.getSettings();
+        this.disposeBucket(this.pfDisposers, this.registeredPfNames);
+        if (!settings.pfLocalEnabled)
+            return;
+        const pfTools = listLocalProjectForgeMcpTools();
+        for (const tool of pfTools) {
+            if (this.registeredCoreNames.has(tool.name))
+                continue;
+            this.safeRegister({
+                name: tool.name,
+                description: tool.description,
+                parameters: tool.inputSchema,
+                output: TEXT_OUTPUT,
+                execute: async (rawArgs, exec) => {
+                    const startedAt = Date.now();
+                    const sid = sessionIdOf(exec);
+                    const activeAgent = this.runtime.getEffectiveAgentName(sid);
+                    const mergedArgs = await this.enrichPfWorkspaceArgs(tool.name, rawArgs, exec);
+                    const result = await callLocalProjectForgeMcpTool(tool.name, mergedArgs, this.runtime.pfOptions);
+                    const text = result.content.map((c) => c.text).join("\n");
+                    this.runtime.recordAudit({
+                        toolName: tool.name,
+                        agentName: activeAgent,
+                        command: "pf-local",
+                        summary: result.isError ? "error" : "ok",
+                        args: mergedArgs,
+                        startedAt,
+                        status: result.isError ? "failure" : "success",
+                        resultPreview: clampText(text, 600),
+                        ...(result.isError ? { errorMessage: clampText(text, 240) } : {}),
+                    });
+                    if (result.isError)
+                        throw new Error(text);
+                    return text;
+                },
+            }, this.pfDisposers, this.registeredPfNames);
+        }
+    }
+    /** 当调用方省略 `pf_ensure_workspace.path` 时，自动从 DSH `workingDirectory` 服务补齐会话项目目录。 */
+    async enrichPfWorkspaceArgs(toolName, rawArgs, exec) {
+        if (toolName !== "pf_ensure_workspace")
+            return rawArgs;
+        if (typeof rawArgs.path === "string" && rawArgs.path.trim())
+            return rawArgs;
+        const wd = getOptionalService(this.ctx, "workingDirectory");
+        const agent = exec?.agent;
+        if (!wd || !agent)
+            return rawArgs;
+        try {
+            const dir = (typeof wd.ensure === "function"
+                ? await wd.ensure(agent, exec?.signal)
+                : undefined) ??
+                (agent.session && typeof wd.get === "function"
+                    ? wd.get(agent.session)
+                    : undefined);
+            if (dir)
+                return { ...rawArgs, path: dir };
+        }
+        catch {
+            /* ignore */
+        }
+        return rawArgs;
+    }
+    /** 按 `mcpGatewayEnabled` 实时热注册/热卸载 VCPDeck MCP 网关工具。 */
+    async syncGatewayTools() {
+        if (this.syncingGateway) {
+            await this.syncingGateway;
+        }
+        const run = (async () => {
+            const settings = this.runtime.getSettings();
+            this.disposeBucket(this.gatewayDisposers, this.registeredGatewayNames);
+            if (!settings.mcpGatewayEnabled)
+                return;
+            const profile = settings.mcpGatewayProfile;
+            const { tools } = await this.runtime.gatewayBridge.listTools(profile);
+            if (this.disposed)
+                return;
+            for (const tool of tools) {
+                if (this.registeredCoreNames.has(tool.name) ||
+                    this.registeredPfNames.has(tool.name)) {
+                    continue;
+                }
+                this.safeRegister({
+                    name: tool.name,
+                    description: tool.description || `VCPDeck MCP 网关工具 (${profile})`,
+                    parameters: tool.inputSchema ?? { type: "object", properties: {} },
+                    output: TEXT_OUTPUT,
+                    execute: async (rawArgs, exec) => {
+                        const startedAt = Date.now();
+                        const sid = sessionIdOf(exec);
+                        const activeAgent = this.runtime.getEffectiveAgentName(sid);
+                        const curSettings = this.runtime.getSettings();
+                        try {
+                            const result = await this.runtime.gatewayBridge.callTool(curSettings.mcpGatewayProfile, tool.name, rawArgs);
+                            const text = result.content.map((c) => c.text).join("\n");
+                            this.runtime.recordAudit({
+                                toolName: tool.name,
+                                agentName: activeAgent,
+                                command: `gateway:${curSettings.mcpGatewayProfile}`,
+                                summary: result.isError ? "error" : "ok",
+                                args: rawArgs,
+                                startedAt,
+                                status: result.isError ? "failure" : "success",
+                                resultPreview: clampText(text, 600),
+                                ...(result.isError
+                                    ? { errorMessage: clampText(text, 240) }
+                                    : {}),
+                            });
+                            if (result.isError)
+                                throw new Error(text);
+                            return text;
+                        }
+                        catch (err) {
+                            const msg = err instanceof Error ? err.message : String(err);
+                            this.runtime.recordAudit({
+                                toolName: tool.name,
+                                agentName: activeAgent,
+                                command: `gateway:${curSettings.mcpGatewayProfile}`,
+                                summary: "error",
+                                args: rawArgs,
+                                startedAt,
+                                status: "failure",
+                                resultPreview: "",
+                                errorMessage: clampText(msg, 240),
+                            });
+                            throw err;
+                        }
+                    },
+                }, this.gatewayDisposers, this.registeredGatewayNames);
+            }
+        })();
+        this.syncingGateway = run;
+        try {
+            await run;
+        }
+        finally {
+            if (this.syncingGateway === run)
+                this.syncingGateway = null;
+        }
+    }
+    /** 列出当前在 DSH 中实际已注册的各类工具数量（供诊断与测试）。 */
+    getRegisteredCounts() {
+        return {
+            core: this.registeredCoreNames.size,
+            gateway: this.registeredGatewayNames.size,
+            pf: this.registeredPfNames.size,
+            gatewayNames: [...this.registeredGatewayNames],
+            pfNames: [...this.registeredPfNames],
+        };
+    }
+    /** 插件卸载时释放所有工具与子代理约束。 */
+    dispose() {
+        this.disposed = true;
+        this.disposeBucket(this.gatewayDisposers, this.registeredGatewayNames);
+        this.disposeBucket(this.pfDisposers, this.registeredPfNames);
+        this.disposeBucket(this.coreDisposers, this.registeredCoreNames);
+        for (const off of this.subagentRestrictions.values()) {
+            try {
+                off();
+            }
+            catch {
+                /* ignore */
+            }
+        }
+        this.subagentRestrictions.clear();
+        this.mutedSubagents.clear();
+    }
+}
