@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.46.0] - 2026-12-25
+
 ### Added
 
 - `@vcpdeck/shared`、`@vcpdeck/server`、`@vcpdeck/sdk`、`@vcpdeck/frontend`、`@vcpdeck/client`、`@vcpdeck/studio-core`、`@vcpdeck/agy-plugin`、`@vcpdeck/dsh-studio`（[ADR-0087](docs/adr/0087-studio-config-center.md)、[`studio-config.ts`](packages/shared/src/studio-config.ts)、[`studio-config.service.ts`](packages/server/src/studio-config/studio-config.service.ts)、[`studio-config-panel.tsx`](packages/frontend/src/pages/studio-config-panel.tsx)、[`studio-config-sync.ts`](packages/studio-core/src/core/studio-config-sync.ts)）：新增 VCPDeck Server 插件统一配置中心（`StudioPluginConfig` 单例加密托管默认角色/用户名、Horon Remote/Boot/Jev 与 MCP/PF 开关）；驾驶台新增「设置 → 插件配置」管理页；AGY 与 DSH 插件新增极简「Server URL + CLI Token」连接向导与版本增量自动拉取/推送同步（端侧仅凭两项即可全自动完成配置，绝不覆盖本地话题台账与会话绑定）；同步打通 `@vcpdeck/client` ProjectForge `localPort` 能力上报及 `pull` 接口下发集群统一 `pfLocalToken` 兜底，完善跨用户与冷启动场景下的本机 `pf_*` 自动发现。

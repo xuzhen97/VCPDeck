@@ -40,7 +40,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.45.0";
+    exports2.VERSION = "0.46.0";
   }
 });
 
@@ -1144,6 +1144,230 @@ var require_update = __commonJS({
       if (lower.startsWith("linux"))
         return "linux-x64";
       return null;
+    }
+  }
+});
+
+// ../shared/dist/studio-config.js
+var require_studio_config = __commonJS({
+  "../shared/dist/studio-config.js"(exports2) {
+    "use strict";
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.DEFAULT_STUDIO_JEV_MODEL = exports2.DEFAULT_STUDIO_JEV_BASE_URL = exports2.DEFAULT_STUDIO_HORON_REMOTE_URL = exports2.STUDIO_HORON_BOOT_POLICIES = exports2.StudioConfigProtocolError = exports2.STUDIO_CONFIG_ERROR_CODES = void 0;
+    exports2.parseStudioPluginConfigUpsertInput = parseStudioPluginConfigUpsertInput;
+    exports2.parseStudioPluginConfigPullInput = parseStudioPluginConfigPullInput;
+    exports2.STUDIO_CONFIG_ERROR_CODES = {
+      PROTOCOL_INVALID: "STUDIO_CONFIG_PROTOCOL_INVALID",
+      FORBIDDEN: "STUDIO_CONFIG_FORBIDDEN",
+      KEY_UNAVAILABLE: "STUDIO_CONFIG_KEY_UNAVAILABLE",
+      INTERNAL_ERROR: "STUDIO_CONFIG_INTERNAL_ERROR"
+    };
+    var StudioConfigProtocolError = class extends Error {
+      code = exports2.STUDIO_CONFIG_ERROR_CODES.PROTOCOL_INVALID;
+      constructor(message) {
+        super(message);
+        this.name = "StudioConfigProtocolError";
+      }
+    };
+    exports2.StudioConfigProtocolError = StudioConfigProtocolError;
+    exports2.STUDIO_HORON_BOOT_POLICIES = [
+      "skip-persona-tagged",
+      "circuit-only",
+      "full"
+    ];
+    exports2.DEFAULT_STUDIO_HORON_REMOTE_URL = "https://aisoulkeeper.com";
+    exports2.DEFAULT_STUDIO_JEV_BASE_URL = "https://openrouter.ai/api/alpha";
+    exports2.DEFAULT_STUDIO_JEV_MODEL = "perplexity/pplx-decider-v1.2";
+    var PROFILE_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+    function isRecord3(v) {
+      return typeof v === "object" && v !== null && !Array.isArray(v);
+    }
+    function validateHttpUrl(raw, field) {
+      if (typeof raw !== "string") {
+        throw new StudioConfigProtocolError(`${field} \u5FC5\u987B\u4E3A\u5B57\u7B26\u4E32`);
+      }
+      const trimmed = raw.trim().replace(/\/+$/, "");
+      if (!trimmed || trimmed.length > 512) {
+        throw new StudioConfigProtocolError(`${field} \u4E0D\u80FD\u4E3A\u7A7A\u4E14\u4E0D\u5F97\u8D85\u8FC7 512 \u5B57\u7B26`);
+      }
+      let parsed;
+      try {
+        parsed = new URL(trimmed);
+      } catch {
+        throw new StudioConfigProtocolError(`${field} \u4E0D\u662F\u6709\u6548\u7684 URL`);
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:" || !parsed.hostname) {
+        throw new StudioConfigProtocolError(`${field} \u4EC5\u652F\u6301 http/https URL`);
+      }
+      if (parsed.username || parsed.password) {
+        throw new StudioConfigProtocolError(`${field} \u4E0D\u5F97\u5185\u5D4C\u7528\u6237\u540D\u6216\u5BC6\u7801`);
+      }
+      return trimmed;
+    }
+    var UPSERT_ALLOWED_KEYS = /* @__PURE__ */ new Set([
+      "defaultActiveAgent",
+      "defaultUserName",
+      "accentByAgent",
+      "horonEnabled",
+      "horonRemoteUrl",
+      "horonRemoteKey",
+      "clearHoronRemoteKey",
+      "horonBootPolicy",
+      "jevBaseUrl",
+      "jevApiKey",
+      "clearJevApiKey",
+      "jevModel",
+      "mcpGatewayEnabled",
+      "mcpGatewayProfile",
+      "pfLocalEnabled"
+    ]);
+    function parseStudioPluginConfigUpsertInput(value2) {
+      if (!isRecord3(value2)) {
+        throw new StudioConfigProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      for (const key of Object.keys(value2)) {
+        if (!UPSERT_ALLOWED_KEYS.has(key)) {
+          throw new StudioConfigProtocolError(`\u5305\u542B\u672A\u77E5\u5B57\u6BB5: ${key}`);
+        }
+      }
+      const out = {};
+      if (value2.defaultActiveAgent !== void 0) {
+        if (typeof value2.defaultActiveAgent !== "string") {
+          throw new StudioConfigProtocolError("defaultActiveAgent \u5FC5\u987B\u4E3A\u5B57\u7B26\u4E32");
+        }
+        const trimmed = value2.defaultActiveAgent.trim();
+        if (trimmed.length > 120) {
+          throw new StudioConfigProtocolError("defaultActiveAgent \u4E0D\u5F97\u8D85\u8FC7 120 \u5B57\u7B26");
+        }
+        out.defaultActiveAgent = trimmed;
+      }
+      if (value2.defaultUserName !== void 0) {
+        if (typeof value2.defaultUserName !== "string") {
+          throw new StudioConfigProtocolError("defaultUserName \u5FC5\u987B\u4E3A\u5B57\u7B26\u4E32");
+        }
+        const trimmed = value2.defaultUserName.trim();
+        if (!trimmed || trimmed.length > 80) {
+          throw new StudioConfigProtocolError("defaultUserName \u4E0D\u80FD\u4E3A\u7A7A\u4E14\u4E0D\u5F97\u8D85\u8FC7 80 \u5B57\u7B26");
+        }
+        out.defaultUserName = trimmed;
+      }
+      if (value2.accentByAgent !== void 0) {
+        if (!isRecord3(value2.accentByAgent)) {
+          throw new StudioConfigProtocolError("accentByAgent \u5FC5\u987B\u4E3A\u5BF9\u8C61\u6620\u5C04");
+        }
+        const entries = Object.entries(value2.accentByAgent);
+        if (entries.length > 100) {
+          throw new StudioConfigProtocolError("accentByAgent \u6761\u76EE\u8FC7\u591A");
+        }
+        const normalized = {};
+        for (const [k, v] of entries) {
+          const name = k.trim();
+          if (!name || name.length > 120) {
+            throw new StudioConfigProtocolError("accentByAgent key \u975E\u6CD5");
+          }
+          if (typeof v !== "string" || !v.trim() || v.trim().length > 32) {
+            throw new StudioConfigProtocolError(`accentByAgent[${name}] \u5FC5\u987B\u4E3A\u5408\u6CD5\u989C\u8272\u5B57\u7B26\u4E32`);
+          }
+          normalized[name] = v.trim();
+        }
+        out.accentByAgent = normalized;
+      }
+      for (const boolKey of [
+        "horonEnabled",
+        "clearHoronRemoteKey",
+        "clearJevApiKey",
+        "mcpGatewayEnabled",
+        "pfLocalEnabled"
+      ]) {
+        if (value2[boolKey] !== void 0) {
+          if (typeof value2[boolKey] !== "boolean") {
+            throw new StudioConfigProtocolError(`${boolKey} \u5FC5\u987B\u4E3A boolean`);
+          }
+          out[boolKey] = value2[boolKey];
+        }
+      }
+      if (value2.horonRemoteUrl !== void 0) {
+        out.horonRemoteUrl = validateHttpUrl(value2.horonRemoteUrl, "horonRemoteUrl");
+      }
+      if (value2.horonRemoteKey !== void 0) {
+        if (typeof value2.horonRemoteKey !== "string") {
+          throw new StudioConfigProtocolError("horonRemoteKey \u5FC5\u987B\u4E3A\u5B57\u7B26\u4E32");
+        }
+        const trimmed = value2.horonRemoteKey.trim();
+        if (trimmed.length > 512) {
+          throw new StudioConfigProtocolError("horonRemoteKey \u957F\u5EA6\u4E0D\u5F97\u8D85\u8FC7 512");
+        }
+        if (trimmed)
+          out.horonRemoteKey = trimmed;
+      }
+      if (value2.horonBootPolicy !== void 0) {
+        if (value2.horonBootPolicy !== "skip-persona-tagged" && value2.horonBootPolicy !== "circuit-only" && value2.horonBootPolicy !== "full") {
+          throw new StudioConfigProtocolError(`horonBootPolicy \u975E\u6CD5: ${String(value2.horonBootPolicy)}`);
+        }
+        out.horonBootPolicy = value2.horonBootPolicy;
+      }
+      if (value2.jevBaseUrl !== void 0) {
+        out.jevBaseUrl = validateHttpUrl(value2.jevBaseUrl, "jevBaseUrl");
+      }
+      if (value2.jevApiKey !== void 0) {
+        if (typeof value2.jevApiKey !== "string") {
+          throw new StudioConfigProtocolError("jevApiKey \u5FC5\u987B\u4E3A\u5B57\u7B26\u4E32");
+        }
+        const trimmed = value2.jevApiKey.trim();
+        if (trimmed.length > 512) {
+          throw new StudioConfigProtocolError("jevApiKey \u957F\u5EA6\u4E0D\u5F97\u8D85\u8FC7 512");
+        }
+        if (trimmed)
+          out.jevApiKey = trimmed;
+      }
+      if (value2.jevModel !== void 0) {
+        if (typeof value2.jevModel !== "string") {
+          throw new StudioConfigProtocolError("jevModel \u5FC5\u987B\u4E3A\u5B57\u7B26\u4E32");
+        }
+        const trimmed = value2.jevModel.trim();
+        if (!trimmed || trimmed.length > 160) {
+          throw new StudioConfigProtocolError("jevModel \u4E0D\u80FD\u4E3A\u7A7A\u4E14\u4E0D\u5F97\u8D85\u8FC7 160 \u5B57\u7B26");
+        }
+        out.jevModel = trimmed;
+      }
+      if (value2.mcpGatewayProfile !== void 0) {
+        if (typeof value2.mcpGatewayProfile !== "string") {
+          throw new StudioConfigProtocolError("mcpGatewayProfile \u5FC5\u987B\u4E3A\u5B57\u7B26\u4E32");
+        }
+        const trimmed = value2.mcpGatewayProfile.trim();
+        if (!PROFILE_SLUG_RE.test(trimmed)) {
+          throw new StudioConfigProtocolError("mcpGatewayProfile \u4EC5\u652F\u6301\u5B57\u6BCD/\u6570\u5B57\u8D77\u59CB\u7684 1\u201364 \u4F4D\u5B57\u6BCD\u6570\u5B57\u53CA _-");
+        }
+        out.mcpGatewayProfile = trimmed;
+      }
+      return out;
+    }
+    function parseStudioPluginConfigPullInput(value2) {
+      if (value2 === void 0 || value2 === null)
+        return {};
+      if (!isRecord3(value2)) {
+        throw new StudioConfigProtocolError("pull \u8BF7\u6C42\u4F53\u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const allowed = /* @__PURE__ */ new Set(["knownVersion", "includePfLocalToken"]);
+      for (const key of Object.keys(value2)) {
+        if (!allowed.has(key)) {
+          throw new StudioConfigProtocolError(`pull \u8BF7\u6C42\u4F53\u542B\u672A\u77E5\u5B57\u6BB5: ${key}`);
+        }
+      }
+      const out = {};
+      if (value2.knownVersion !== void 0) {
+        if (typeof value2.knownVersion !== "number" || !Number.isInteger(value2.knownVersion) || value2.knownVersion < 0) {
+          throw new StudioConfigProtocolError("knownVersion \u5FC5\u987B\u4E3A\u975E\u8D1F\u6574\u6570");
+        }
+        out.knownVersion = value2.knownVersion;
+      }
+      if (value2.includePfLocalToken !== void 0) {
+        if (typeof value2.includePfLocalToken !== "boolean") {
+          throw new StudioConfigProtocolError("includePfLocalToken \u5FC5\u987B\u4E3A boolean");
+        }
+        out.includePfLocalToken = value2.includePfLocalToken;
+      }
+      return out;
     }
   }
 });
@@ -2875,6 +3099,7 @@ var require_projectforge = __commonJS({
         "serviceSchemaVersion",
         "binaryFound",
         "workspaceCount",
+        "localPort",
         "code"
       ]);
       for (const key of Object.keys(value2)) {
@@ -2901,6 +3126,13 @@ var require_projectforge = __commonJS({
         }
         serviceSchemaVersion = value2.serviceSchemaVersion;
       }
+      let localPort;
+      if (value2.localPort !== void 0) {
+        if (typeof value2.localPort !== "number" || !Number.isInteger(value2.localPort) || value2.localPort < 1 || value2.localPort > 65535) {
+          throw new ProjectForgeProtocolError("projectforge.localPort \u5FC5\u987B\u4E3A 1\u201365535 \u7684\u6574\u6570");
+        }
+        localPort = value2.localPort;
+      }
       let code;
       if (value2.code !== void 0) {
         if (value2.code !== "BINARY_NOT_FOUND" && value2.code !== "SCHEMA_MISMATCH" && value2.code !== "DISABLED") {
@@ -2914,6 +3146,7 @@ var require_projectforge = __commonJS({
         ...serviceSchemaVersion !== void 0 ? { serviceSchemaVersion } : {},
         binaryFound: value2.binaryFound,
         workspaceCount: value2.workspaceCount,
+        ...localPort !== void 0 ? { localPort } : {},
         ...code !== void 0 ? { code } : {}
       };
     }
@@ -8556,6 +8789,7 @@ var require_dist = __commonJS({
     } });
     __exportStar(require_update(), exports2);
     __exportStar(require_release_target(), exports2);
+    __exportStar(require_studio_config(), exports2);
     var git_ssh_js_1 = require_git_ssh();
     Object.defineProperty(exports2, "GIT_SSH_FAILURE_CODES", { enumerable: true, get: function() {
       return git_ssh_js_1.GIT_SSH_FAILURE_CODES;
@@ -10192,6 +10426,21 @@ var init_notifications = __esm({
   }
 });
 
+// ../sdk/dist/studio-config.js
+function createStudioConfigApi(client) {
+  return {
+    get: (signal) => client.request("GET", "/api/studio-config", void 0, signal),
+    update: (input, signal) => client.request("PUT", "/api/studio-config", input, signal),
+    pull: (input = {}, signal) => client.request("POST", "/api/studio-config/pull", input, signal),
+    push: (input, signal) => client.request("POST", "/api/studio-config/push", input, signal)
+  };
+}
+var init_studio_config = __esm({
+  "../sdk/dist/studio-config.js"() {
+    "use strict";
+  }
+});
+
 // ../sdk/dist/client.js
 function throwNormalizedApiError(response, parsed) {
   const details = isRecord2(parsed) ? parsed : void 0;
@@ -10235,6 +10484,7 @@ var init_client = __esm({
     init_vcp_bridge();
     init_event_bus();
     init_notifications();
+    init_studio_config();
     VcpDeckApiError = class extends Error {
       status;
       code;
@@ -10285,6 +10535,8 @@ var init_client = __esm({
       eventBus;
       /** 统一消息通知系统（ADR-0081）。 */
       notifications;
+      /** 跨宿主 Agent Studio 插件统一配置中心（ADR-0087）。 */
+      studioConfig;
       /** Remote Dev Session（ADR-0058）。 */
       health = {
         get: (signal) => this.request("GET", "/api/health", void 0, signal)
@@ -10316,6 +10568,7 @@ var init_client = __esm({
         this.vcpBridge = createVcpBridgeApi(this);
         this.eventBus = createEventBusApi(this);
         this.notifications = createNotificationsApi(this);
+        this.studioConfig = createStudioConfigApi(this);
       }
       /** 当前客户端绑定的 VCPDeck Server Origin（规范化无尾斜杠）。 */
       get serverOrigin() {
@@ -23105,7 +23358,7 @@ var require_projectforge_local_client = __commonJS({
         return code === "EPERM";
       }
     }
-    function resolveLocalEndpointUrl2(env = process.env, home = (0, node_os_1.homedir)()) {
+    function resolveLocalEndpointUrl2(env = process.env, home = (0, node_os_1.homedir)(), options = {}) {
       const override = env.VCPDECK_PF_LOCAL_URL?.trim();
       if (override) {
         return { baseUrl: override.replace(/\/+$/, ""), source: "env" };
@@ -23121,6 +23374,12 @@ var require_projectforge_local_client = __commonJS({
           };
         }
       } catch {
+      }
+      if (typeof options.fallbackPort === "number" && Number.isInteger(options.fallbackPort) && options.fallbackPort >= 1 && options.fallbackPort <= 65535) {
+        return {
+          baseUrl: `http://127.0.0.1:${options.fallbackPort}`,
+          source: "reported"
+        };
       }
       return {
         baseUrl: `http://127.0.0.1:${projectforge_js_1.PROJECTFORGE_LOCAL_DEFAULT_PORT}`,
