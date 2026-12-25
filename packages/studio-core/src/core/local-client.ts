@@ -41,6 +41,7 @@ export interface StudioLocalClientSnapshot {
 		hostname: string;
 		os: string;
 		online: boolean;
+		pfLocalPort?: number;
 	};
 	candidates: Array<{
 		clientId: string;
@@ -48,6 +49,7 @@ export interface StudioLocalClientSnapshot {
 		hostname: string;
 		os: string;
 		online: boolean;
+		pfLocalPort?: number;
 	}>;
 	availableClients: Array<{
 		clientId: string;
@@ -55,16 +57,19 @@ export interface StudioLocalClientSnapshot {
 		hostname: string;
 		os: string;
 		online: boolean;
+		pfLocalPort?: number;
 	}>;
 }
 
 function projectClient(c: ClientInfo) {
+	const pfLocalPort = c.capabilityDetails?.projectforge?.localPort;
 	return {
 		clientId: c.clientId,
 		name: c.name,
 		hostname: c.hostname,
 		os: c.os,
 		online: c.online,
+		...(typeof pfLocalPort === "number" ? { pfLocalPort } : {}),
 	};
 }
 

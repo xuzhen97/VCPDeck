@@ -9,6 +9,7 @@ import { TokensPanel } from "@/pages/tokens-panel";
 import { TailnetCredentialsPanel } from "@/pages/tailnet-credentials-panel";
 import { ProxiesPanel } from "@/pages/proxies-panel";
 import { NotificationsPanel } from "@/pages/notifications-panel";
+import { StudioConfigPanel } from "@/pages/studio-config-panel";
 import { VcpBridgeSettingsPanel } from "@/pages/vcp-bridge-settings-panel";
 
 /**
@@ -20,7 +21,12 @@ export function SettingsPage() {
 	const location = useLocation();
 	// 只取 /settings/ 之后的第一段；无段时落到个人资料
 	const section = /^\/settings\/([^/]+)/.exec(location.pathname)?.[1] ?? "profile";
-	if ((section === "identities" || section === "vcp-bridge") && !identity?.isAdmin)
+	if (
+		(section === "identities" ||
+			section === "vcp-bridge" ||
+			section === "studio-config") &&
+		!identity?.isAdmin
+	)
 		return <Navigate to="/settings/profile" replace />;
 	if (
 		![
@@ -32,6 +38,7 @@ export function SettingsPage() {
 			"proxies",
 			"notifications",
 			"vcp-bridge",
+			"studio-config",
 			"identities",
 		].includes(section)
 	)
@@ -53,6 +60,9 @@ export function SettingsPage() {
 			{section === "notifications" && <NotificationsPanel />}
 			{section === "vcp-bridge" && identity?.isAdmin && (
 				<VcpBridgeSettingsPanel />
+			)}
+			{section === "studio-config" && identity?.isAdmin && (
+				<StudioConfigPanel />
 			)}
 			{section === "storage" && <StoragePanel />}
 			{section === "identities" && identity?.isAdmin && <IdentitiesPanel />}

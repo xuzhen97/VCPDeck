@@ -1008,6 +1008,30 @@ model ProjectForgeLocalAuthConfig {
   updatedAt       DateTime @updatedAt
 }
 
+/// 跨宿主 Agent Studio 插件统一配置中心（ADR-0087，单例）。
+model StudioPluginConfig {
+  id                      String   @id
+  configVersion           Int      @default(1)
+  defaultActiveAgent      String   @default("")
+  defaultUserName         String   @default("User")
+  accentByAgentJson       String   @default("{}")
+  horonEnabled            Boolean  @default(true)
+  horonRemoteUrl          String   @default("https://aisoulkeeper.com")
+  horonRemoteKeyCipher    String?
+  horonRemoteKeyVersion   Int?
+  horonBootPolicy         String   @default("skip-persona-tagged")
+  jevBaseUrl              String   @default("https://openrouter.ai/api/alpha")
+  jevApiKeyCipher         String?
+  jevApiKeyVersion        Int?
+  jevModel                String   @default("perplexity/pplx-decider-v1.2")
+  mcpGatewayEnabled       Boolean  @default(true)
+  mcpGatewayProfile       String   @default("default")
+  pfLocalEnabled          Boolean  @default(true)
+  updatedBy               String?
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+}
+
 /// VCPToolBox 记忆与 OneRing 控制面桥接连接配置（ADR-0077，单例）。
 model VcpBridgeConnection {
   id                       String    @id

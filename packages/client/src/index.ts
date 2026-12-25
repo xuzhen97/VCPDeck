@@ -116,7 +116,7 @@ export interface ClientBridgeDeps {
 		runtimeSecurity: RuntimeSecurityInfo | undefined,
 		gitSshStatus: GitSshCapability | undefined,
 		tailnetStatus: TailnetSnapshot | undefined,
-	) => MachineRegister;
+	) => MachineRegister | Promise<MachineRegister>;
 	/** Tailnet 只读观测；缺省、超时或失败都不阻塞注册。 */
 	getTailnetStatus?: () => Promise<TailnetSnapshot | undefined>;
 	getStatusReport: () => StatusReport;
@@ -225,7 +225,7 @@ export function attachClientBridge(
 				? await withProbeTimeout(deps.getTailnetStatus).catch(() => undefined)
 				: undefined;
 			if (generation !== connectionGeneration) return;
-			const payload = deps.getRegister(
+			const payload = await deps.getRegister(
 				terminalStatus,
 				runtimeSecurity,
 				gitSshStatus,
@@ -469,6 +469,7 @@ export function connect(): Socket {
 		});
 		socket.on("disconnect", () => projectForgeBridge.markDisconnected());
 	}
+	let pfLocalReady: Promise<void> | null = null;
 	if (
 		projectForgeHost &&
 		projectForgeLocalAuth &&
@@ -480,8 +481,9 @@ export function connect(): Socket {
 			authStore: projectForgeLocalAuth,
 			onSyncPayload: (payload) => projectForgeBridge?.emitSync(payload),
 		});
-		void projectForgeLocalServer.start().then(
+		pfLocalReady = projectForgeLocalServer.start().then(
 			(port) => {
+				projectForgeHost.setLocalPort(port);
 				console.log(
 					`[projectforge-local] 已监听本机回环端点 http://127.0.0.1:${port}`,
 				);
@@ -573,15 +575,27 @@ export function connect(): Socket {
 				if (releasePlatform !== undefined) info.releasePlatform = releasePlatform;
 				return info;
 			}),
-		getRegister: (terminalStatus, runtimeSecurity, gitSshStatus, tailnetStatus) =>
-			getRegisterInfo(
+		getRegister: async (
+			terminalStatus,
+			runtimeSecurity,
+			gitSshStatus,
+			tailnetStatus,
+		) => {
+			if (pfLocalReady) {
+				await Promise.race([
+					pfLocalReady,
+					new Promise<void>((r) => setTimeout(r, 300)),
+				]);
+			}
+			return getRegisterInfo(
 				terminalStatus,
 				runtimeSecurity,
 				process.env,
 				gitSshStatus,
 				tailnetStatus,
 				projectForgeHost?.probe(),
-			),
+			);
+		},
 		getTailnetStatus: () => probeWithTimeout(probeTailnet, 1500),
 		getStatusReport: () => ({
 			clientId: CLIENT_ID,

@@ -33,6 +33,7 @@ import {
 	type DeckEnvSummary,
 	resolveDeckAuthContext,
 	resolveDeckClient,
+	saveDeckCliConnection,
 	withTimeout,
 } from "../core/env-client.js";
 import {
@@ -40,6 +41,10 @@ import {
 	type StudioLocalClientSnapshot,
 	savePluginSelfClientBinding,
 } from "../core/local-client.js";
+import {
+	pullStudioConfigFromServer,
+	pushStudioConfigToServer,
+} from "../core/studio-store.js";
 import { detectGlobalMcpConflicts } from "../core/mcp-conflict-detector.js";
 import {
 	appendToolCallRecord,
@@ -403,6 +408,13 @@ const TOOLS: McpToolDef[] = [
 					},
 					additionalProperties: false,
 				},
+				configAction: {
+					type: "string",
+					enum: ["connect", "pull", "push", "setAutoSync"],
+				},
+				connectServerUrl: { type: "string" },
+				connectToken: { type: "string" },
+				autoSyncConfig: { type: "boolean" },
 			},
 			additionalProperties: false,
 		},
@@ -635,6 +647,27 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 	};
 
 	let cachedLocalClientId: string | undefined;
+	let reportedPfLocalPort: number | undefined;
+	let syncedPfLocalToken: string | undefined;
+
+	const getEffectivePfOptions = (): LocalProjectForgeClientOptions => {
+		const env = pfOptions.processEnv ?? processEnv;
+		const home = pfOptions.homeDir;
+		const resolvedEndpoint = resolveLocalEndpointUrl(env, home, {
+			fallbackPort: reportedPfLocalPort,
+		});
+		const fileOrEnvToken = resolveLocalAuthToken(pfOptions.token, env, home);
+		return {
+			...pfOptions,
+			...(pfOptions.baseUrl ? {} : { baseUrl: resolvedEndpoint.baseUrl }),
+			...(fileOrEnvToken
+				? {}
+				: syncedPfLocalToken
+					? { token: syncedPfLocalToken }
+					: {}),
+		};
+	};
+
 	const gatewayBridge = new VcpDeckGatewayBridge({
 		resolveAuth: getAuthContext,
 		resolveLocalClientId: async () => cachedLocalClientId,
@@ -655,15 +688,17 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 				? { configPath: deps.globalMcpConfigPath }
 				: undefined,
 		);
+		const effPf = getEffectivePfOptions();
 		const pfEndpoint = resolveLocalEndpointUrl(
-			pfOptions.processEnv ?? processEnv,
-			pfOptions.homeDir,
+			effPf.processEnv ?? processEnv,
+			effPf.homeDir,
+			{ fallbackPort: reportedPfLocalPort },
 		);
 		const pfHasToken = Boolean(
 			resolveLocalAuthToken(
-				pfOptions.token,
-				pfOptions.processEnv ?? processEnv,
-				pfOptions.homeDir,
+				effPf.token,
+				effPf.processEnv ?? processEnv,
+				effPf.homeDir,
 			),
 		);
 
@@ -690,24 +725,24 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 							error: "已关闭",
 						}),
 				settings.pfLocalEnabled
-					? probeLocalProjectForge({ ...pfOptions, timeoutMs: 3000 })
+					? probeLocalProjectForge({ ...effPf, timeoutMs: 3000 })
 							.then((detail) => ({
 								ok: true,
-								baseUrl: pfOptions.baseUrl ?? pfEndpoint.baseUrl,
+								baseUrl: effPf.baseUrl ?? pfEndpoint.baseUrl,
 								source: pfEndpoint.source,
 								hasToken: pfHasToken,
 								detail,
 							}))
 							.catch((err) => ({
 								ok: false,
-								baseUrl: pfOptions.baseUrl ?? pfEndpoint.baseUrl,
+								baseUrl: effPf.baseUrl ?? pfEndpoint.baseUrl,
 								source: pfEndpoint.source,
 								hasToken: pfHasToken,
 								error: err instanceof Error ? err.message : String(err),
 							}))
 					: Promise.resolve({
 							ok: false,
-							baseUrl: pfOptions.baseUrl ?? pfEndpoint.baseUrl,
+							baseUrl: effPf.baseUrl ?? pfEndpoint.baseUrl,
 							source: pfEndpoint.source,
 							hasToken: pfHasToken,
 							error: "已关闭",
@@ -723,7 +758,7 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 			pfLocalEnabled: settings.pfLocalEnabled,
 			pfToolCount: listLocalProjectForgeMcpTools().length,
 			pfEndpoint: {
-				baseUrl: pfOptions.baseUrl ?? pfEndpoint.baseUrl,
+				baseUrl: effPf.baseUrl ?? pfEndpoint.baseUrl,
 				source: pfEndpoint.source,
 				hasToken: pfHasToken,
 			},
@@ -813,12 +848,13 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 	};
 
 	const buildFullState = async (includeHealth: boolean) => {
-		const settings: StudioSettings = loadSettings(dataDir);
+		let settings: StudioSettings = loadSettings(dataDir);
 		let envSummary: DeckEnvSummary | null = null;
 		let envError: string | null = null;
 		let agents: VcpAgentBindingInfo[] = [];
 		let health: VcpBridgeHealthStatus | null = null;
 		let localClient: StudioLocalClientSnapshot | null = null;
+		let serverConfigVersion: number | null = null;
 
 		try {
 			const { client, summary } = await getClient();
@@ -842,7 +878,45 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 			if (detectedLocal?.client?.clientId) {
 				cachedLocalClientId = detectedLocal.client.clientId;
 			}
+			if (typeof detectedLocal?.client?.pfLocalPort === "number") {
+				reportedPfLocalPort = detectedLocal.client.pfLocalPort;
+			}
 			saveCachedAgents(agents, summary.server, dataDir);
+
+			if (
+				settings.autoSyncConfig !== false &&
+				typeof (client as { studioConfig?: { pull?: unknown } }).studioConfig
+					?.pull === "function"
+			) {
+				try {
+					const syncRes = await withTimeout(3000, () =>
+						pullStudioConfigFromServer({
+							client,
+							serverUrl: summary.server,
+							dataDir,
+							processEnv,
+						}),
+					);
+					if (syncRes.pfLocalToken) {
+						syncedPfLocalToken = syncRes.pfLocalToken;
+					}
+					serverConfigVersion = syncRes.configVersion;
+					if (syncRes.synced) {
+						settings = loadSettings(dataDir);
+						gatewayBridge.invalidate();
+						notifyToolsListChanged();
+						const remote = resolveHoronRemote({ dataDir, processEnv });
+						if (remote) {
+							void refreshHoronRules(remote, {
+								fetchImpl: deps.horonFetch,
+								timeoutMs: 8000,
+							}).catch(() => {});
+						}
+					}
+				} catch {
+					/* 旧版 Server 或超时不影响主界面加载 */
+				}
+			}
 
 			if (includeHealth) {
 				try {
@@ -870,6 +944,13 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 			localClient,
 			agents,
 			mcpBridge,
+			configSync: {
+				autoSyncConfig: settings.autoSyncConfig !== false,
+				syncedConfigVersion: settings.syncedConfigVersion ?? 0,
+				lastConfigSyncAt: settings.lastConfigSyncAt ?? null,
+				lastConfigSyncServer: settings.lastConfigSyncServer ?? null,
+				serverConfigVersion,
+			},
 			...topicState,
 		};
 	};
@@ -1780,6 +1861,101 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 						: {};
 				return await applyMcpBridgeConfigPatch(cfg);
 			}
+			const configAction =
+				typeof args.configAction === "string" ? args.configAction.trim() : "";
+			if (configAction === "setAutoSync") {
+				const cur = loadSettings(dataDir);
+				saveSettings(
+					{ ...cur, autoSyncConfig: Boolean(args.autoSyncConfig) },
+					dataDir,
+				);
+				const state = await buildFullState(false);
+				return {
+					content: [{ type: "text", text: "ok" }],
+					structuredContent: state,
+				};
+			}
+			if (configAction === "connect") {
+				const serverUrl =
+					typeof args.connectServerUrl === "string"
+						? args.connectServerUrl.trim()
+						: "";
+				const token =
+					typeof args.connectToken === "string" ? args.connectToken.trim() : "";
+				await saveDeckCliConnection({ server: serverUrl, token });
+				const { client, summary } = await getClient();
+				const syncRes = await withTimeout(6000, () =>
+					pullStudioConfigFromServer({
+						client,
+						serverUrl: summary.server,
+						dataDir,
+						force: true,
+						processEnv,
+					}),
+				);
+				if (syncRes.pfLocalToken) syncedPfLocalToken = syncRes.pfLocalToken;
+				if (syncRes.synced) {
+					gatewayBridge.invalidate();
+					notifyToolsListChanged();
+					const remote = resolveHoronRemote({ dataDir, processEnv });
+					if (remote) {
+						await refreshHoronRules(remote, {
+							fetchImpl: deps.horonFetch,
+							timeoutMs: 8000,
+						}).catch(() => {});
+					}
+				}
+				const state = await buildFullState(true);
+				return {
+					content: [{ type: "text", text: JSON.stringify(syncRes) }],
+					structuredContent: { ...state, lastSyncResult: syncRes },
+				};
+			}
+			if (configAction === "pull") {
+				const { client, summary } = await getClient();
+				const syncRes = await withTimeout(6000, () =>
+					pullStudioConfigFromServer({
+						client,
+						serverUrl: summary.server,
+						dataDir,
+						force: true,
+						processEnv,
+					}),
+				);
+				if (syncRes.pfLocalToken) syncedPfLocalToken = syncRes.pfLocalToken;
+				if (syncRes.synced) {
+					gatewayBridge.invalidate();
+					notifyToolsListChanged();
+					const remote = resolveHoronRemote({ dataDir, processEnv });
+					if (remote) {
+						await refreshHoronRules(remote, {
+							fetchImpl: deps.horonFetch,
+							timeoutMs: 8000,
+						}).catch(() => {});
+					}
+				}
+				const state = await buildFullState(false);
+				return {
+					content: [{ type: "text", text: JSON.stringify(syncRes) }],
+					structuredContent: { ...state, lastSyncResult: syncRes },
+				};
+			}
+			if (configAction === "push") {
+				const { client, summary } = await getClient();
+				const updated = await withTimeout(6000, () =>
+					pushStudioConfigToServer({
+						client,
+						serverUrl: summary.server,
+						dataDir,
+						processEnv,
+					}),
+				);
+				const state = await buildFullState(false);
+				return {
+					content: [{ type: "text", text: JSON.stringify(updated) }],
+					structuredContent: { ...state, pushedConfig: updated },
+				};
+			}
 			const state = await buildFullState(!args.skipHealth);
 			return {
 				content: [{ type: "text", text: "ok" }],
@@ -2046,7 +2222,11 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 				};
 			}
 			const startedAt = Date.now();
-			const result = await callLocalProjectForgeMcpTool(name, args, pfOptions);
+			const result = await callLocalProjectForgeMcpTool(
+				name,
+				args,
+				getEffectivePfOptions(),
+			);
 			const preview = result.content[0]?.text ?? "";
 			recordAuditCall({
 				toolName: name,

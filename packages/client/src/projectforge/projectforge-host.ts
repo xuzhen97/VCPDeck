@@ -97,6 +97,7 @@ export class ProjectForgeHost {
 	private readonly runtime: RuntimeModule | null;
 	private initialized = false;
 	private disposed = false;
+	private localPort: number | undefined;
 
 	constructor(options: ProjectForgeHostOptions = {}) {
 		this.dbPath = resolve(options.dbPath || defaultDbPath());
@@ -104,6 +105,19 @@ export class ProjectForgeHost {
 		this.workspaces = new ProjectForgeWorkspaceStore(options.workspacesFile);
 		this.runtime =
 			options.runtime === undefined ? loadRuntime() : options.runtime;
+	}
+
+	setLocalPort(port: number | null): void {
+		if (
+			typeof port === "number" &&
+			Number.isInteger(port) &&
+			port >= 1 &&
+			port <= 65535
+		) {
+			this.localPort = port;
+		} else {
+			this.localPort = undefined;
+		}
 	}
 
 	probe(): ProjectForgeCapabilityStatus {
@@ -114,6 +128,7 @@ export class ProjectForgeHost {
 				protocolVersion: PROJECTFORGE_PROTOCOL_VERSION,
 				binaryFound: false,
 				workspaceCount,
+				...(this.localPort !== undefined ? { localPort: this.localPort } : {}),
 				code: "BINARY_NOT_FOUND",
 			};
 		}
@@ -124,6 +139,7 @@ export class ProjectForgeHost {
 				protocolVersion: PROJECTFORGE_PROTOCOL_VERSION,
 				binaryFound: false,
 				workspaceCount,
+				...(this.localPort !== undefined ? { localPort: this.localPort } : {}),
 				code: "BINARY_NOT_FOUND",
 			};
 		}
@@ -133,6 +149,7 @@ export class ProjectForgeHost {
 			serviceSchemaVersion: 5,
 			binaryFound: true,
 			workspaceCount,
+			...(this.localPort !== undefined ? { localPort: this.localPort } : {}),
 		};
 	}
 

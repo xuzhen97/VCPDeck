@@ -59,12 +59,19 @@ export function createDshStudioPlugin(
 		registry.syncDynamicTools(),
 	);
 
-	// 挂载工具（常驻 + 热插拔）
-	const mountReady = registry.mount().catch((err) => {
-		ctx.logger?.warn?.(
-			`vcpdeck-studio: 初始化动态工具失败：${err instanceof Error ? err.message : String(err)}`,
-		);
-	});
+	// 挂载工具（常驻 + 热插拔），并在启动后后台静默尝试与配置中心增量对齐一次
+	const mountReady = registry
+		.mount()
+		.then(async () => {
+			if (runtime.getSettings().autoSyncConfig !== false) {
+				await runtime.syncConfigFromServer(false).catch(() => {});
+			}
+		})
+		.catch((err) => {
+			ctx.logger?.warn?.(
+				`vcpdeck-studio: 初始化动态工具失败：${err instanceof Error ? err.message : String(err)}`,
+			);
+		});
 
 	// 挂载 4 项内置技能（vcpdeck / horon-memory / horon-reflex / projectforge-local）
 	const offSkills = registerDshStudioSkills(ctx, {

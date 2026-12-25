@@ -20,6 +20,7 @@ import { createProxiesApi } from "./proxies.js";
 import { createVcpBridgeApi } from "./vcp-bridge.js";
 import { createEventBusApi } from "./event-bus.js";
 import { createNotificationsApi } from "./notifications.js";
+import { createStudioConfigApi } from "./studio-config.js";
 
 /** SDK 认证模式；显式 cookie 仅用于不会自动维护 Cookie 的 Node.js 调用方。 */
 export type AuthMode =
@@ -99,6 +100,8 @@ export class VcpDeckClient {
 	readonly eventBus;
 	/** 统一消息通知系统（ADR-0081）。 */
 	readonly notifications;
+	/** 跨宿主 Agent Studio 插件统一配置中心（ADR-0087）。 */
+	readonly studioConfig;
 	/** Remote Dev Session（ADR-0058）。 */
 	readonly health = {
 		get: (signal?: AbortSignal) =>
@@ -131,6 +134,7 @@ export class VcpDeckClient {
 		this.vcpBridge = createVcpBridgeApi(this);
 		this.eventBus = createEventBusApi(this);
 		this.notifications = createNotificationsApi(this);
+		this.studioConfig = createStudioConfigApi(this);
 	}
 
 	/** 当前客户端绑定的 VCPDeck Server Origin（规范化无尾斜杠）。 */

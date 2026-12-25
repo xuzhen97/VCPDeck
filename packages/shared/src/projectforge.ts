@@ -121,6 +121,8 @@ export interface ProjectForgeCapabilityStatus {
 	serviceSchemaVersion?: number;
 	binaryFound: boolean;
 	workspaceCount: number;
+	/** 本机回环 ProjectForge 监听端口（ADR-0087，由 Client 上报便于跨用户发现）。 */
+	localPort?: number;
 	code?: "BINARY_NOT_FOUND" | "SCHEMA_MISMATCH" | "DISABLED";
 }
 
@@ -294,6 +296,7 @@ export function parseProjectForgeCapabilityStatus(
 		"serviceSchemaVersion",
 		"binaryFound",
 		"workspaceCount",
+		"localPort",
 		"code",
 	]);
 	for (const key of Object.keys(value)) {
@@ -342,6 +345,20 @@ export function parseProjectForgeCapabilityStatus(
 		}
 		serviceSchemaVersion = value.serviceSchemaVersion;
 	}
+	let localPort: number | undefined;
+	if (value.localPort !== undefined) {
+		if (
+			typeof value.localPort !== "number" ||
+			!Number.isInteger(value.localPort) ||
+			value.localPort < 1 ||
+			value.localPort > 65535
+		) {
+			throw new ProjectForgeProtocolError(
+				"projectforge.localPort 必须为 1–65535 的整数",
+			);
+		}
+		localPort = value.localPort;
+	}
 	let code: ProjectForgeCapabilityStatus["code"];
 	if (value.code !== undefined) {
 		if (
@@ -361,6 +378,7 @@ export function parseProjectForgeCapabilityStatus(
 		...(serviceSchemaVersion !== undefined ? { serviceSchemaVersion } : {}),
 		binaryFound: value.binaryFound,
 		workspaceCount: value.workspaceCount,
+		...(localPort !== undefined ? { localPort } : {}),
 		...(code !== undefined ? { code } : {}),
 	};
 }

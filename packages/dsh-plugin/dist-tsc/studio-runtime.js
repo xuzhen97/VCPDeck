@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { listLocalProjectForgeMcpTools, probeLocalProjectForge, resolveLocalAuthToken, resolveLocalEndpointUrl, } from "@vcpdeck/shared/projectforge-local";
-import { appendAuditRow, appendToolCallRecord, buildAgentContextBlock, buildHoronManualPointerNotice, buildVcpPersonaPriorityNotice, clampText, compileConcept, DEFAULT_TOPIC_CATEGORIES, deleteTopic, detectDshConflicts, filterHoronLoginOutput, formatCompileResult, formatLocalCircuitOverlay, getToolCallRecordById, getTopicById, HoronEvaluator, installHoronStarterCircuits, isNodeSqliteAvailable, listToolCallRecords, listTopicsByAgent, loadCachedAgents, loadSettings, markHoronLoginCacheStale, matchBinding, normalizeMcpGatewayProfile, openRulesDatabase, parseCompileCliArgs, readHoronLoginCache, readLocalRulesVersion, refreshHoronRules, resolveDeckAuthContext, resolveDeckClient, resolveHoronJevConfig, resolveHoronRemote, resolvePluginLocalClient, rulesDatabaseExists, runHoronCli, saveCachedAgents, saveHoronCredentials, savePluginSelfClientBinding, saveSettings, summarizeHoronCredentials, syncRulesIfNeeded, syncSession, updateTopic, upsertCachedAgent, upsertTopic, VcpDeckGatewayBridge, withTimeout, writeHoronLoginCache, } from "@vcpdeck/studio-core";
+import { appendAuditRow, appendToolCallRecord, buildAgentContextBlock, buildHoronManualPointerNotice, buildVcpPersonaPriorityNotice, clampText, compileConcept, DEFAULT_TOPIC_CATEGORIES, deleteTopic, detectDshConflicts, filterHoronLoginOutput, formatCompileResult, formatLocalCircuitOverlay, getToolCallRecordById, getTopicById, HoronEvaluator, installHoronStarterCircuits, isNodeSqliteAvailable, listToolCallRecords, listTopicsByAgent, loadCachedAgents, loadSettings, markHoronLoginCacheStale, matchBinding, normalizeMcpGatewayProfile, openRulesDatabase, parseCompileCliArgs, pullStudioConfigFromServer, pushStudioConfigToServer, readHoronLoginCache, readLocalRulesVersion, refreshHoronRules, resolveDeckAuthContext, resolveDeckClient, resolveHoronJevConfig, resolveHoronRemote, resolvePluginLocalClient, rulesDatabaseExists, runHoronCli, saveCachedAgents, saveDeckCliConnection, saveHoronCredentials, savePluginSelfClientBinding, saveSettings, summarizeHoronCredentials, syncRulesIfNeeded, syncSession, updateTopic, upsertCachedAgent, upsertTopic, VcpDeckGatewayBridge, withTimeout, writeHoronLoginCache, } from "@vcpdeck/studio-core";
 import { getOptionalService, readVolatile, } from "./types.js";
 /** 解析 DSH Studio 独立数据目录（默认 `~/.vcpdeck/dsh-studio`）。 */
 export function resolveDshStudioDataDir(config, deps) {
@@ -33,6 +33,8 @@ export class DshStudioRuntime {
     gatewayBridge;
     sessionAgents = new Map();
     cachedLocalClientId;
+    reportedPfLocalPort;
+    syncedPfLocalToken;
     onMcpBridgeChangedListeners = new Set();
     constructor(ctx, config = {}, deps = {}) {
         this.ctx = ctx;
@@ -136,6 +138,23 @@ export class DshStudioRuntime {
             return;
         this.sessionAgents.set(sessionId, agentName.trim());
     }
+    getEffectivePfOptions() {
+        const env = this.pfOptions.processEnv ?? this.processEnv;
+        const home = this.pfOptions.homeDir;
+        const resolvedEndpoint = resolveLocalEndpointUrl(env, home, {
+            fallbackPort: this.reportedPfLocalPort,
+        });
+        const fileOrEnvToken = resolveLocalAuthToken(this.pfOptions.token, env, home);
+        return {
+            ...this.pfOptions,
+            ...(this.pfOptions.baseUrl ? {} : { baseUrl: resolvedEndpoint.baseUrl }),
+            ...(fileOrEnvToken
+                ? {}
+                : this.syncedPfLocalToken
+                    ? { token: this.syncedPfLocalToken }
+                    : {}),
+        };
+    }
     async getClient() {
         if (this.deps.resolveClient)
             return this.deps.resolveClient();
@@ -166,12 +185,13 @@ export class DshStudioRuntime {
     }
     /** 构建 DSH 侧栏首屏完整状态。 */
     async buildFullState(includeHealth) {
-        const settings = this.getSettings();
+        let settings = this.getSettings();
         let envSummary = null;
         let envError = null;
         let agents = [];
         let health = null;
         let localClient = null;
+        let serverConfigVersion = null;
         try {
             const { client, summary } = await this.getClient();
             envSummary = summary;
@@ -189,7 +209,36 @@ export class DshStudioRuntime {
             if (detectedLocal?.client?.clientId) {
                 this.cachedLocalClientId = detectedLocal.client.clientId;
             }
+            if (typeof detectedLocal?.client?.pfLocalPort === "number") {
+                this.reportedPfLocalPort = detectedLocal.client.pfLocalPort;
+            }
             saveCachedAgents(agents, summary.server, this.dataDir);
+            // 若开启自动同步，且 Server 提供 studioConfig 接口，执行轻量增量拉取
+            if (settings.autoSyncConfig !== false &&
+                typeof client.studioConfig
+                    ?.pull === "function") {
+                try {
+                    const syncRes = await withTimeout(3000, () => pullStudioConfigFromServer({
+                        client,
+                        serverUrl: summary.server,
+                        dataDir: this.dataDir,
+                        processEnv: this.processEnv,
+                    }));
+                    if (syncRes.pfLocalToken) {
+                        this.syncedPfLocalToken = syncRes.pfLocalToken;
+                    }
+                    serverConfigVersion = syncRes.configVersion;
+                    if (syncRes.synced) {
+                        settings = this.getSettings();
+                        this.gatewayBridge.invalidate();
+                        await this.notifyMcpBridgeChanged();
+                        void this.syncHoronRules().catch(() => { });
+                    }
+                }
+                catch {
+                    /* 旧版 Server 或网络抖动不影响主界面加载 */
+                }
+            }
             if (includeHealth) {
                 try {
                     health = await withTimeout(4500, (signal) => client.vcpBridge.probeHealth(signal));
@@ -222,7 +271,59 @@ export class DshStudioRuntime {
             topics: localTopics.topics,
             horon,
             mcpBridge,
+            configSync: {
+                autoSyncConfig: settings.autoSyncConfig !== false,
+                syncedConfigVersion: settings.syncedConfigVersion ?? 0,
+                lastConfigSyncAt: settings.lastConfigSyncAt ?? null,
+                lastConfigSyncServer: settings.lastConfigSyncServer ?? null,
+                serverConfigVersion,
+            },
         };
+    }
+    /** 保存 `Server URL + CLI Token` 到标准 CLI 配置并立即从插件配置中心自动拉取同步。 */
+    async connectServer(params) {
+        const saved = await saveDeckCliConnection({
+            server: params.server,
+            token: params.token,
+        });
+        const syncRes = await this.syncConfigFromServer(true);
+        const state = await this.buildFullState(true);
+        return {
+            connection: saved,
+            sync: syncRes,
+            state,
+        };
+    }
+    /** 主动或增量从 VCPDeck Server 拉取配置中心参数。 */
+    async syncConfigFromServer(force = true) {
+        const { client, summary } = await this.getClient();
+        const res = await withTimeout(6000, () => pullStudioConfigFromServer({
+            client,
+            serverUrl: summary.server,
+            dataDir: this.dataDir,
+            force,
+            processEnv: this.processEnv,
+        }));
+        if (res.pfLocalToken) {
+            this.syncedPfLocalToken = res.pfLocalToken;
+        }
+        if (res.synced) {
+            this.gatewayBridge.invalidate();
+            await this.notifyMcpBridgeChanged();
+            await this.syncHoronRules().catch(() => { });
+        }
+        return res;
+    }
+    /** 将当前宿主的设置与 Horon/Jev 凭据推送到 VCPDeck Server（需管理员）。 */
+    async pushConfigToServer() {
+        const { client, summary } = await this.getClient();
+        return withTimeout(6000, () => pushStudioConfigToServer({
+            client,
+            serverUrl: summary.server,
+            dataDir: this.dataDir,
+            processEnv: this.processEnv,
+            fallbackDataDirs: this.fallbackDataDirs,
+        }));
     }
     /** 切换全局默认角色（或仅绑定指定会话），传空字符串即切换为「⚡ 仅 Horon（无人设）」。 */
     async activateAgent(params) {
@@ -462,8 +563,9 @@ export class DshStudioRuntime {
             dshHome,
             activePluginNames: this.deps.activePluginNames,
         });
-        const pfEndpoint = resolveLocalEndpointUrl(this.pfOptions.processEnv ?? this.processEnv, this.pfOptions.homeDir);
-        const pfHasToken = Boolean(resolveLocalAuthToken(this.pfOptions.token, this.pfOptions.processEnv ?? this.processEnv, this.pfOptions.homeDir));
+        const effPf = this.getEffectivePfOptions();
+        const pfEndpoint = resolveLocalEndpointUrl(effPf.processEnv ?? this.processEnv, effPf.homeDir, { fallbackPort: this.reportedPfLocalPort });
+        const pfHasToken = Boolean(resolveLocalAuthToken(effPf.token, effPf.processEnv ?? this.processEnv, effPf.homeDir));
         let gatewayProbe = null;
         let pfProbe = null;
         if (includeProbe) {
@@ -478,24 +580,24 @@ export class DshStudioRuntime {
                         error: "已关闭",
                     }),
                 settings.pfLocalEnabled
-                    ? probeLocalProjectForge({ ...this.pfOptions, timeoutMs: 3000 })
+                    ? probeLocalProjectForge({ ...effPf, timeoutMs: 3000 })
                         .then((detail) => ({
                         ok: true,
-                        baseUrl: this.pfOptions.baseUrl ?? pfEndpoint.baseUrl,
+                        baseUrl: effPf.baseUrl ?? pfEndpoint.baseUrl,
                         source: pfEndpoint.source,
                         hasToken: pfHasToken,
                         detail,
                     }))
                         .catch((err) => ({
                         ok: false,
-                        baseUrl: this.pfOptions.baseUrl ?? pfEndpoint.baseUrl,
+                        baseUrl: effPf.baseUrl ?? pfEndpoint.baseUrl,
                         source: pfEndpoint.source,
                         hasToken: pfHasToken,
                         error: err instanceof Error ? err.message : String(err),
                     }))
                     : Promise.resolve({
                         ok: false,
-                        baseUrl: this.pfOptions.baseUrl ?? pfEndpoint.baseUrl,
+                        baseUrl: effPf.baseUrl ?? pfEndpoint.baseUrl,
                         source: pfEndpoint.source,
                         hasToken: pfHasToken,
                         error: "已关闭",
@@ -510,7 +612,7 @@ export class DshStudioRuntime {
             pfLocalEnabled: settings.pfLocalEnabled,
             pfToolCount: listLocalProjectForgeMcpTools().length,
             pfEndpoint: {
-                baseUrl: this.pfOptions.baseUrl ?? pfEndpoint.baseUrl,
+                baseUrl: effPf.baseUrl ?? pfEndpoint.baseUrl,
                 source: pfEndpoint.source,
                 hasToken: pfHasToken,
             },

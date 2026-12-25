@@ -29,11 +29,17 @@ function isPidAlive(pid: number): boolean {
 	}
 }
 
+/** 本机发现解析选项。 */
+export interface ResolveLocalEndpointOptions {
+	fallbackPort?: number;
+}
+
 /** 解析本机 ProjectForge 回环端点地址。 */
 export function resolveLocalEndpointUrl(
 	env: NodeJS.ProcessEnv = process.env,
 	home: string = homedir(),
-): { baseUrl: string; source: "env" | "pointer" | "default" } {
+	options: ResolveLocalEndpointOptions = {},
+): { baseUrl: string; source: "env" | "pointer" | "reported" | "default" } {
 	const override = env.VCPDECK_PF_LOCAL_URL?.trim();
 	if (override) {
 		return { baseUrl: override.replace(/\/+$/, ""), source: "env" };
@@ -52,7 +58,19 @@ export function resolveLocalEndpointUrl(
 			};
 		}
 	} catch {
-		// 无发现文件或已过期，回退默认端口
+		// 无发现文件或已过期，尝试 Server 上报端口或回退默认端口
+	}
+
+	if (
+		typeof options.fallbackPort === "number" &&
+		Number.isInteger(options.fallbackPort) &&
+		options.fallbackPort >= 1 &&
+		options.fallbackPort <= 65535
+	) {
+		return {
+			baseUrl: `http://127.0.0.1:${options.fallbackPort}`,
+			source: "reported",
+		};
 	}
 
 	return {

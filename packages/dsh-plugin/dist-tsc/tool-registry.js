@@ -571,7 +571,7 @@ export class DshStudioToolRegistry {
                     const sid = sessionIdOf(exec);
                     const activeAgent = this.runtime.getEffectiveAgentName(sid);
                     const mergedArgs = await this.enrichPfWorkspaceArgs(tool.name, rawArgs, exec);
-                    const result = await callLocalProjectForgeMcpTool(tool.name, mergedArgs, this.runtime.pfOptions);
+                    const result = await callLocalProjectForgeMcpTool(tool.name, mergedArgs, this.runtime.getEffectivePfOptions());
                     const text = result.content.map((c) => c.text).join("\n");
                     this.runtime.recordAudit({
                         toolName: tool.name,

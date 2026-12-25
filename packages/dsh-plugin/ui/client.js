@@ -211,6 +211,11 @@ window.__ModuleLoader__.load({
 			// MCP 网关 Profile 草稿
 			const [gwProfile, setGwProfile] = useState("default");
 
+			// 极简 VCPDeck 连接引导（仅需 Server URL + CLI Token）
+			const [showConnectBox, setShowConnectBox] = useState(false);
+			const [connectUrl, setConnectUrl] = useState("");
+			const [connectToken, setConnectToken] = useState("");
+
 			const notify = useCallback((msg, kind = "ok") => {
 				setToast({ msg, kind });
 				setTimeout(() => {
@@ -418,17 +423,113 @@ window.__ModuleLoader__.load({
 				}
 			};
 
+			const handleConnectServer = async () => {
+				if (!connectUrl.trim() || !connectToken.trim()) {
+					notify("请填写 VCPDeck Server URL 和 CLI Token", "err");
+					return;
+				}
+				setBusy(true);
+				try {
+					const res = await apiFetch("/connect", {
+						method: "POST",
+						body: JSON.stringify({
+							server: connectUrl.trim(),
+							token: connectToken.trim(),
+						}),
+					});
+					if (res?.state) {
+						setState(res.state);
+						syncDraftsFromState(res.state);
+					}
+					setConnectToken("");
+					setShowConnectBox(false);
+					const ver = res?.sync?.configVersion ?? 0;
+					notify(
+						ver > 0
+							? `已连接 VCPDeck 并自动拉取插件配置（v${ver}）`
+							: "已保存 VCPDeck 连接（服务端配置尚未初始化）",
+						"ok",
+					);
+				} catch (err) {
+					notify(`连接或拉取失败：${err.message}`, "err");
+				} finally {
+					setBusy(false);
+				}
+			};
+
+			const handleConfigPull = async () => {
+				setBusy(true);
+				try {
+					const res = await apiFetch("/config-sync/pull", {
+						method: "POST",
+						body: JSON.stringify({ force: true }),
+					});
+					if (res?.state) {
+						setState(res.state);
+						syncDraftsFromState(res.state);
+					}
+					notify(
+						res?.sync?.configVersion > 0
+							? `已从云端拉取插件配置（v${res.sync.configVersion}）`
+							: "服务端配置中心尚未初始化",
+						"ok",
+					);
+				} catch (err) {
+					notify(`拉取失败：${err.message}`, "err");
+				} finally {
+					setBusy(false);
+				}
+			};
+
+			const handleConfigPush = async () => {
+				setBusy(true);
+				try {
+					const res = await apiFetch("/config-sync/push", {
+						method: "POST",
+						body: JSON.stringify({}),
+					});
+					if (res?.state) {
+						setState(res.state);
+						syncDraftsFromState(res.state);
+					}
+					notify(
+						`已将本机插件配置推送至云端（v${res?.updated?.configVersion ?? "?"}）`,
+						"ok",
+					);
+				} catch (err) {
+					notify(`推送失败：${err.message}`, "err");
+				} finally {
+					setBusy(false);
+				}
+			};
+
+			const handleToggleAutoSync = async (nextVal) => {
+				setBusy(true);
+				try {
+					const st = await apiFetch("/settings", {
+						method: "POST",
+						body: JSON.stringify({ autoSyncConfig: nextVal }),
+					});
+					setState(st);
+					notify(nextVal ? "已开启自动拉取云端配置" : "已关闭自动拉取");
+				} catch (err) {
+					notify(`保存失败：${err.message}`, "err");
+				} finally {
+					setBusy(false);
+				}
+			};
+
 			const maskText = (text) => (demoMask ? "•••（演示脱敏）" : text);
 			const activeAgentObj = (state?.agents || []).find(
 				(a) => a.name === state?.activeAgent,
 			);
 
 			const TOPIC_CATS = [
-				{ id: "green", color: "#22c55e", label: "正常/推进" },
-				{ id: "amber", color: "#f59e0b", label: "待跟进" },
-				{ id: "red", color: "#ef4444", label: "阻塞/重点" },
-				{ id: "blue", color: "#3b82f6", label: "灵感/资料" },
-				{ id: "slate", color: "#94a3b8", label: "归档/备忘" },
+				{ id: "project", color: "#3b82f6", label: "工程项目" },
+				{ id: "knowledge", color: "#8b5cf6", label: "知识路标" },
+				{ id: "pending", color: "#f59e0b", label: "待续未完" },
+				{ id: "pinned", color: "#ef4444", label: "重点置顶" },
+				{ id: "archived", color: "#10b981", label: "定案归档" },
 			];
 
 			const refreshTopics = useCallback(
@@ -489,7 +590,7 @@ window.__ModuleLoader__.load({
 							id,
 							agentName,
 							title: title.trim(),
-							categoryId: "green",
+							categoryId: "project",
 						}),
 					});
 					notify("已登记到本地话题台账");
@@ -1051,6 +1152,72 @@ window.__ModuleLoader__.load({
 						{ className: "vds-card" },
 						h(
 							"div",
+							{ className: "vds-row", style: { justifyContent: "space-between" } },
+							h("span", { className: "vds-card-title" }, "☁ 云端插件配置中心（仅凭 Server + CLI Token 自动配好）"),
+							h(
+								"span",
+								{ className: "vds-tag ok" },
+								`已同步 v${state?.configSync?.syncedConfigVersion ?? 0}`,
+							),
+						),
+						h(
+							"div",
+							{ className: "vds-switch-row" },
+							h(
+								"label",
+								null,
+								h("input", {
+									type: "checkbox",
+									checked: state?.configSync?.autoSyncConfig !== false,
+									disabled: busy,
+									onChange: (e) => void handleToggleAutoSync(e.target.checked),
+								}),
+								"启动及刷新时自动从 VCPDeck Server 拉取配置更新",
+							),
+						),
+						h(
+							"div",
+							{ className: "vds-row" },
+							h(
+								"button",
+								{
+									type: "button",
+									className: "vds-btn vds-btn-primary",
+									disabled: busy,
+									onClick: () => void handleConfigPull(),
+								},
+								"↻ 从云端拉取",
+							),
+							h(
+								"button",
+								{
+									type: "button",
+									className: "vds-btn",
+									disabled: busy,
+									onClick: () => void handleConfigPush(),
+								},
+								"↑ 推送本机到云端",
+							),
+							h(
+								"button",
+								{
+									type: "button",
+									className: "vds-btn",
+									disabled: busy,
+									onClick: () => {
+										setConnectUrl(state?.envSummary?.server || "");
+										setShowConnectBox((v) => !v);
+									},
+								},
+								showConnectBox ? "收起连接表单" : "修改 Server / Token",
+							),
+						),
+					),
+					h(
+						"div",
+						{ className: "vds-card" },
+						h(
+							"div",
 							{ className: "vds-row" },
 							h("span", { className: "vds-card-title" }, "内嵌 MCP 能力热插拔开关"),
 							h(
@@ -1336,13 +1503,69 @@ window.__ModuleLoader__.load({
 					),
 					h(
 						"div",
-						{ className: "vds-muted" },
-						state?.envSummary
-							? `已连 ${maskText(state.envSummary.server)} (${state.envSummary.name || "env"}) · 本机：${
-									state.localClient?.client?.name || "未绑定"
-								}`
-							: state?.envError || "正在连接 VCPDeck…",
+						{ className: "vds-row", style: { justifyContent: "space-between" } },
+						h(
+							"div",
+							{ className: "vds-muted" },
+							state?.envSummary
+								? `已连 ${maskText(state.envSummary.server)} (${state.envSummary.name || "env"}) · 本机：${
+										state.localClient?.client?.name || "未绑定"
+									}`
+								: state?.envError || "尚未连接 VCPDeck Server",
+						),
+						h(
+							"button",
+							{
+								type: "button",
+								className: "vds-btn",
+								style: { padding: "2px 8px", fontSize: 11 },
+								onClick: () => {
+									if (!connectUrl && state?.envSummary?.server) {
+										setConnectUrl(state.envSummary.server);
+									}
+									setShowConnectBox((v) => !v);
+								},
+							},
+							state?.envSummary ? (showConnectBox ? "收起" : "连接设置") : "填写连接",
+						),
 					),
+					showConnectBox || (!loading && !state?.envSummary)
+						? h(
+								"div",
+								{
+									className: "vds-card",
+									style: { marginTop: 6, gap: 6 },
+								},
+								h(
+									"div",
+									{ className: "vds-card-title" },
+									"🔗 快速接入 VCPDeck（保存后自动拉取全套插件配置）",
+								),
+								h("input", {
+									className: "vds-input",
+									value: connectUrl,
+									onChange: (e) => setConnectUrl(e.target.value),
+									placeholder: "Server URL（如 https://vcpdeck.example.com）",
+								}),
+								h("input", {
+									className: "vds-input",
+									type: "password",
+									value: connectToken,
+									onChange: (e) => setConnectToken(e.target.value),
+									placeholder: "CLI Bearer Token（vcp_...）",
+								}),
+								h(
+									"button",
+									{
+										type: "button",
+										className: "vds-btn vds-btn-primary",
+										disabled: busy,
+										onClick: () => void handleConnectServer(),
+									},
+									busy ? "连接并拉取中…" : "保存并自动拉取配置",
+								),
+							)
+						: null,
 				),
 				h(
 					"div",

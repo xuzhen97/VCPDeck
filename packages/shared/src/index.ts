@@ -65,6 +65,7 @@ export type {
 // ── 自更新协议 ──
 export * from "./update.js";
 export * from "./release-target.js";
+export * from "./studio-config.js";
 
 // ── Git SSH 共享密钥分发协议（ADR-0037 / ADR-0038） ──
 export {

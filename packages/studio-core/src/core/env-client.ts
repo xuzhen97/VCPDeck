@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { access, readFile } from "node:fs/promises";
+import { access, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, parse, resolve } from "node:path";
 import { VcpDeckClient } from "@vcpdeck/sdk";
@@ -259,4 +259,61 @@ export async function resolveDeckClient(
 ): Promise<{ client: VcpDeckClient; summary: DeckEnvSummary }> {
 	const { client, summary } = await resolveDeckAuthContext(options);
 	return { client, summary };
+}
+
+/**
+ * 将 `Server URL + CLI Token` 写入标准 `~/.vcpdeck/cli/config.json`（与 VCPDeck CLI / AGY / DSH 三端互通）。
+ */
+export async function saveDeckCliConnection(params: {
+	server: string;
+	token: string;
+	envName?: string;
+	setAsDefault?: boolean;
+	globalConfigPath?: string;
+}): Promise<{ server: string; envName: string; configPath: string }> {
+	const server = normalizeOrigin(params.server);
+	const token = params.token.trim();
+	if (!token) {
+		throw new Error("CLI Token 不能为空");
+	}
+	if (/\s/.test(token)) {
+		throw new Error("CLI Token 不得包含空白字符");
+	}
+
+	const cfgPath =
+		params.globalConfigPath ?? join(homedir(), ".vcpdeck", "cli", "config.json");
+	const existing = await readJsonSafe<CliConfigFile>(cfgPath);
+	const envs: Record<string, CliBearerEnv | CliPasswordEnv> =
+		existing?.environments && typeof existing.environments === "object"
+			? { ...existing.environments }
+			: {};
+
+	const targetEnvName =
+		params.envName?.trim() || existing?.defaultEnvironment?.trim() || "default";
+	const prev = envs[targetEnvName];
+	envs[targetEnvName] = {
+		server,
+		...(prev?.selfClientId ? { selfClientId: prev.selfClientId } : {}),
+		auth: { type: "bearer", token },
+	};
+
+	const nextFile: CliConfigFile = {
+		version: 1,
+		defaultEnvironment:
+			params.setAsDefault === false && existing?.defaultEnvironment
+				? existing.defaultEnvironment
+				: targetEnvName,
+		environments: envs,
+	};
+
+	const dir = dirname(cfgPath);
+	await mkdir(dir, { recursive: true, mode: 0o700 });
+	const tmp = join(dir, `.config-${process.pid}-${Date.now()}.tmp`);
+	await writeFile(tmp, `${JSON.stringify(nextFile, null, 2)}\n`, {
+		encoding: "utf8",
+		mode: 0o600,
+	});
+	await rename(tmp, cfgPath);
+
+	return { server, envName: targetEnvName, configPath: cfgPath };
 }

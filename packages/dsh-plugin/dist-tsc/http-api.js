@@ -72,9 +72,60 @@ export function createDshStudioApiHandler(runtime, registry) {
                 if (typeof body.defaultUserName === "string") {
                     cur.defaultUserName = body.defaultUserName.trim() || "User";
                 }
+                if (typeof body.autoSyncConfig === "boolean") {
+                    cur.autoSyncConfig = body.autoSyncConfig;
+                }
                 saveSettings(cur, runtime.dataDir);
                 const state = await runtime.buildFullState(false);
                 sendJson(res, 200, { ok: true, data: state });
+                return;
+            }
+            if (method === "POST" && route === "connect") {
+                const body = await readJsonBody(req);
+                const server = typeof body.server === "string" ? body.server.trim() : "";
+                const token = typeof body.token === "string" ? body.token.trim() : "";
+                const out = await runtime.connectServer({ server, token });
+                sendJson(res, 200, {
+                    ok: true,
+                    data: {
+                        ...out,
+                        state: {
+                            ...out.state,
+                            registeredTools: registry.getRegisteredCounts(),
+                        },
+                    },
+                });
+                return;
+            }
+            if (method === "POST" && route === "config-sync/pull") {
+                const body = await readJsonBody(req);
+                const sync = await runtime.syncConfigFromServer(body.force !== false);
+                const state = await runtime.buildFullState(false);
+                sendJson(res, 200, {
+                    ok: true,
+                    data: {
+                        sync,
+                        state: {
+                            ...state,
+                            registeredTools: registry.getRegisteredCounts(),
+                        },
+                    },
+                });
+                return;
+            }
+            if (method === "POST" && route === "config-sync/push") {
+                const updated = await runtime.pushConfigToServer();
+                const state = await runtime.buildFullState(false);
+                sendJson(res, 200, {
+                    ok: true,
+                    data: {
+                        updated,
+                        state: {
+                            ...state,
+                            registeredTools: registry.getRegisteredCounts(),
+                        },
+                    },
+                });
                 return;
             }
             if (method === "POST" && route === "self-client") {

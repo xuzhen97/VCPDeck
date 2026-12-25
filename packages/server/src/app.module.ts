@@ -19,6 +19,7 @@ import { ProjectForgeModule } from "./projectforge/projectforge.module.js";
 import { VcpBridgeModule } from "./vcp-bridge/vcp-bridge.module.js";
 import { EventBusModule } from "./event-bus/event-bus.module.js";
 import { NotificationModule } from "./notification/notification.module.js";
+import { StudioConfigModule } from "./studio-config/studio-config.module.js";
 @Module({
 	imports: [
 		PrismaModule,
@@ -41,6 +42,7 @@ import { NotificationModule } from "./notification/notification.module.js";
 		VcpBridgeModule,
 		EventBusModule,
 		NotificationModule,
+		StudioConfigModule,
 	],
 })
 export class AppModule {}

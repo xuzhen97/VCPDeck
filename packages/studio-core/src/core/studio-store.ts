@@ -53,6 +53,14 @@ export interface StudioSettings {
 	mcpGatewayProfile: string;
 	/** 是否内嵌暴露本机 ProjectForge (`pf_*`) 工具（默认 true）。 */
 	pfLocalEnabled: boolean;
+	/** 已从 VCPDeck Server 自动同步的配置版本号（ADR-0087）。 */
+	syncedConfigVersion?: number;
+	/** 最近一次从 Server 拉取配置时间 ISO。 */
+	lastConfigSyncAt?: string;
+	/** 最近一次同步配置的 Server Origin。 */
+	lastConfigSyncServer?: string;
+	/** 是否在连接或刷新时自动从 Server 拉取新版配置（默认 true）。 */
+	autoSyncConfig?: boolean;
 }
 
 /** 单条本地 VCP 话题台账。 */
@@ -150,6 +158,18 @@ export function loadSettings(dataDir?: string): StudioSettings {
 		mcpGatewayEnabled: raw.mcpGatewayEnabled !== false,
 		mcpGatewayProfile: normalizeMcpGatewayProfile(raw.mcpGatewayProfile),
 		pfLocalEnabled: raw.pfLocalEnabled !== false,
+		...(typeof raw.syncedConfigVersion === "number" &&
+		Number.isInteger(raw.syncedConfigVersion) &&
+		raw.syncedConfigVersion >= 0
+			? { syncedConfigVersion: raw.syncedConfigVersion }
+			: {}),
+		...(typeof raw.lastConfigSyncAt === "string" && raw.lastConfigSyncAt
+			? { lastConfigSyncAt: raw.lastConfigSyncAt }
+			: {}),
+		...(typeof raw.lastConfigSyncServer === "string" && raw.lastConfigSyncServer
+			? { lastConfigSyncServer: raw.lastConfigSyncServer }
+			: {}),
+		autoSyncConfig: raw.autoSyncConfig !== false,
 	};
 }
 

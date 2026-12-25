@@ -82,6 +82,13 @@ interface StudioUiState {
 	localClient: LocalClientUiState | null;
 	agents: AgentItem[];
 	mcpBridge?: McpBridgeUiSnapshot;
+	configSync?: {
+		autoSyncConfig: boolean;
+		syncedConfigVersion: number;
+		lastConfigSyncAt: string | null;
+		lastConfigSyncServer: string | null;
+		serverConfigVersion: number | null;
+	};
 	topicCategories: Array<{ id: string; name: string; color: string }>;
 	topicCounts: Record<string, { active: number; total: number }>;
 	topics: TopicItem[];
@@ -113,6 +120,7 @@ let state: StudioUiState = {
 let activeTab: "topics" | "profile" | "horon" | "mcp" | "tcr" = "topics";
 let demoMaskMode = false;
 let caps: Record<string, unknown> = {};
+let showConnectCard = false;
 
 interface McpBridgeUiSnapshot {
 	mcpGatewayEnabled: boolean;
@@ -376,7 +384,15 @@ function renderStatus() {
 			localBadgeHtml = `<button id="localClientPill" type="button" class="local-pill warn" title="${escapeHtml(lc.reason)}">💻 本机未绑定</button>`;
 		}
 	}
-	el.innerHTML = `<span class="${dotCls}"></span><span>${escapeHtml(state.envSummary?.name || "env")} (${escapeHtml(srv)})</span><span>· ${escapeHtml(healthTxt)}</span>${localBadgeHtml}`;
+	el.innerHTML = `<span class="${dotCls}"></span><span>${escapeHtml(state.envSummary?.name || "env")} (${escapeHtml(srv)})</span><span>· ${escapeHtml(healthTxt)}</span>${localBadgeHtml}<button id="openConnectBtn" type="button" class="local-pill" style="margin-left:auto;" title="配置 VCPDeck Server 地址与 CLI Token">⚙ 连接</button>`;
+	const openConnectBtn = $("openConnectBtn");
+	if (openConnectBtn) {
+		openConnectBtn.onclick = () => {
+			showConnectCard = !showConnectCard;
+			activeTab = "mcp";
+			renderMain();
+		};
+	}
 	const pill = $("localClientPill");
 	if (pill) {
 		pill.onclick = () => {
@@ -630,8 +646,40 @@ function renderMcpBridgeTab(root: HTMLElement) {
 				? `<span class="tag ok">已开启 · ${d.pfToolCount} 工具</span>`
 				: `<span class="tag warn">缺少本机 Token</span>`;
 
+	const syncVer = state.configSync?.syncedConfigVersion ?? 0;
+	const autoSync = state.configSync?.autoSyncConfig !== false;
+	const syncCardHtml = `
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">☁ 云端插件配置中心</span>
+        <span class="tag ok">已同步 v${syncVer}</span>
+      </div>
+      <div class="switch-row">
+        <label for="autoSyncConfigToggle">
+          <input id="autoSyncConfigToggle" type="checkbox" ${autoSync ? "checked" : ""} />
+          启动与刷新时自动从 VCPDeck Server 拉取配置
+        </label>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button id="configPullBtn" type="button" class="btn-primary">↻ 从云端拉取</button>
+        <button id="configPushBtn" type="button">↑ 推送本机到云端</button>
+        <button id="toggleConnectCardBtn" type="button">${showConnectCard ? "收起连接设置" : "修改 Server / Token"}</button>
+      </div>
+      ${
+				showConnectCard || !state.envSummary
+					? `<div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;padding-top:6px;border-top:1px solid var(--border);">
+            <input id="connectServerUrlInput" type="text" value="${escapeHtml(state.envSummary?.server || "")}" placeholder="Server URL（如 https://vcpdeck.example.com）" />
+            <input id="connectTokenInput" type="password" placeholder="CLI Bearer Token（vcp_...）" />
+            <button id="connectSavePullBtn" type="button" class="btn-primary">保存连接并自动拉取全套配置</button>
+          </div>`
+					: ""
+			}
+    </div>
+  `;
+
 	root.innerHTML = `
     ${conflictHtml}
+    ${syncCardHtml}
     <div class="card">
       <div class="card-head">
         <span class="card-title">内嵌 MCP 能力统一开关</span>
@@ -720,6 +768,127 @@ function renderMcpBridgeTab(root: HTMLElement) {
 			const input = $("mcpGatewayProfileInput") as HTMLInputElement | null;
 			const nextProfile = input?.value.trim() || "default";
 			void saveMcpBridgeConfig({ mcpGatewayProfile: nextProfile });
+		};
+	}
+
+	const autoSyncToggle = $("autoSyncConfigToggle") as HTMLInputElement | null;
+	if (autoSyncToggle) {
+		autoSyncToggle.onchange = async () => {
+			try {
+				const res = await app.callServerTool({
+					name: "vcpdeck_studio_get_state",
+					arguments: {
+						skipHealth: true,
+						configAction: "setAutoSync",
+						autoSyncConfig: autoSyncToggle.checked,
+					},
+				});
+				if (res?.structuredContent) {
+					state = { ...state, ...(res.structuredContent as Partial<StudioUiState>) };
+				}
+				showToast(
+					autoSyncToggle.checked ? "已开启自动拉取云端配置" : "已关闭自动拉取",
+					"ok",
+				);
+			} catch (err) {
+				showToast(`保存失败：${String(err)}`, "err");
+			}
+		};
+	}
+
+	const configPullBtn = $("configPullBtn");
+	if (configPullBtn) {
+		configPullBtn.onclick = async () => {
+			showToast("正在从云端拉取配置…", "", 1500);
+			try {
+				const res = await app.callServerTool({
+					name: "vcpdeck_studio_get_state",
+					arguments: { skipHealth: true, configAction: "pull" },
+				});
+				const sc = (res?.structuredContent ?? {}) as Partial<StudioUiState> & {
+					lastSyncResult?: { configVersion?: number };
+				};
+				state = { ...state, ...sc };
+				mcpBridgeState.data = (sc.mcpBridge as McpBridgeUiSnapshot) ?? null;
+				renderAll();
+				showToast(
+					`已拉取云端配置（v${sc.lastSyncResult?.configVersion ?? 0}）`,
+					"ok",
+				);
+			} catch (err) {
+				showToast(`拉取失败：${String(err)}`, "err");
+			}
+		};
+	}
+
+	const configPushBtn = $("configPushBtn");
+	if (configPushBtn) {
+		configPushBtn.onclick = async () => {
+			showToast("正在推送本机配置至云端…", "", 1500);
+			try {
+				const res = await app.callServerTool({
+					name: "vcpdeck_studio_get_state",
+					arguments: { skipHealth: true, configAction: "push" },
+				});
+				const sc = (res?.structuredContent ?? {}) as Partial<StudioUiState> & {
+					pushedConfig?: { configVersion?: number };
+				};
+				state = { ...state, ...sc };
+				renderAll();
+				showToast(
+					`已推送本机配置到云端（v${sc.pushedConfig?.configVersion ?? "?"}）`,
+					"ok",
+				);
+			} catch (err) {
+				showToast(`推送失败：${String(err)}`, "err");
+			}
+		};
+	}
+
+	const toggleConnectBtn = $("toggleConnectCardBtn");
+	if (toggleConnectBtn) {
+		toggleConnectBtn.onclick = () => {
+			showConnectCard = !showConnectCard;
+			renderMain();
+		};
+	}
+
+	const connectSaveBtn = $("connectSavePullBtn");
+	if (connectSaveBtn) {
+		connectSaveBtn.onclick = async () => {
+			const urlEl = $("connectServerUrlInput") as HTMLInputElement | null;
+			const tokEl = $("connectTokenInput") as HTMLInputElement | null;
+			const connectServerUrl = urlEl?.value.trim() || "";
+			const connectToken = tokEl?.value.trim() || "";
+			if (!connectServerUrl || !connectToken) {
+				showToast("请填写 Server URL 和 CLI Token", "err");
+				return;
+			}
+			showToast("正在保存连接并自动拉取配置…", "", 2000);
+			try {
+				const res = await app.callServerTool({
+					name: "vcpdeck_studio_get_state",
+					arguments: {
+						skipHealth: true,
+						configAction: "connect",
+						connectServerUrl,
+						connectToken,
+					},
+				});
+				const sc = (res?.structuredContent ?? {}) as Partial<StudioUiState> & {
+					lastSyncResult?: { configVersion?: number };
+				};
+				state = { ...state, ...sc };
+				mcpBridgeState.data = (sc.mcpBridge as McpBridgeUiSnapshot) ?? null;
+				showConnectCard = false;
+				renderAll();
+				showToast(
+					`已连接并同步配置（v${sc.lastSyncResult?.configVersion ?? 0}）`,
+					"ok",
+				);
+			} catch (err) {
+				showToast(`连接失败：${String(err)}`, "err");
+			}
 		};
 	}
 }

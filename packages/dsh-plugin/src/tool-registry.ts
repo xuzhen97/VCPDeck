@@ -677,7 +677,7 @@ export class DshStudioToolRegistry {
 						const result = await callLocalProjectForgeMcpTool(
 							tool.name,
 							mergedArgs,
-							this.runtime.pfOptions,
+							this.runtime.getEffectivePfOptions(),
 						);
 						const text = result.content.map((c) => c.text).join("\n");
 						this.runtime.recordAudit({

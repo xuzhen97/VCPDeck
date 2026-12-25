@@ -29,8 +29,15 @@ export function createDshStudioPlugin(ctx, config = {}, deps = {}) {
     const registry = new DshStudioToolRegistry(ctx, runtime);
     // 当侧栏切换 MCP 网关或 PF 开关时，实时热插拔工具（无需重启 DSH）
     const offBridgeSync = runtime.onMcpBridgeChanged(() => registry.syncDynamicTools());
-    // 挂载工具（常驻 + 热插拔）
-    const mountReady = registry.mount().catch((err) => {
+    // 挂载工具（常驻 + 热插拔），并在启动后后台静默尝试与配置中心增量对齐一次
+    const mountReady = registry
+        .mount()
+        .then(async () => {
+        if (runtime.getSettings().autoSyncConfig !== false) {
+            await runtime.syncConfigFromServer(false).catch(() => { });
+        }
+    })
+        .catch((err) => {
         ctx.logger?.warn?.(`vcpdeck-studio: 初始化动态工具失败：${err instanceof Error ? err.message : String(err)}`);
     });
     // 挂载 4 项内置技能（vcpdeck / horon-memory / horon-reflex / projectforge-local）

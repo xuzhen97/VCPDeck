@@ -17,6 +17,7 @@ import {
 	Radio,
 	Rocket,
 	Settings,
+	SlidersHorizontal,
 	Sparkles,
 	UserRound,
 	Users,
@@ -83,6 +84,12 @@ export const MODULES: NavModule[] = [
 				path: "/settings/vcp-bridge",
 				label: "VCP 桥接",
 				icon: Sparkles,
+				adminOnly: true,
+			},
+			{
+				path: "/settings/studio-config",
+				label: "插件配置",
+				icon: SlidersHorizontal,
 				adminOnly: true,
 			},
 			{

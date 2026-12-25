@@ -3,6 +3,7 @@ export * from "./core/context-builder.js";
 export * from "./core/env-client.js";
 export * from "./core/local-client.js";
 export * from "./core/mcp-conflict-detector.js";
+export * from "./core/studio-config-sync.js";
 export * from "./core/studio-store.js";
 export * from "./core/transcript-parser.js";
 
