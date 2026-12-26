@@ -56,6 +56,8 @@ export function FrpPanel({ clientId }: { clientId?: string }) {
 	const [copiedId, setCopiedId] = useState("");
 	const [copyErrorId, setCopyErrorId] = useState("");
 	const [deleting, setDeleting] = useState<FrpMappingInfo>();
+	const [deletingBusy, setDeletingBusy] = useState(false);
+	const [deleteError, setDeleteError] = useState("");
 	const [notice, setNotice] = useState("");
 	useEffect(
 		() => () => {
@@ -86,10 +88,6 @@ export function FrpPanel({ clientId }: { clientId?: string }) {
 		const next = new AbortController();
 		controller.current = next;
 		// 恢复周期内提交：稳定 busy 时给出安全指引，不自动重试。
-		const busyMessage = (error: unknown): string | null =>
-			(error as { code?: string })?.code === "FRP_RECONCILE_BUSY"
-				? "映射正在自动恢复，请稍后刷新"
-				: null;
 		try {
 			const mapping = await sdk.frp.createAndWait(
 				{
@@ -115,7 +113,7 @@ export function FrpPanel({ clientId }: { clientId?: string }) {
 		} catch (error) {
 			if (!next.signal.aborted) {
 				setCreating(false);
-				setCreateError(busyMessage(error) ?? (error instanceof Error ? error.message : "创建映射失败"));
+				setCreateError(formatFrpMutationError(error, "创建映射失败"));
 			}
 		}
 	}
@@ -159,12 +157,26 @@ export function FrpPanel({ clientId }: { clientId?: string }) {
 		}
 	}
 
+	function openDeleteDialog(mapping: FrpMappingInfo) {
+		setDeleteError("");
+		setDeletingBusy(false);
+		setDeleting(mapping);
+	}
+
 	async function remove() {
-		if (!deleting) return;
-		await sdk.frp.deleteAndWait(deleting.id, { timeoutSeconds: 30 });
-		setDeleting(undefined);
-		setNotice("映射已从 Client 与 FRPS 删除");
-		resource.reload();
+		if (!deleting || deletingBusy) return;
+		setDeletingBusy(true);
+		setDeleteError("");
+		try {
+			await sdk.frp.deleteAndWait(deleting.id, { timeoutSeconds: 30 });
+			setDeleting(undefined);
+			setNotice("映射已从 Client 与 FRPS 删除");
+			resource.reload();
+		} catch (error) {
+			setDeleteError(formatFrpMutationError(error, "删除映射失败"));
+		} finally {
+			setDeletingBusy(false);
+		}
 	}
 
 	async function copyPublicUrl(mapping: FrpMappingInfo) {
@@ -290,7 +302,7 @@ export function FrpPanel({ clientId }: { clientId?: string }) {
 													label: "删除映射",
 													tone: "danger",
 													disabled: mapping.status === "reconciling",
-													onSelect: () => setDeleting(mapping),
+													onSelect: () => openDeleteDialog(mapping),
 												},
 											]}
 										/>
@@ -329,7 +341,7 @@ export function FrpPanel({ clientId }: { clientId?: string }) {
 														label: "删除映射",
 														tone: "danger",
 														disabled: mapping.status === "reconciling",
-														onSelect: () => setDeleting(mapping),
+														onSelect: () => openDeleteDialog(mapping),
 													},
 												]}
 											/>
@@ -546,14 +558,26 @@ export function FrpPanel({ clientId }: { clientId?: string }) {
 					open
 					target={deleting.name}
 					title="删除映射"
+					busy={deletingBusy}
+					error={deleteError}
 					onOpenChange={(open) => {
-						if (!open) setDeleting(undefined);
+						if (!open && !deletingBusy) {
+							setDeleting(undefined);
+							setDeleteError("");
+						}
 					}}
 					onConfirm={remove}
 				/>
 			)}
 		</>
 	);
+}
+
+function formatFrpMutationError(error: unknown, fallback: string): string {
+	if ((error as { code?: string })?.code === "FRP_RECONCILE_BUSY") {
+		return "映射正在自动恢复，请稍后刷新";
+	}
+	return error instanceof Error && error.message ? error.message : fallback;
 }
 
 function FormSection({

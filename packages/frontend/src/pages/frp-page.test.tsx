@@ -440,6 +440,39 @@ describe("FrpPanel", () => {
 		);
 		expect(await screen.findByText("映射已从 Client 与 FRPS 删除")).toBeVisible();
 	});
+
+	it("删除失败时在确认弹窗内展示错误提示且保持弹窗开启", async () => {
+		const remove = vi
+			.fn()
+			.mockRejectedValue(
+				Object.assign(new Error("FRP 映射正在恢复"), {
+					code: "FRP_RECONCILE_BUSY",
+				}),
+			);
+		renderPanel({
+			list: vi.fn().mockResolvedValue({
+				data: [mapping("active")],
+				total: 1,
+				page: 1,
+				pageSize: 20,
+				totalPages: 1,
+			}),
+			create: vi.fn(),
+			get: vi.fn(),
+			delete: vi.fn(),
+			deleteAndWait: remove,
+		});
+		await userEvent.click(
+			(await screen.findAllByRole("button", { name: "更多操作" }))[0]!,
+		);
+		await userEvent.click(screen.getByRole("button", { name: "删除映射" }));
+		await userEvent.type(screen.getByLabelText("输入目标以确认"), "local-web");
+		await userEvent.click(screen.getByRole("button", { name: "确认删除" }));
+		expect(
+			await screen.findByText("映射正在自动恢复，请稍后刷新"),
+		).toBeVisible();
+		expect(screen.getByText("删除映射")).toBeVisible();
+	});
 });
 
 describe("FrpPanel reconciling", () => {
