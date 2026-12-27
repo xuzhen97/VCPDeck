@@ -32,7 +32,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.46.0";
+    exports2.VERSION = "0.46.1";
   }
 });
 
@@ -7611,18 +7611,23 @@ var require_notification = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.NotificationProtocolError = exports2.NOTIFICATION_LIMITS = exports2.NOTIFICATION_ERROR_CODES = exports2.NOTIFICATION_LOG_STATUSES = exports2.NTFY_PRIORITIES = exports2.NTFY_AUTH_TYPES = exports2.NOTIFICATION_LEVELS = exports2.NOTIFICATION_CHANNEL_KINDS = void 0;
+    exports2.isNtfyChannelConfig = isNtfyChannelConfig;
+    exports2.isQqbotChannelConfig = isQqbotChannelConfig;
     exports2.parseNotificationSlug = parseNotificationSlug;
     exports2.parseNotificationChannelKind = parseNotificationChannelKind;
     exports2.parseNotificationLevel = parseNotificationLevel;
     exports2.mapNotificationLevelToNtfyPriority = mapNotificationLevelToNtfyPriority;
     exports2.parseNtfyChannelConfig = parseNtfyChannelConfig;
+    exports2.parseQqbotGroupOpenIds = parseQqbotGroupOpenIds;
+    exports2.parseQqbotChannelConfig = parseQqbotChannelConfig;
+    exports2.parseQqbotChannelSecret = parseQqbotChannelSecret;
     exports2.parseNtfyChannelSecret = parseNtfyChannelSecret;
     exports2.parseNotificationChannelCreateInput = parseNotificationChannelCreateInput;
     exports2.parseNotificationChannelUpdateInput = parseNotificationChannelUpdateInput;
     exports2.parseSendNotificationInput = parseSendNotificationInput;
     exports2.parseNotificationTestInput = parseNotificationTestInput;
     exports2.redactNotificationText = redactNotificationText;
-    exports2.NOTIFICATION_CHANNEL_KINDS = ["ntfy"];
+    exports2.NOTIFICATION_CHANNEL_KINDS = ["ntfy", "qqbot"];
     exports2.NOTIFICATION_LEVELS = [
       "info",
       "warn",
@@ -7657,7 +7662,14 @@ var require_notification = __commonJS({
       maxTopicLength: 128,
       maxUsernameLength: 128,
       maxSecretLength: 1024,
+      maxQqbotAppIdLength: 64,
+      maxQqbotGroupOpenIdsCount: 50,
+      maxQqbotGroupOpenIdLength: 128,
+      qqbotIdPattern: /^[A-Za-z0-9_-]{4,128}$/,
       defaultNtfyServerUrl: "https://ntfy.sh",
+      defaultQqbotTokenUrl: "https://bots.qq.com/app/getAppAccessToken",
+      defaultQqbotApiBaseUrl: "https://api.sgroup.qq.com",
+      defaultQqbotSandboxApiBaseUrl: "https://sandbox.api.sgroup.qq.com",
       defaultTimeoutMs: 1e4,
       minTimeoutMs: 1e3,
       maxTimeoutMs: 6e4,
@@ -7671,6 +7683,12 @@ var require_notification = __commonJS({
       }
     };
     exports2.NotificationProtocolError = NotificationProtocolError;
+    function isNtfyChannelConfig(config) {
+      return "topic" in config;
+    }
+    function isQqbotChannelConfig(config) {
+      return "appId" in config && Array.isArray(config.groupOpenIds);
+    }
     function isPlainObject(value) {
       return typeof value === "object" && value !== null && !Array.isArray(value);
     }
@@ -7806,11 +7824,7 @@ var require_notification = __commonJS({
       const defaultTags = parseTags(raw.defaultTags, "config.defaultTags");
       let timeoutMs;
       if (raw.timeoutMs !== void 0 && raw.timeoutMs !== null && raw.timeoutMs !== "") {
-        const num = typeof raw.timeoutMs === "number" ? raw.timeoutMs : Number(raw.timeoutMs);
-        if (!Number.isInteger(num) || num < exports2.NOTIFICATION_LIMITS.minTimeoutMs || num > exports2.NOTIFICATION_LIMITS.maxTimeoutMs) {
-          throw new NotificationProtocolError(`config.timeoutMs \u5FC5\u987B\u4E3A ${exports2.NOTIFICATION_LIMITS.minTimeoutMs} \u5230 ${exports2.NOTIFICATION_LIMITS.maxTimeoutMs} \u7684\u6574\u6570`);
-        }
-        timeoutMs = num;
+        timeoutMs = parseTimeoutMs(raw.timeoutMs);
       }
       return {
         serverUrl,
@@ -7821,6 +7835,90 @@ var require_notification = __commonJS({
         ...defaultTags ? { defaultTags } : {},
         ...timeoutMs !== void 0 ? { timeoutMs } : {}
       };
+    }
+    function parseTimeoutMs(raw) {
+      const num = typeof raw === "number" ? raw : Number(raw);
+      if (!Number.isInteger(num) || num < exports2.NOTIFICATION_LIMITS.minTimeoutMs || num > exports2.NOTIFICATION_LIMITS.maxTimeoutMs) {
+        throw new NotificationProtocolError(`config.timeoutMs \u5FC5\u987B\u4E3A ${exports2.NOTIFICATION_LIMITS.minTimeoutMs} \u5230 ${exports2.NOTIFICATION_LIMITS.maxTimeoutMs} \u7684\u6574\u6570`);
+      }
+      return num;
+    }
+    function parseQqbotGroupOpenIds(value, field = "config.groupOpenIds") {
+      const list = Array.isArray(value) ? value : typeof value === "string" ? value.split(/[\r\n,]+/) : null;
+      if (!list) {
+        throw new NotificationProtocolError(`${field} \u5FC5\u987B\u4E3A\u5B57\u7B26\u4E32\u6570\u7EC4\u6216\u9017\u53F7/\u6362\u884C\u5206\u9694\u6587\u672C`);
+      }
+      const result = [];
+      for (const item of list) {
+        if (typeof item !== "string") {
+          throw new NotificationProtocolError(`${field} \u5143\u7D20\u5FC5\u987B\u4E3A\u5B57\u7B26\u4E32`);
+        }
+        const trimmed = item.trim();
+        if (!trimmed)
+          continue;
+        if (trimmed.length > exports2.NOTIFICATION_LIMITS.maxQqbotGroupOpenIdLength || !exports2.NOTIFICATION_LIMITS.qqbotIdPattern.test(trimmed)) {
+          throw new NotificationProtocolError(`${field} \u5305\u542B\u65E0\u6548\u7684\u7FA4 OpenID: ${trimmed}\uFF08\u4EC5\u652F\u6301 4\u2013128 \u4F4D\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u4E0B\u5212\u7EBF\u6216\u77ED\u6A2A\u7EBF\uFF09`);
+        }
+        if (!result.includes(trimmed)) {
+          result.push(trimmed);
+        }
+      }
+      if (result.length === 0) {
+        throw new NotificationProtocolError(`${field} \u81F3\u5C11\u9700\u8981 1 \u4E2A\u7FA4 OpenID`);
+      }
+      if (result.length > exports2.NOTIFICATION_LIMITS.maxQqbotGroupOpenIdsCount) {
+        throw new NotificationProtocolError(`${field} \u6700\u591A\u652F\u6301 ${exports2.NOTIFICATION_LIMITS.maxQqbotGroupOpenIdsCount} \u4E2A\u7FA4 OpenID`);
+      }
+      return result;
+    }
+    function parseQqbotChannelConfig(raw) {
+      if (!isPlainObject(raw)) {
+        throw new NotificationProtocolError("qqbot config \u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const appId = requireNonEmptyString(raw.appId, "config.appId", exports2.NOTIFICATION_LIMITS.maxQqbotAppIdLength);
+      if (!exports2.NOTIFICATION_LIMITS.qqbotIdPattern.test(appId)) {
+        throw new NotificationProtocolError("config.appId \u683C\u5F0F\u65E0\u6548\uFF08\u4EC5\u652F\u6301 4\u201364 \u4F4D\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u4E0B\u5212\u7EBF\u6216\u77ED\u6A2A\u7EBF\uFF09");
+      }
+      const groupOpenIds = parseQqbotGroupOpenIds(raw.groupOpenIds, "config.groupOpenIds");
+      let sandbox;
+      if (raw.sandbox !== void 0 && raw.sandbox !== null && raw.sandbox !== "") {
+        if (typeof raw.sandbox === "boolean") {
+          sandbox = raw.sandbox ? true : void 0;
+        } else if (raw.sandbox === "true" || raw.sandbox === "false") {
+          sandbox = raw.sandbox === "true" ? true : void 0;
+        } else {
+          throw new NotificationProtocolError("config.sandbox \u5FC5\u987B\u4E3A\u5E03\u5C14\u503C");
+        }
+      }
+      let timeoutMs;
+      if (raw.timeoutMs !== void 0 && raw.timeoutMs !== null && raw.timeoutMs !== "") {
+        timeoutMs = parseTimeoutMs(raw.timeoutMs);
+      }
+      return {
+        appId,
+        groupOpenIds,
+        ...sandbox ? { sandbox: true } : {},
+        ...timeoutMs !== void 0 ? { timeoutMs } : {}
+      };
+    }
+    function parseQqbotChannelSecret(raw, requirePresent) {
+      if (raw === null || raw === void 0) {
+        if (requirePresent) {
+          throw new NotificationProtocolError("QQBot \u6E20\u9053\u5FC5\u987B\u586B\u5199 secret.appSecret");
+        }
+        return null;
+      }
+      if (!isPlainObject(raw)) {
+        throw new NotificationProtocolError("secret \u5FC5\u987B\u4E3A\u5BF9\u8C61\u6216 null");
+      }
+      const appSecret = optionalString(raw.appSecret, "secret.appSecret", exports2.NOTIFICATION_LIMITS.maxSecretLength);
+      if (!appSecret) {
+        if (requirePresent) {
+          throw new NotificationProtocolError("QQBot \u6E20\u9053\u5FC5\u987B\u586B\u5199 secret.appSecret");
+        }
+        return null;
+      }
+      return { appSecret };
     }
     function parseNtfyChannelSecret(raw, authType, requirePresent) {
       if (raw === null) {
@@ -7871,8 +7969,16 @@ var require_notification = __commonJS({
       const enabled = raw.enabled === void 0 ? true : Boolean(raw.enabled);
       const isDefault = raw.isDefault === void 0 ? false : Boolean(raw.isDefault);
       const proxyId = raw.proxyId === void 0 || raw.proxyId === null || raw.proxyId === "" ? null : requireNonEmptyString(raw.proxyId, "proxyId", 128);
-      const config = parseNtfyChannelConfig(raw.config);
-      const secret = parseNtfyChannelSecret(raw.secret, config.authType, true);
+      let config;
+      let secret;
+      if (kind === "ntfy") {
+        const ntfyConfig = parseNtfyChannelConfig(raw.config);
+        config = ntfyConfig;
+        secret = parseNtfyChannelSecret(raw.secret, ntfyConfig.authType, true);
+      } else {
+        config = parseQqbotChannelConfig(raw.config);
+        secret = parseQqbotChannelSecret(raw.secret, true);
+      }
       return {
         slug,
         name,
@@ -7913,7 +8019,10 @@ var require_notification = __commonJS({
         out.proxyId = raw.proxyId === null || raw.proxyId === "" ? null : requireNonEmptyString(raw.proxyId, "proxyId", 128);
       }
       if (raw.config !== void 0) {
-        out.config = parseNtfyChannelConfig(raw.config);
+        if (!isPlainObject(raw.config)) {
+          throw new NotificationProtocolError("config \u5FC5\u987B\u4E3A\u5BF9\u8C61");
+        }
+        out.config = raw.config;
       }
       if (raw.secret !== void 0) {
         if (raw.secret === null) {
@@ -7924,12 +8033,14 @@ var require_notification = __commonJS({
           }
           const token = optionalString(raw.secret.token, "secret.token", exports2.NOTIFICATION_LIMITS.maxSecretLength);
           const password = optionalString(raw.secret.password, "secret.password", exports2.NOTIFICATION_LIMITS.maxSecretLength);
-          if (!token && !password) {
+          const appSecret = optionalString(raw.secret.appSecret, "secret.appSecret", exports2.NOTIFICATION_LIMITS.maxSecretLength);
+          if (!token && !password && !appSecret) {
             out.secret = null;
           } else {
             out.secret = {
               ...token ? { token } : {},
-              ...password ? { password } : {}
+              ...password ? { password } : {},
+              ...appSecret ? { appSecret } : {}
             };
           }
         }

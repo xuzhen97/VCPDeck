@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## [0.46.1] - 2026-12-27
+
+### Added
+
+- `@vcpdeck/shared`、`@vcpdeck/server`、`@vcpdeck/cli`、`@vcpdeck/frontend`（[`notification.ts`](packages/shared/src/notification.ts)、[`qqbot.provider.ts`](packages/server/src/notification/providers/qqbot.provider.ts)、[`notify-command.ts`](packages/cli/src/notify-command.ts)、[`notifications-panel.tsx`](packages/frontend/src/pages/notifications-panel.tsx)）：统一消息通知系统新增腾讯官方 QQBot 群主动推送渠道（`kind = "qqbot"`），支持配置 `appId`、`appSecret`（独立根密钥 AES-256-GCM 加密托管）与多群 `groupOpenIds`（单群/多群发统一支持，可选 `extras.groupOpenIds` 覆盖与正式/沙箱环境切换），内置 `bots.qq.com/app/getAppAccessToken` 缓存与 401 自动续期、40034105 开关指引及凭据脱敏；CLI `vcpdeck notify channel add|update|list`、驾驶台「设置 → 消息通知」面板与事件总线原生消费端同步适配。
+
 ## [0.46.0] - 2026-12-25
 
 ### Added

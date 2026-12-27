@@ -40,7 +40,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.46.0";
+    exports2.VERSION = "0.46.1";
   }
 });
 
@@ -7619,18 +7619,23 @@ var require_notification = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.NotificationProtocolError = exports2.NOTIFICATION_LIMITS = exports2.NOTIFICATION_ERROR_CODES = exports2.NOTIFICATION_LOG_STATUSES = exports2.NTFY_PRIORITIES = exports2.NTFY_AUTH_TYPES = exports2.NOTIFICATION_LEVELS = exports2.NOTIFICATION_CHANNEL_KINDS = void 0;
+    exports2.isNtfyChannelConfig = isNtfyChannelConfig2;
+    exports2.isQqbotChannelConfig = isQqbotChannelConfig2;
     exports2.parseNotificationSlug = parseNotificationSlug;
     exports2.parseNotificationChannelKind = parseNotificationChannelKind;
     exports2.parseNotificationLevel = parseNotificationLevel;
     exports2.mapNotificationLevelToNtfyPriority = mapNotificationLevelToNtfyPriority;
     exports2.parseNtfyChannelConfig = parseNtfyChannelConfig;
+    exports2.parseQqbotGroupOpenIds = parseQqbotGroupOpenIds2;
+    exports2.parseQqbotChannelConfig = parseQqbotChannelConfig;
+    exports2.parseQqbotChannelSecret = parseQqbotChannelSecret;
     exports2.parseNtfyChannelSecret = parseNtfyChannelSecret;
     exports2.parseNotificationChannelCreateInput = parseNotificationChannelCreateInput;
     exports2.parseNotificationChannelUpdateInput = parseNotificationChannelUpdateInput;
     exports2.parseSendNotificationInput = parseSendNotificationInput;
     exports2.parseNotificationTestInput = parseNotificationTestInput;
     exports2.redactNotificationText = redactNotificationText;
-    exports2.NOTIFICATION_CHANNEL_KINDS = ["ntfy"];
+    exports2.NOTIFICATION_CHANNEL_KINDS = ["ntfy", "qqbot"];
     exports2.NOTIFICATION_LEVELS = [
       "info",
       "warn",
@@ -7665,7 +7670,14 @@ var require_notification = __commonJS({
       maxTopicLength: 128,
       maxUsernameLength: 128,
       maxSecretLength: 1024,
+      maxQqbotAppIdLength: 64,
+      maxQqbotGroupOpenIdsCount: 50,
+      maxQqbotGroupOpenIdLength: 128,
+      qqbotIdPattern: /^[A-Za-z0-9_-]{4,128}$/,
       defaultNtfyServerUrl: "https://ntfy.sh",
+      defaultQqbotTokenUrl: "https://bots.qq.com/app/getAppAccessToken",
+      defaultQqbotApiBaseUrl: "https://api.sgroup.qq.com",
+      defaultQqbotSandboxApiBaseUrl: "https://sandbox.api.sgroup.qq.com",
       defaultTimeoutMs: 1e4,
       minTimeoutMs: 1e3,
       maxTimeoutMs: 6e4,
@@ -7679,6 +7691,12 @@ var require_notification = __commonJS({
       }
     };
     exports2.NotificationProtocolError = NotificationProtocolError;
+    function isNtfyChannelConfig2(config) {
+      return "topic" in config;
+    }
+    function isQqbotChannelConfig2(config) {
+      return "appId" in config && Array.isArray(config.groupOpenIds);
+    }
     function isPlainObject(value2) {
       return typeof value2 === "object" && value2 !== null && !Array.isArray(value2);
     }
@@ -7814,11 +7832,7 @@ var require_notification = __commonJS({
       const defaultTags = parseTags(raw.defaultTags, "config.defaultTags");
       let timeoutMs;
       if (raw.timeoutMs !== void 0 && raw.timeoutMs !== null && raw.timeoutMs !== "") {
-        const num = typeof raw.timeoutMs === "number" ? raw.timeoutMs : Number(raw.timeoutMs);
-        if (!Number.isInteger(num) || num < exports2.NOTIFICATION_LIMITS.minTimeoutMs || num > exports2.NOTIFICATION_LIMITS.maxTimeoutMs) {
-          throw new NotificationProtocolError(`config.timeoutMs \u5FC5\u987B\u4E3A ${exports2.NOTIFICATION_LIMITS.minTimeoutMs} \u5230 ${exports2.NOTIFICATION_LIMITS.maxTimeoutMs} \u7684\u6574\u6570`);
-        }
-        timeoutMs = num;
+        timeoutMs = parseTimeoutMs(raw.timeoutMs);
       }
       return {
         serverUrl,
@@ -7829,6 +7843,90 @@ var require_notification = __commonJS({
         ...defaultTags ? { defaultTags } : {},
         ...timeoutMs !== void 0 ? { timeoutMs } : {}
       };
+    }
+    function parseTimeoutMs(raw) {
+      const num = typeof raw === "number" ? raw : Number(raw);
+      if (!Number.isInteger(num) || num < exports2.NOTIFICATION_LIMITS.minTimeoutMs || num > exports2.NOTIFICATION_LIMITS.maxTimeoutMs) {
+        throw new NotificationProtocolError(`config.timeoutMs \u5FC5\u987B\u4E3A ${exports2.NOTIFICATION_LIMITS.minTimeoutMs} \u5230 ${exports2.NOTIFICATION_LIMITS.maxTimeoutMs} \u7684\u6574\u6570`);
+      }
+      return num;
+    }
+    function parseQqbotGroupOpenIds2(value2, field = "config.groupOpenIds") {
+      const list = Array.isArray(value2) ? value2 : typeof value2 === "string" ? value2.split(/[\r\n,]+/) : null;
+      if (!list) {
+        throw new NotificationProtocolError(`${field} \u5FC5\u987B\u4E3A\u5B57\u7B26\u4E32\u6570\u7EC4\u6216\u9017\u53F7/\u6362\u884C\u5206\u9694\u6587\u672C`);
+      }
+      const result = [];
+      for (const item of list) {
+        if (typeof item !== "string") {
+          throw new NotificationProtocolError(`${field} \u5143\u7D20\u5FC5\u987B\u4E3A\u5B57\u7B26\u4E32`);
+        }
+        const trimmed = item.trim();
+        if (!trimmed)
+          continue;
+        if (trimmed.length > exports2.NOTIFICATION_LIMITS.maxQqbotGroupOpenIdLength || !exports2.NOTIFICATION_LIMITS.qqbotIdPattern.test(trimmed)) {
+          throw new NotificationProtocolError(`${field} \u5305\u542B\u65E0\u6548\u7684\u7FA4 OpenID: ${trimmed}\uFF08\u4EC5\u652F\u6301 4\u2013128 \u4F4D\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u4E0B\u5212\u7EBF\u6216\u77ED\u6A2A\u7EBF\uFF09`);
+        }
+        if (!result.includes(trimmed)) {
+          result.push(trimmed);
+        }
+      }
+      if (result.length === 0) {
+        throw new NotificationProtocolError(`${field} \u81F3\u5C11\u9700\u8981 1 \u4E2A\u7FA4 OpenID`);
+      }
+      if (result.length > exports2.NOTIFICATION_LIMITS.maxQqbotGroupOpenIdsCount) {
+        throw new NotificationProtocolError(`${field} \u6700\u591A\u652F\u6301 ${exports2.NOTIFICATION_LIMITS.maxQqbotGroupOpenIdsCount} \u4E2A\u7FA4 OpenID`);
+      }
+      return result;
+    }
+    function parseQqbotChannelConfig(raw) {
+      if (!isPlainObject(raw)) {
+        throw new NotificationProtocolError("qqbot config \u5FC5\u987B\u4E3A\u5BF9\u8C61");
+      }
+      const appId = requireNonEmptyString(raw.appId, "config.appId", exports2.NOTIFICATION_LIMITS.maxQqbotAppIdLength);
+      if (!exports2.NOTIFICATION_LIMITS.qqbotIdPattern.test(appId)) {
+        throw new NotificationProtocolError("config.appId \u683C\u5F0F\u65E0\u6548\uFF08\u4EC5\u652F\u6301 4\u201364 \u4F4D\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u4E0B\u5212\u7EBF\u6216\u77ED\u6A2A\u7EBF\uFF09");
+      }
+      const groupOpenIds = parseQqbotGroupOpenIds2(raw.groupOpenIds, "config.groupOpenIds");
+      let sandbox;
+      if (raw.sandbox !== void 0 && raw.sandbox !== null && raw.sandbox !== "") {
+        if (typeof raw.sandbox === "boolean") {
+          sandbox = raw.sandbox ? true : void 0;
+        } else if (raw.sandbox === "true" || raw.sandbox === "false") {
+          sandbox = raw.sandbox === "true" ? true : void 0;
+        } else {
+          throw new NotificationProtocolError("config.sandbox \u5FC5\u987B\u4E3A\u5E03\u5C14\u503C");
+        }
+      }
+      let timeoutMs;
+      if (raw.timeoutMs !== void 0 && raw.timeoutMs !== null && raw.timeoutMs !== "") {
+        timeoutMs = parseTimeoutMs(raw.timeoutMs);
+      }
+      return {
+        appId,
+        groupOpenIds,
+        ...sandbox ? { sandbox: true } : {},
+        ...timeoutMs !== void 0 ? { timeoutMs } : {}
+      };
+    }
+    function parseQqbotChannelSecret(raw, requirePresent) {
+      if (raw === null || raw === void 0) {
+        if (requirePresent) {
+          throw new NotificationProtocolError("QQBot \u6E20\u9053\u5FC5\u987B\u586B\u5199 secret.appSecret");
+        }
+        return null;
+      }
+      if (!isPlainObject(raw)) {
+        throw new NotificationProtocolError("secret \u5FC5\u987B\u4E3A\u5BF9\u8C61\u6216 null");
+      }
+      const appSecret = optionalString(raw.appSecret, "secret.appSecret", exports2.NOTIFICATION_LIMITS.maxSecretLength);
+      if (!appSecret) {
+        if (requirePresent) {
+          throw new NotificationProtocolError("QQBot \u6E20\u9053\u5FC5\u987B\u586B\u5199 secret.appSecret");
+        }
+        return null;
+      }
+      return { appSecret };
     }
     function parseNtfyChannelSecret(raw, authType, requirePresent) {
       if (raw === null) {
@@ -7879,8 +7977,16 @@ var require_notification = __commonJS({
       const enabled = raw.enabled === void 0 ? true : Boolean(raw.enabled);
       const isDefault = raw.isDefault === void 0 ? false : Boolean(raw.isDefault);
       const proxyId = raw.proxyId === void 0 || raw.proxyId === null || raw.proxyId === "" ? null : requireNonEmptyString(raw.proxyId, "proxyId", 128);
-      const config = parseNtfyChannelConfig(raw.config);
-      const secret = parseNtfyChannelSecret(raw.secret, config.authType, true);
+      let config;
+      let secret;
+      if (kind === "ntfy") {
+        const ntfyConfig = parseNtfyChannelConfig(raw.config);
+        config = ntfyConfig;
+        secret = parseNtfyChannelSecret(raw.secret, ntfyConfig.authType, true);
+      } else {
+        config = parseQqbotChannelConfig(raw.config);
+        secret = parseQqbotChannelSecret(raw.secret, true);
+      }
       return {
         slug,
         name,
@@ -7921,7 +8027,10 @@ var require_notification = __commonJS({
         out.proxyId = raw.proxyId === null || raw.proxyId === "" ? null : requireNonEmptyString(raw.proxyId, "proxyId", 128);
       }
       if (raw.config !== void 0) {
-        out.config = parseNtfyChannelConfig(raw.config);
+        if (!isPlainObject(raw.config)) {
+          throw new NotificationProtocolError("config \u5FC5\u987B\u4E3A\u5BF9\u8C61");
+        }
+        out.config = raw.config;
       }
       if (raw.secret !== void 0) {
         if (raw.secret === null) {
@@ -7932,12 +8041,14 @@ var require_notification = __commonJS({
           }
           const token = optionalString(raw.secret.token, "secret.token", exports2.NOTIFICATION_LIMITS.maxSecretLength);
           const password = optionalString(raw.secret.password, "secret.password", exports2.NOTIFICATION_LIMITS.maxSecretLength);
-          if (!token && !password) {
+          const appSecret = optionalString(raw.secret.appSecret, "secret.appSecret", exports2.NOTIFICATION_LIMITS.maxSecretLength);
+          if (!token && !password && !appSecret) {
             out.secret = null;
           } else {
             out.secret = {
               ...token ? { token } : {},
-              ...password ? { password } : {}
+              ...password ? { password } : {},
+              ...appSecret ? { appSecret } : {}
             };
           }
         }
@@ -26888,7 +26999,8 @@ function notifyUsage() {
     "  vcpdeck notify channel list [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
     "  vcpdeck notify channel get <slug|id> [--env=<name>] [--json]",
     "  vcpdeck notify channel add --slug=<slug> --name=<name> --topic=<topic> [--kind=ntfy] [--server-url=<url>] [--auth=none|bearer|basic] [--username=<user>] [--token=<tok>] [--password=<pwd>] [--priority=1..5] [--tags=a,b] [--proxy=<id|slug>] [--default] [--disabled] [--description=<text>] [--env=<name>] [--json]",
-    "  vcpdeck notify channel update <slug|id> [--name=<name>] [--description=<text>] [--server-url=<url>] [--topic=<topic>] [--auth=none|bearer|basic] [--username=<user>] [--token=<tok>] [--password=<pwd>] [--clear-secret] [--priority=1..5] [--tags=a,b] [--proxy=<id|slug>] [--clear-proxy] [--default|--no-default] [--enable|--disable] [--env=<name>] [--json]",
+    "  vcpdeck notify channel add --kind=qqbot --slug=<slug> --name=<name> --app-id=<id> --app-secret=<secret> --group-open-ids=<id1,id2> [--sandbox] [--timeout=<ms>] [--proxy=<id|slug>] [--default] [--disabled] [--description=<text>] [--env=<name>] [--json]",
+    "  vcpdeck notify channel update <slug|id> [--name=<name>] [--description=<text>] [--server-url=<url>] [--topic=<topic>] [--auth=none|bearer|basic] [--username=<user>] [--token=<tok>] [--password=<pwd>] [--priority=1..5] [--tags=a,b] [--app-id=<id>] [--app-secret=<secret>] [--group-open-ids=<id1,id2>] [--sandbox|--no-sandbox] [--timeout=<ms>] [--clear-secret] [--proxy=<id|slug>] [--clear-proxy] [--default|--no-default] [--enable|--disable] [--env=<name>] [--json]",
     "  vcpdeck notify channel delete <slug|id> [--env=<name>] [--json]",
     "  vcpdeck notify channel test <slug|id> [--title=<text>] [--body=<text>] [--env=<name>] [--json]",
     "  vcpdeck notify logs [--channel=<slug|id>] [--status=sent|failed] [--source=<src>] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]"
@@ -26948,6 +27060,10 @@ function parseNotifyArgs(args) {
       "password",
       "priority",
       "timeout",
+      "app-id",
+      "app-secret",
+      "group-open-ids",
+      "groups",
       "proxy",
       "status",
       "source",
@@ -26957,6 +27073,8 @@ function parseNotifyArgs(args) {
     boolean: [
       "json",
       "markdown",
+      "sandbox",
+      "no-sandbox",
       "default",
       "no-default",
       "enable",
@@ -27077,16 +27195,20 @@ async function runNotifyCommand(subcommand, rest, context = {}) {
         log("\u6682\u65E0\u901A\u77E5\u6E20\u9053\u3002");
         return;
       }
-      log(formatTable3(res.items.map((c) => ({
-        slug: c.slug,
-        name: c.name,
-        kind: c.kind,
-        default: c.isDefault ? "yes" : "no",
-        enabled: c.enabled ? "yes" : "no",
-        auth: c.config.authType,
-        topic: c.config.topic,
-        test: c.lastTestOk === null ? "-" : c.lastTestOk ? "ok" : `fail(${c.lastTestError ?? ""})`
-      })), ["slug", "name", "kind", "default", "enabled", "auth", "topic", "test"]));
+      log(formatTable3(res.items.map((c) => {
+        const auth = (0, import_shared18.isNtfyChannelConfig)(c.config) ? c.config.authType : "access_token";
+        const target = (0, import_shared18.isNtfyChannelConfig)(c.config) ? c.config.topic : (0, import_shared18.isQqbotChannelConfig)(c.config) ? `app=${c.config.appId} (${c.config.groupOpenIds.length}\u7FA4)` : "-";
+        return {
+          slug: c.slug,
+          name: c.name,
+          kind: c.kind,
+          default: c.isDefault ? "yes" : "no",
+          enabled: c.enabled ? "yes" : "no",
+          auth,
+          target,
+          test: c.lastTestOk === null ? "-" : c.lastTestOk ? "ok" : `fail(${c.lastTestError ?? ""})`
+        };
+      }), ["slug", "name", "kind", "default", "enabled", "auth", "target", "test"]));
       return;
     }
     if (action === "get") {
@@ -27100,34 +27222,64 @@ async function runNotifyCommand(subcommand, rest, context = {}) {
     if (action === "add") {
       const slug = stringOption(parsed.options, "slug");
       const name = stringOption(parsed.options, "name") ?? slug;
-      const topic = stringOption(parsed.options, "topic");
       if (!slug)
         throw new Error("\u7F3A\u5C11 --slug");
       if (!name)
         throw new Error("\u7F3A\u5C11 --name");
-      if (!topic)
-        throw new Error("\u7F3A\u5C11 --topic");
-      const kind = stringOption(parsed.options, "kind") ?? "ntfy";
-      const authRaw = stringOption(parsed.options, "auth") ?? "none";
-      if (!import_shared18.NTFY_AUTH_TYPES.includes(authRaw)) {
-        throw new Error(`\u65E0\u6548 --auth: ${authRaw}`);
+      const kindRaw = stringOption(parsed.options, "kind") ?? "ntfy";
+      if (!import_shared18.NOTIFICATION_CHANNEL_KINDS.includes(kindRaw)) {
+        throw new Error(`\u4E0D\u652F\u6301\u7684 --kind: ${kindRaw}\uFF08\u53EF\u9009: ${import_shared18.NOTIFICATION_CHANNEL_KINDS.join(", ")}\uFF09`);
       }
-      const priorityRaw = parseOptionalInt(stringOption(parsed.options, "priority"), "--priority");
+      const kind = kindRaw;
       const timeoutRaw = parseOptionalInt(stringOption(parsed.options, "timeout"), "--timeout");
-      const tagsRaw = stringOption(parsed.options, "tags");
-      const defaultTags = tagsRaw ? tagsRaw.split(",").map((t) => t.trim()).filter(Boolean) : void 0;
-      const config = {
-        serverUrl: stringOption(parsed.options, "server-url") ?? "https://ntfy.sh",
-        topic,
-        authType: authRaw,
-        username: stringOption(parsed.options, "username"),
-        defaultPriority: priorityRaw,
-        defaultTags,
-        timeoutMs: timeoutRaw
-      };
-      const token = stringOption(parsed.options, "token");
-      const password = stringOption(parsed.options, "password");
-      const secret = authRaw === "bearer" ? { token } : authRaw === "basic" ? { password } : null;
+      let config;
+      let secret;
+      if (kind === "qqbot") {
+        const appId = stringOption(parsed.options, "app-id");
+        const appSecret = stringOption(parsed.options, "app-secret");
+        const groupsRaw = stringOption(parsed.options, "group-open-ids") ?? stringOption(parsed.options, "groups");
+        if (!appId)
+          throw new Error("QQBot \u6E20\u9053\u7F3A\u5C11 --app-id");
+        if (!appSecret)
+          throw new Error("QQBot \u6E20\u9053\u7F3A\u5C11 --app-secret");
+        if (!groupsRaw) {
+          throw new Error("QQBot \u6E20\u9053\u7F3A\u5C11 --group-open-ids=<id1,id2>");
+        }
+        const qqConfig = {
+          appId,
+          groupOpenIds: (0, import_shared18.parseQqbotGroupOpenIds)(groupsRaw, "--group-open-ids"),
+          ...parsed.options.sandbox === true ? { sandbox: true } : {},
+          ...timeoutRaw !== void 0 ? { timeoutMs: timeoutRaw } : {}
+        };
+        const qqSecret = { appSecret };
+        config = qqConfig;
+        secret = qqSecret;
+      } else {
+        const topic = stringOption(parsed.options, "topic");
+        if (!topic)
+          throw new Error("\u7F3A\u5C11 --topic");
+        const authRaw = stringOption(parsed.options, "auth") ?? "none";
+        if (!import_shared18.NTFY_AUTH_TYPES.includes(authRaw)) {
+          throw new Error(`\u65E0\u6548 --auth: ${authRaw}`);
+        }
+        const priorityRaw = parseOptionalInt(stringOption(parsed.options, "priority"), "--priority");
+        const tagsRaw = stringOption(parsed.options, "tags");
+        const defaultTags = tagsRaw ? tagsRaw.split(",").map((t) => t.trim()).filter(Boolean) : void 0;
+        const ntfyConfig = {
+          serverUrl: stringOption(parsed.options, "server-url") ?? "https://ntfy.sh",
+          topic,
+          authType: authRaw,
+          username: stringOption(parsed.options, "username"),
+          defaultPriority: priorityRaw,
+          defaultTags,
+          timeoutMs: timeoutRaw
+        };
+        const token = stringOption(parsed.options, "token");
+        const password = stringOption(parsed.options, "password");
+        const ntfySecret = authRaw === "bearer" ? { token } : authRaw === "basic" ? { password } : null;
+        config = ntfyConfig;
+        secret = ntfySecret;
+      }
       const created = await client.notifications.createChannel({
         slug,
         name,
@@ -27151,28 +27303,50 @@ async function runNotifyCommand(subcommand, rest, context = {}) {
       if (!target)
         throw new Error("\u7F3A\u5C11\u6E20\u9053 <slug|id>");
       const existing = await client.notifications.getChannel(target);
-      const hasConfigChanges = parsed.options["server-url"] !== void 0 || parsed.options.topic !== void 0 || parsed.options.auth !== void 0 || parsed.options.username !== void 0 || parsed.options.priority !== void 0 || parsed.options.tags !== void 0 || parsed.options.timeout !== void 0;
       let nextConfig;
-      if (hasConfigChanges) {
-        const tagsRaw = stringOption(parsed.options, "tags");
-        nextConfig = {
-          serverUrl: stringOption(parsed.options, "server-url") ?? existing.config.serverUrl,
-          topic: stringOption(parsed.options, "topic") ?? existing.config.topic,
-          authType: stringOption(parsed.options, "auth") ?? existing.config.authType,
-          username: stringOption(parsed.options, "username") ?? existing.config.username,
-          defaultPriority: parseOptionalInt(stringOption(parsed.options, "priority"), "--priority") ?? existing.config.defaultPriority,
-          defaultTags: tagsRaw ? tagsRaw.split(",").map((t) => t.trim()).filter(Boolean) : existing.config.defaultTags,
-          timeoutMs: parseOptionalInt(stringOption(parsed.options, "timeout"), "--timeout") ?? existing.config.timeoutMs
-        };
-      }
       let nextSecret;
-      if (parsed.options["clear-secret"] === true) {
-        nextSecret = null;
-      } else if (parsed.options.token !== void 0 || parsed.options.password !== void 0) {
-        nextSecret = {
-          ...stringOption(parsed.options, "token") ? { token: stringOption(parsed.options, "token") } : {},
-          ...stringOption(parsed.options, "password") ? { password: stringOption(parsed.options, "password") } : {}
-        };
+      if (existing.kind === "qqbot" && (0, import_shared18.isQqbotChannelConfig)(existing.config)) {
+        const groupsRaw = stringOption(parsed.options, "group-open-ids") ?? stringOption(parsed.options, "groups");
+        const hasQqConfigChanges = parsed.options["app-id"] !== void 0 || groupsRaw !== void 0 || parsed.options.sandbox === true || parsed.options["no-sandbox"] === true || parsed.options.timeout !== void 0;
+        if (hasQqConfigChanges) {
+          const sandbox = parsed.options.sandbox === true ? true : parsed.options["no-sandbox"] === true ? void 0 : existing.config.sandbox;
+          nextConfig = {
+            appId: stringOption(parsed.options, "app-id") ?? existing.config.appId,
+            groupOpenIds: groupsRaw ? (0, import_shared18.parseQqbotGroupOpenIds)(groupsRaw, "--group-open-ids") : existing.config.groupOpenIds,
+            ...sandbox ? { sandbox: true } : {},
+            timeoutMs: parseOptionalInt(stringOption(parsed.options, "timeout"), "--timeout") ?? existing.config.timeoutMs
+          };
+        }
+        if (parsed.options["clear-secret"] === true) {
+          nextSecret = null;
+        } else if (parsed.options["app-secret"] !== void 0) {
+          const appSecret = stringOption(parsed.options, "app-secret");
+          if (appSecret) {
+            nextSecret = { appSecret };
+          }
+        }
+      } else if ((0, import_shared18.isNtfyChannelConfig)(existing.config)) {
+        const hasConfigChanges = parsed.options["server-url"] !== void 0 || parsed.options.topic !== void 0 || parsed.options.auth !== void 0 || parsed.options.username !== void 0 || parsed.options.priority !== void 0 || parsed.options.tags !== void 0 || parsed.options.timeout !== void 0;
+        if (hasConfigChanges) {
+          const tagsRaw = stringOption(parsed.options, "tags");
+          nextConfig = {
+            serverUrl: stringOption(parsed.options, "server-url") ?? existing.config.serverUrl,
+            topic: stringOption(parsed.options, "topic") ?? existing.config.topic,
+            authType: stringOption(parsed.options, "auth") ?? existing.config.authType,
+            username: stringOption(parsed.options, "username") ?? existing.config.username,
+            defaultPriority: parseOptionalInt(stringOption(parsed.options, "priority"), "--priority") ?? existing.config.defaultPriority,
+            defaultTags: tagsRaw ? tagsRaw.split(",").map((t) => t.trim()).filter(Boolean) : existing.config.defaultTags,
+            timeoutMs: parseOptionalInt(stringOption(parsed.options, "timeout"), "--timeout") ?? existing.config.timeoutMs
+          };
+        }
+        if (parsed.options["clear-secret"] === true) {
+          nextSecret = null;
+        } else if (parsed.options.token !== void 0 || parsed.options.password !== void 0) {
+          nextSecret = {
+            ...stringOption(parsed.options, "token") ? { token: stringOption(parsed.options, "token") } : {},
+            ...stringOption(parsed.options, "password") ? { password: stringOption(parsed.options, "password") } : {}
+          };
+        }
       }
       const updated = await client.notifications.updateChannel(target, {
         name: stringOption(parsed.options, "name"),
