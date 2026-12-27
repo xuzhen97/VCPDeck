@@ -6,11 +6,12 @@ import {
 	HardDrive,
 	MemoryStick,
 	MonitorCog,
+	Network,
 	Package,
 	TriangleAlert,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { NavLink, Navigate, useParams } from "react-router-dom";
+import { Link, NavLink, Navigate, useParams } from "react-router-dom";
 import { useSdk } from "@/api/context";
 import { useResource } from "@/api/hooks/use-resource";
 import { ErrorState, LoadingState } from "@/components/async-state";
@@ -21,20 +22,57 @@ import { StatusChip } from "@/components/status-chip";
 import { MACHINE_TABS as tabs, capabilitiesLabel } from "@/lib/utils";
 import { ExecutePanel } from "@/pages/execute-panel";
 import { FilesPanel } from "@/pages/files-panel";
-import { FrpPanel } from "@/pages/frp-panel";
 import { JobsPage } from "@/pages/jobs-page";
-import { MachineAnnotationsPanel } from "./machine-annotations-panel";
+import {
+	MachineAnnotationsPanel,
+	publicAddressText,
+} from "./machine-annotations-panel";
 import { MachineFeaturesPanel } from "./machine-features-panel";
-import { MachineTailnetPanel } from "./machine-tailnet-panel";
+import { MachineNetworkPanel } from "./machine-network-panel";
 import { MachineProjectForgePanel } from "./machine-projectforge-panel";
 import { TerminalPanel } from "@/pages/terminal-panel";
+
+function mergeClientSnapshot(
+	base: ClientInfo | null,
+	override: ClientInfo | null,
+): ClientInfo | null {
+	if (!base) return null;
+	if (!override || override.clientId !== base.clientId) return base;
+	const overrideTime = override.annotations?.updatedAt;
+	const baseTime = base.annotations?.updatedAt;
+	if (overrideTime && (!baseTime || overrideTime > baseTime)) {
+		return { ...base, annotations: override.annotations };
+	}
+	return base;
+}
 
 export function MachineWorkspace() {
 	const sdk = useSdk();
 	const { clientId = "", tab } = useParams();
+	const [clientOverride, setClientOverride] = useState<ClientInfo | null>(null);
 	const load = useCallback(
-		(signal: AbortSignal) => sdk.clients.list(signal),
-		[sdk],
+		async (signal: AbortSignal) => {
+			const onlineClients = await sdk.clients.list(signal);
+			const onlineMatched =
+				onlineClients.find((item) => item.clientId === clientId) ?? null;
+			if (onlineMatched) {
+				return { online: onlineMatched, offline: null as ClientInfo | null };
+			}
+			try {
+				const offlineClients = await sdk.clients.list({
+					status: "offline",
+					signal,
+				});
+				const offlineMatched =
+					offlineClients.find(
+						(item) => item.clientId === clientId && !item.online,
+					) ?? null;
+				return { online: null as ClientInfo | null, offline: offlineMatched };
+			} catch {
+				return { online: null as ClientInfo | null, offline: null as ClientInfo | null };
+			}
+		},
+		[sdk, clientId],
 	);
 	const resource = useResource(load);
 	const { reload } = resource;
@@ -53,7 +91,11 @@ export function MachineWorkspace() {
 	if (resource.loading) return <LoadingState label="正在加载机器…" />;
 	if (resource.error)
 		return <ErrorState message="无法加载机器" onRetry={resource.reload} />;
-	const client = resource.data?.find((item) => item.clientId === clientId);
+	const client = mergeClientSnapshot(resource.data?.online ?? null, clientOverride);
+	const offlineClient = mergeClientSnapshot(
+		resource.data?.offline ?? null,
+		clientOverride,
+	);
 	if (!client)
 		return (
 			<div className="space-y-4">
@@ -61,18 +103,43 @@ export function MachineWorkspace() {
 					<CardContent className="py-8 text-center">
 						<h1 className="font-semibold">机器当前不在线</h1>
 						<p className="mt-2 text-sm text-muted-foreground">
-							下方的 Tailnet 与 V工程投影摘要来自 Server 持久化记录。
+							下方的网络观测与 V工程投影摘要来自 Server 持久化记录。
 						</p>
 					</CardContent>
 				</Card>
+				{offlineClient && (
+					<MachineAnnotationsPanel
+						client={offlineClient}
+						mode="notes"
+						onUpdated={setClientOverride}
+					/>
+				)}
 				<MachineProjectForgePanel clientId={clientId} />
-				<MachineTailnetPanel clientId={clientId} />
+				<MachineNetworkPanel
+					client={offlineClient}
+					clientId={clientId}
+					onAnnotationsUpdated={setClientOverride}
+				/>
 			</div>
 		);
-	return <Workspace client={client} tab={tab} />;
+	return (
+		<Workspace
+			client={client}
+			tab={tab}
+			onAnnotationsUpdated={setClientOverride}
+		/>
+	);
 }
 
-function Workspace({ client, tab }: { client: ClientInfo; tab: string }) {
+function Workspace({
+	client,
+	tab,
+	onAnnotationsUpdated,
+}: {
+	client: ClientInfo;
+	tab: string;
+	onAnnotationsUpdated: (updated: ClientInfo) => void;
+}) {
 	const sdk = useSdk();
 	const base = `/machines/${encodeURIComponent(client.clientId)}`;
 	// 名称编辑：双击标题进入编辑态，Enter/失焦保存，Esc 取消
@@ -241,14 +308,25 @@ function Workspace({ client, tab }: { client: ClientInfo; tab: string }) {
 				data-testid="machine-workspace-content"
 				className={`min-h-0 flex-1 ${tab === "files" || tab === "terminal" ? "overflow-hidden" : "overflow-y-auto pr-1"}`}
 			>
-				{tab === "overview" && <Overview client={client} />}
+				{tab === "overview" && (
+					<Overview
+						client={client}
+						onAnnotationsUpdated={onAnnotationsUpdated}
+					/>
+				)}
 				{tab === "execute" && <ExecutePanel clientId={client.clientId} />}
 				{tab === "files" && (
 					<FilesPanel clientId={client.clientId} client={client} />
 				)}
-				{tab === "frp" && <FrpPanel clientId={client.clientId} />}
-				{tab === "tailnet" && (
-					<MachineTailnetPanel clientId={client.clientId} />
+				{(tab === "frp" || tab === "tailnet") && (
+					<Navigate to={`${base}/network`} replace />
+				)}
+				{tab === "network" && (
+					<MachineNetworkPanel
+						client={client}
+						clientId={client.clientId}
+						onAnnotationsUpdated={onAnnotationsUpdated}
+					/>
 				)}
 				{tab === "jobs" && <JobsPage clientId={client.clientId} />}
 				{tab === "terminal" && <TerminalPanel clientId={client.clientId} />}
@@ -264,6 +342,7 @@ function Workspace({ client, tab }: { client: ClientInfo; tab: string }) {
 					"files",
 					"frp",
 					"tailnet",
+					"network",
 					"jobs",
 					"terminal",
 					"features",
@@ -292,7 +371,14 @@ const fmt = (v: number | undefined) => {
 			: v + " MB";
 };
 
-function Overview({ client }: { client: ClientInfo }) {
+function Overview({
+	client,
+	onAnnotationsUpdated,
+}: {
+	client: ClientInfo;
+	onAnnotationsUpdated: (updated: ClientInfo) => void;
+}) {
+	const networkSummary = publicAddressText(client.annotations);
 	return (
 		<div className="space-y-4">
 			<div className="grid gap-4 lg:grid-cols-3">
@@ -313,7 +399,7 @@ function Overview({ client }: { client: ClientInfo }) {
 			<Card>
 				<CardContent
 					data-testid="system-information"
-					className="grid gap-4 pt-6 sm:grid-cols-3"
+					className="grid gap-4 pt-6 sm:grid-cols-2 lg:grid-cols-4"
 				>
 					<SystemField
 						label="操作系统"
@@ -334,9 +420,32 @@ function Overview({ client }: { client: ClientInfo }) {
 								: "未知"
 						}
 					/>
+					<div className="flex items-center gap-3">
+						<span className="shrink-0 text-primary">
+							<Network className="size-4" />
+						</span>
+						<div className="min-w-0">
+							<p className="text-xs text-muted-foreground">网络速览</p>
+							<div className="flex items-center gap-2 text-sm">
+								<span className="truncate font-medium" title={networkSummary}>
+									{networkSummary}
+								</span>
+								<Link
+									to={`/machines/${encodeURIComponent(client.clientId)}/network`}
+									className="shrink-0 text-xs font-medium text-primary hover:underline"
+								>
+									前往网络
+								</Link>
+							</div>
+						</div>
+					</div>
 				</CardContent>
 			</Card>
-			<MachineAnnotationsPanel client={client} />
+			<MachineAnnotationsPanel
+				client={client}
+				mode="notes"
+				onUpdated={onAnnotationsUpdated}
+			/>
 		</div>
 	);
 }

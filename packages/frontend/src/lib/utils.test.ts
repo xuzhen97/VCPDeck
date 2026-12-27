@@ -27,13 +27,17 @@ describe("MACHINE_TABS", () => {
 		expect(MACHINE_TABS.map(([key]) => key)).not.toContain("desktop");
 	});
 
+	it("不再包含已并入网络 Tab 的独立映射与 Tailnet 入口", () => {
+		expect(MACHINE_TABS.map(([key]) => key)).not.toContain("frp");
+		expect(MACHINE_TABS.map(([key]) => key)).not.toContain("tailnet");
+	});
+
 	it("保留其余机器工作区 tab 与顺序", () => {
 		expect(MACHINE_TABS.map(([key]) => key)).toEqual([
 			"overview",
 			"execute",
 			"files",
-			"frp",
-			"tailnet",
+			"network",
 			"jobs",
 			"terminal",
 			"features",

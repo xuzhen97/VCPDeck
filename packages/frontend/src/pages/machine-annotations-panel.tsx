@@ -36,7 +36,9 @@ function addressMode(annotations: ClientAnnotations | undefined): AddressMode {
 	return empty ? "none" : "yes";
 }
 
-function publicAddressText(annotations: ClientAnnotations | undefined): string {
+export function publicAddressText(
+	annotations: ClientAnnotations | undefined,
+): string {
 	if (!annotations) return "未补充";
 	const publicAddress = annotations.publicAddress;
 	if (publicAddress === null) return "未声明";
@@ -57,8 +59,50 @@ function trimOrNull(value: string): string | null {
 	return trimmed.length === 0 ? null : trimmed;
 }
 
+export type AnnotationsPanelMode = "all" | "notes" | "publicAddress";
+
+const PANEL_META: Record<
+	AnnotationsPanelMode,
+	{
+		title: string;
+		subtitle: string;
+		dialogTitle: string;
+		dialogDescription: string;
+	}
+> = {
+	all: {
+		title: "公网与注解",
+		subtitle: "操作者声明，未自动验证；不要填写密码、密钥或令牌。",
+		dialogTitle: "编辑公网与注解",
+		dialogDescription:
+			"这些内容由操作者维护，不会随 Client 重连被覆盖；未验证可达性。",
+	},
+	notes: {
+		title: "备注",
+		subtitle: "操作者维护，不会随 Client 重连被覆盖；不要填写密码、密钥或令牌。",
+		dialogTitle: "编辑备注",
+		dialogDescription:
+			"这些内容由操作者维护，不会随 Client 重连被覆盖；不要填写密码或密钥。",
+	},
+	publicAddress: {
+		title: "公网地址",
+		subtitle: "操作者声明，未自动验证可达性；不与 Tailnet 或 FRP 映射混同。",
+		dialogTitle: "编辑公网地址",
+		dialogDescription:
+			"这些内容由操作者声明，不会随 Client 重连被覆盖；未验证可达性。",
+	},
+};
+
 /** 机器详情页的公网地址与操作者备注（ADR-0055）。 */
-export function MachineAnnotationsPanel({ client }: { client: ClientInfo }) {
+export function MachineAnnotationsPanel({
+	client,
+	mode = "all",
+	onUpdated,
+}: {
+	client: ClientInfo;
+	mode?: AnnotationsPanelMode;
+	onUpdated?: (updated: ClientInfo) => void;
+}) {
 	const sdk = useSdk();
 	const [annotations, setAnnotations] = useState<ClientAnnotations | undefined>(
 		client.annotations,
@@ -66,6 +110,7 @@ export function MachineAnnotationsPanel({ client }: { client: ClientInfo }) {
 	const [open, setOpen] = useState(false);
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const meta = PANEL_META[mode];
 
 	// Server 是注解权威；父级 10s 轮询刷新后同步展示。
 	useEffect(() => {
@@ -81,6 +126,7 @@ export function MachineAnnotationsPanel({ client }: { client: ClientInfo }) {
 				input,
 			);
 			setAnnotations(updated.annotations);
+			onUpdated?.(updated);
 			setOpen(false);
 		} catch (cause) {
 			setError(
@@ -102,10 +148,8 @@ export function MachineAnnotationsPanel({ client }: { client: ClientInfo }) {
 		<Card>
 			<CardHeader className="flex flex-row items-start justify-between gap-4 pb-4">
 				<div>
-					<CardTitle>公网与注解</CardTitle>
-					<p className="mt-1 text-sm text-muted-foreground">
-						操作者声明，未自动验证；不要填写密码、密钥或令牌。
-					</p>
+					<CardTitle>{meta.title}</CardTitle>
+					<p className="mt-1 text-sm text-muted-foreground">{meta.subtitle}</p>
 				</div>
 				<Button
 					type="button"
@@ -118,23 +162,31 @@ export function MachineAnnotationsPanel({ client }: { client: ClientInfo }) {
 				</Button>
 			</CardHeader>
 			<CardContent className="space-y-3 text-sm">
-				<div className="flex flex-wrap items-baseline gap-2">
-					<span className="text-muted-foreground">公网地址</span>
-					<span data-testid="machine-public-address">
-						{publicAddressText(annotations)}
-					</span>
-				</div>
-				<div>
-					<span className="text-muted-foreground">备注</span>
-					<p className="mt-1 whitespace-pre-wrap">
-						{annotations?.notes ?? "未填写"}
-					</p>
-				</div>
+				{mode !== "notes" && (
+					<div className="flex flex-wrap items-baseline gap-2">
+						<span className="text-muted-foreground">公网地址</span>
+						<span data-testid="machine-public-address">
+							{publicAddressText(annotations)}
+						</span>
+					</div>
+				)}
+				{mode !== "publicAddress" && (
+					<div>
+						{mode === "all" && (
+							<span className="text-muted-foreground">备注</span>
+						)}
+						<p
+							data-testid="machine-notes"
+							className={`${mode === "all" ? "mt-1 " : ""}whitespace-pre-wrap`}
+						>
+							{annotations?.notes ?? "未填写"}
+						</p>
+					</div>
+				)}
 				{annotations && (
 					<p className="text-xs text-muted-foreground">
-						更新于{" "}
-						{new Date(annotations.updatedAt).toLocaleString()} ·
-						声明值不代表端口可达
+						更新于 {new Date(annotations.updatedAt).toLocaleString()}
+						{mode !== "notes" ? " · 声明值不代表端口可达" : ""}
 					</p>
 				)}
 			</CardContent>
@@ -146,11 +198,11 @@ export function MachineAnnotationsPanel({ client }: { client: ClientInfo }) {
 				}}
 			>
 				<DialogContent className="max-h-[85vh] overflow-y-auto">
-					<DialogTitle>编辑公网与注解</DialogTitle>
-					<DialogDescription>
-						这些内容由操作者维护，不会随 Client 重连被覆盖；未验证可达性。
-					</DialogDescription>
+					<DialogTitle>{meta.dialogTitle}</DialogTitle>
+					<DialogDescription>{meta.dialogDescription}</DialogDescription>
 					<AnnotationsForm
+						key={`${mode}:${annotations?.updatedAt ?? "empty"}:${open}`}
+						mode={mode}
 						initial={annotations}
 						saving={saving}
 						error={error}
@@ -164,19 +216,23 @@ export function MachineAnnotationsPanel({ client }: { client: ClientInfo }) {
 }
 
 function AnnotationsForm({
+	mode: panelMode,
 	initial,
 	saving,
 	error,
 	onCancel,
 	onSave,
 }: {
+	mode: AnnotationsPanelMode;
 	initial: ClientAnnotations | undefined;
 	saving: boolean;
 	error: string | null;
 	onCancel: () => void;
 	onSave: (input: ClientAnnotationsInput) => void;
 }) {
-	const [mode, setMode] = useState<AddressMode>(() => addressMode(initial));
+	const [addressModeValue, setAddressModeValue] = useState<AddressMode>(() =>
+		addressMode(initial),
+	);
 	const [v4, setV4] = useState(initial?.publicAddress?.v4.join("\n") ?? "");
 	const [v6, setV6] = useState(initial?.publicAddress?.v6.join("\n") ?? "");
 	const [host, setHost] = useState(initial?.publicAddress?.host ?? "");
@@ -184,11 +240,18 @@ function AnnotationsForm({
 	const [formError, setFormError] = useState<string | null>(null);
 
 	function submit() {
+		if (panelMode === "notes") {
+			onSave({
+				publicAddress: initial?.publicAddress ?? null,
+				notes: trimOrNull(notes),
+			});
+			return;
+		}
 		const v4Values = linesToAddresses(v4);
 		const v6Values = linesToAddresses(v6);
 		const hostValue = trimOrNull(host);
 		if (
-			mode === "yes" &&
+			addressModeValue === "yes" &&
 			v4Values.length === 0 &&
 			v6Values.length === 0 &&
 			hostValue === null
@@ -200,80 +263,94 @@ function AnnotationsForm({
 		}
 		setFormError(null);
 		const publicAddress =
-			mode === "unknown"
+			addressModeValue === "unknown"
 				? null
-				: mode === "none"
+				: addressModeValue === "none"
 					? { v4: [], v6: [], host: null }
 					: { v4: v4Values, v6: v6Values, host: hostValue };
-		onSave({ publicAddress, notes: trimOrNull(notes) });
+		onSave({
+			publicAddress,
+			notes:
+				panelMode === "publicAddress"
+					? (initial?.notes ?? null)
+					: trimOrNull(notes),
+		});
 	}
 
 	return (
 		<div className="mt-5 space-y-4">
-			<div className="space-y-2">
-				<Label htmlFor="annotation-address-mode">公网地址类型</Label>
-				<select
-					id="annotation-address-mode"
-					aria-label="公网地址类型"
-					className="h-11 w-full rounded-lg border border-input bg-background/60 px-3"
-					value={mode}
-					onChange={(event) => setMode(event.target.value as AddressMode)}
-				>
-					<option value="unknown">未声明</option>
-					<option value="none">没有公网地址</option>
-					<option value="yes">有公网地址</option>
-				</select>
-			</div>
-			{mode === "yes" && (
+			{panelMode !== "notes" && (
 				<>
 					<div className="space-y-2">
-						<Label htmlFor="annotation-ipv4">公网 IPv4</Label>
-						<textarea
-							id="annotation-ipv4"
-							aria-label="公网 IPv4"
-							rows={2}
-							className="w-full rounded-lg border border-input bg-background/60 p-3 font-mono text-sm"
-							value={v4}
-							onChange={(event) => setV4(event.target.value)}
-							placeholder="每行一个，例如 1.2.3.4"
-						/>
+						<Label htmlFor="annotation-address-mode">公网地址类型</Label>
+						<select
+							id="annotation-address-mode"
+							aria-label="公网地址类型"
+							className="h-11 w-full rounded-lg border border-input bg-background/60 px-3"
+							value={addressModeValue}
+							onChange={(event) =>
+								setAddressModeValue(event.target.value as AddressMode)
+							}
+						>
+							<option value="unknown">未声明</option>
+							<option value="none">没有公网地址</option>
+							<option value="yes">有公网地址</option>
+						</select>
 					</div>
-					<div className="space-y-2">
-						<Label htmlFor="annotation-ipv6">公网 IPv6</Label>
-						<textarea
-							id="annotation-ipv6"
-							aria-label="公网 IPv6"
-							rows={2}
-							className="w-full rounded-lg border border-input bg-background/60 p-3 font-mono text-sm"
-							value={v6}
-							onChange={(event) => setV6(event.target.value)}
-							placeholder="每行一个，例如 2001:db8::1"
-						/>
-					</div>
-					<div className="space-y-2">
-						<Label htmlFor="annotation-host">公网域名</Label>
-						<Input
-							id="annotation-host"
-							aria-label="公网域名"
-							value={host}
-							onChange={(event) => setHost(event.target.value)}
-							placeholder="例如 nas.example.com"
-						/>
-					</div>
+					{addressModeValue === "yes" && (
+						<>
+							<div className="space-y-2">
+								<Label htmlFor="annotation-ipv4">公网 IPv4</Label>
+								<textarea
+									id="annotation-ipv4"
+									aria-label="公网 IPv4"
+									rows={2}
+									className="w-full rounded-lg border border-input bg-background/60 p-3 font-mono text-sm"
+									value={v4}
+									onChange={(event) => setV4(event.target.value)}
+									placeholder="每行一个，例如 1.2.3.4"
+								/>
+							</div>
+							<div className="space-y-2">
+								<Label htmlFor="annotation-ipv6">公网 IPv6</Label>
+								<textarea
+									id="annotation-ipv6"
+									aria-label="公网 IPv6"
+									rows={2}
+									className="w-full rounded-lg border border-input bg-background/60 p-3 font-mono text-sm"
+									value={v6}
+									onChange={(event) => setV6(event.target.value)}
+									placeholder="每行一个，例如 2001:db8::1"
+								/>
+							</div>
+							<div className="space-y-2">
+								<Label htmlFor="annotation-host">公网域名</Label>
+								<Input
+									id="annotation-host"
+									aria-label="公网域名"
+									value={host}
+									onChange={(event) => setHost(event.target.value)}
+									placeholder="例如 nas.example.com"
+								/>
+							</div>
+						</>
+					)}
 				</>
 			)}
-			<div className="space-y-2">
-				<Label htmlFor="annotation-notes">备注</Label>
-				<textarea
-					id="annotation-notes"
-					aria-label="备注"
-					rows={4}
-					className="w-full rounded-lg border border-input bg-background/60 p-3 text-sm"
-					value={notes}
-					onChange={(event) => setNotes(event.target.value)}
-					placeholder="动态 IP、NAT、端口限制、位置、维护窗口等；不要填写密码或密钥"
-				/>
-			</div>
+			{panelMode !== "publicAddress" && (
+				<div className="space-y-2">
+					<Label htmlFor="annotation-notes">备注</Label>
+					<textarea
+						id="annotation-notes"
+						aria-label="备注"
+						rows={4}
+						className="w-full rounded-lg border border-input bg-background/60 p-3 text-sm"
+						value={notes}
+						onChange={(event) => setNotes(event.target.value)}
+						placeholder="动态 IP、NAT、端口限制、位置、维护窗口等；不要填写密码或密钥"
+					/>
+				</div>
+			)}
 			{(formError || error) && (
 				<p role="alert" className="text-sm text-destructive">
 					{formError ?? error}

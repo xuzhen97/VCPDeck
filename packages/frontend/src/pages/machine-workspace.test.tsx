@@ -22,19 +22,54 @@ function renderWorkspace(
 	tab = "overview",
 	rename?: (clientId: string, name: string) => Promise<ClientInfo>,
 	tailnetStatus?: TailnetStatus,
+	updateAnnotations?: (
+		clientId: string,
+		input: unknown,
+	) => Promise<ClientInfo>,
 ) {
 	const sdk = {
 		clients: {
-			list: async () => clients,
+			list: async (optionsOrSignal?: { status?: string } | AbortSignal) => {
+				const status =
+					optionsOrSignal && !(optionsOrSignal instanceof AbortSignal)
+						? optionsOrSignal.status
+						: undefined;
+				if (status === "offline") {
+					return clients.filter((c) => !c.online);
+				}
+				return clients.filter((c) => c.online);
+			},
 			rename:
 				rename ??
 				(async (clientId: string, name: string) => ({
 					...clients.find((c) => c.clientId === clientId)!,
 					name,
 				})),
+			updateAnnotations:
+				updateAnnotations ??
+				(async (clientId: string) =>
+					clients.find((c) => c.clientId === clientId)!),
 		},
 		files: { roots: async () => [] },
 		auth: { me: async () => identity },
+		frp: {
+			list: async () => ({
+				data: [],
+				total: 0,
+				page: 1,
+				pageSize: 20,
+				totalPages: 0,
+			}),
+			instances: {
+				list: async () => ({
+					data: [],
+					total: 0,
+					page: 1,
+					pageSize: 100,
+					totalPages: 0,
+				}),
+			},
+		},
 		tailnet: {
 			status: async () =>
 				tailnetStatus ?? {
@@ -103,7 +138,12 @@ describe("MachineWorkspace overview", () => {
 		renderWorkspace([client]);
 
 		expect(await screen.findByText("workstation")).toBeVisible();
-		expect(await screen.findByText("公网与注解")).toBeVisible();
+		expect(await screen.findByRole("heading", { name: "备注" })).toBeVisible();
+		expect(screen.queryByRole("heading", { name: "公网与注解" })).toBeNull();
+		expect(screen.getByRole("link", { name: "前往网络" })).toHaveAttribute(
+			"href",
+			"/machines/c1/network",
+		);
 		expect(
 			screen.getByText("workstation · win32 10.0.26200 · c1"),
 		).toBeVisible();
@@ -189,8 +229,14 @@ describe("MachineWorkspace overview", () => {
 		);
 		const workspaceNav = screen.getByRole("navigation", { name: "机器工作区" });
 		expect(
-			within(workspaceNav).getByRole("link", { name: "映射" }),
-		).toHaveAttribute("href", "/machines/c1/frp");
+			within(workspaceNav).getByRole("link", { name: "网络" }),
+		).toHaveAttribute("href", "/machines/c1/network");
+		expect(
+			within(workspaceNav).queryByRole("link", { name: "映射" }),
+		).not.toBeInTheDocument();
+		expect(
+			within(workspaceNav).queryByRole("link", { name: "Tailnet" }),
+		).not.toBeInTheDocument();
 		expect(
 			within(workspaceNav).queryByRole("link", { name: "FRP" }),
 		).not.toBeInTheDocument();
@@ -252,7 +298,7 @@ describe("MachineWorkspace overview", () => {
 	});
 });
 
-describe("MachineWorkspace Tailnet 入口", () => {
+describe("MachineWorkspace 网络入口与旧路由兼容", () => {
 	const client = {
 		clientId: "c1",
 		name: "workstation",
@@ -270,17 +316,42 @@ describe("MachineWorkspace Tailnet 入口", () => {
 		lastHeartbeatAt: null,
 	} as unknown as ClientInfo;
 
-	it("导航提供 Tailnet，进入后直接显示管理面板", async () => {
-		renderWorkspace([client], "tailnet");
+	it("导航提供网络 Tab，进入后同时展示公网地址、Tailnet 与机器映射", async () => {
+		renderWorkspace([client], "network");
 
-		expect(await screen.findByRole("link", { name: "Tailnet" })).toBeVisible();
+		expect(await screen.findByRole("link", { name: "网络" })).toBeVisible();
+		expect(
+			await screen.findByRole("heading", { name: "公网地址" }),
+		).toBeVisible();
+		expect(
+			await screen.findByRole("heading", { name: "Tailnet" }),
+		).toBeVisible();
+		expect(
+			await screen.findByRole("heading", { name: "机器映射" }),
+		).toBeVisible();
+	});
+
+	it("访问旧的 /frp 与 /tailnet 子路径会自动重定向到 /network", async () => {
+		const { unmount } = renderWorkspace([client], "tailnet");
+		expect(
+			await screen.findByRole("heading", { name: "Tailnet" }),
+		).toBeVisible();
+		expect(
+			await screen.findByRole("heading", { name: "机器映射" }),
+		).toBeVisible();
+		unmount();
+
+		renderWorkspace([client], "frp");
+		expect(
+			await screen.findByRole("heading", { name: "公网地址" }),
+		).toBeVisible();
 		expect(
 			await screen.findByRole("heading", { name: "Tailnet" }),
 		).toBeVisible();
 	});
 });
 
-describe("MachineWorkspace 离线 Tailnet 历史", () => {
+describe("MachineWorkspace 离线网络与备注展示", () => {
 	it("离线机器仍可查看专用历史摘要，不误判为未入网", async () => {
 		renderWorkspace([], "overview", undefined, {
 			clientId: "c1",
@@ -301,6 +372,37 @@ describe("MachineWorkspace 离线 Tailnet 历史", () => {
 		expect(await screen.findByText("机器当前不在线")).toBeVisible();
 		expect(await screen.findByText("历史观测 / 离线")).toBeVisible();
 		expect(screen.queryByText("未入网")).toBeNull();
+	});
+
+	it("离线机器若查到持久化记录，可展示备注与公网地址声明", async () => {
+		const offlineClient: ClientInfo = {
+			clientId: "c1",
+			name: "offline-box",
+			hostname: "offline-box",
+			os: "linux",
+			cpuModel: "CPU",
+			totalMemMB: 2048,
+			disks: [],
+			clientVersion: "0.37.1",
+			capabilities: [],
+			capabilityDetails: {},
+			online: false,
+			cpuPercent: null,
+			memPercent: null,
+			lastHeartbeatAt: null,
+			annotations: {
+				publicAddress: { v4: ["8.8.8.8"], v6: [], host: null },
+				notes: "计划停机维护中",
+				updatedAt: "2026-12-27T01:00:00.000Z",
+			},
+		};
+		renderWorkspace([offlineClient], "overview");
+
+		expect(await screen.findByText("机器当前不在线")).toBeVisible();
+		expect(await screen.findByText("计划停机维护中")).toBeVisible();
+		expect(screen.getByTestId("machine-public-address")).toHaveTextContent(
+			"8.8.8.8",
+		);
 	});
 });
 

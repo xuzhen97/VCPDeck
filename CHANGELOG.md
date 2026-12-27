@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- `@vcpdeck/frontend`（[`machine-workspace.tsx`](packages/frontend/src/pages/machine-workspace.tsx)、[`machine-network-panel.tsx`](packages/frontend/src/pages/machine-network-panel.tsx)、[`machine-annotations-panel.tsx`](packages/frontend/src/pages/machine-annotations-panel.tsx)）：将机器工作区的「映射」与「Tailnet」一级 Tab 及原「公网与注解」中的公网地址声明统一整合为「网络」Tab（旧 `/frp`、`/tailnet` 子路径自动重定向到 `/network`），「概览」底部保留独立的「备注」卡片与系统信息栏轻量网络速览入口，并补齐离线机器视图下持久化注解与公网声明的展示。
+
 ## [0.46.1] - 2026-12-27
 
 ### Added

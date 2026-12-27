@@ -26,13 +26,14 @@ const baseClient: ClientInfo = {
 function renderPanel(
 	client: ClientInfo,
 	updateAnnotations = vi.fn(async () => client),
+	mode?: "all" | "notes" | "publicAddress",
 ) {
 	const sdk = {
 		clients: { updateAnnotations },
 	} as unknown as VcpDeckClient;
 	render(
 		<SdkProvider client={sdk}>
-			<MachineAnnotationsPanel client={client} />
+			<MachineAnnotationsPanel client={client} mode={mode} />
 		</SdkProvider>,
 	);
 	return { updateAnnotations };
@@ -181,5 +182,86 @@ describe("MachineAnnotationsPanel", () => {
 
 		expect(await screen.findByText(/注解格式不合法/)).toBeVisible();
 		expect(screen.getByRole("button", { name: "保存" })).toBeVisible();
+	});
+
+	it("notes 模式只编辑备注并保留既有公网地址", async () => {
+		const initial: ClientInfo = {
+			...baseClient,
+			annotations: {
+				publicAddress: { v4: ["1.2.3.4"], v6: [], host: "nas.example.com" },
+				notes: "旧备注",
+				updatedAt: "2026-10-18T02:00:00.000Z",
+			},
+		};
+		const { updateAnnotations } = renderPanel(
+			initial,
+			vi.fn(async () => ({
+				...initial,
+				annotations: {
+					publicAddress: { v4: ["1.2.3.4"], v6: [], host: "nas.example.com" },
+					notes: "仅改备注",
+					updatedAt: "2026-10-18T04:00:00.000Z",
+				},
+			})),
+			"notes",
+		);
+
+		expect(screen.getByText("备注")).toBeVisible();
+		expect(screen.queryByTestId("machine-public-address")).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+		expect(screen.queryByLabelText("公网地址类型")).toBeNull();
+		fireEvent.change(screen.getByLabelText("备注"), {
+			target: { value: "仅改备注" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+		await waitFor(() =>
+			expect(updateAnnotations).toHaveBeenCalledWith("c1", {
+				publicAddress: { v4: ["1.2.3.4"], v6: [], host: "nas.example.com" },
+				notes: "仅改备注",
+			}),
+		);
+	});
+
+	it("publicAddress 模式只编辑公网地址并保留既有备注", async () => {
+		const initial: ClientInfo = {
+			...baseClient,
+			annotations: {
+				publicAddress: null,
+				notes: "既有维护窗口",
+				updatedAt: "2026-10-18T02:00:00.000Z",
+			},
+		};
+		const { updateAnnotations } = renderPanel(
+			initial,
+			vi.fn(async () => ({
+				...initial,
+				annotations: {
+					publicAddress: { v4: ["9.9.9.9"], v6: [], host: null },
+					notes: "既有维护窗口",
+					updatedAt: "2026-10-18T05:00:00.000Z",
+				},
+			})),
+			"publicAddress",
+		);
+
+		expect(screen.getByRole("heading", { name: "公网地址" })).toBeVisible();
+		expect(screen.queryByTestId("machine-notes")).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+		expect(screen.queryByLabelText("备注")).toBeNull();
+		fireEvent.change(screen.getByLabelText("公网地址类型"), {
+			target: { value: "yes" },
+		});
+		fireEvent.change(screen.getByLabelText("公网 IPv4"), {
+			target: { value: "9.9.9.9" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+		await waitFor(() =>
+			expect(updateAnnotations).toHaveBeenCalledWith("c1", {
+				publicAddress: { v4: ["9.9.9.9"], v6: [], host: null },
+				notes: "既有维护窗口",
+			}),
+		);
 	});
 });
