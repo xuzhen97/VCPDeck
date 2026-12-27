@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.46.3] - 2026-12-27
+
 ### Changed
 
 - `@vcpdeck/frontend`（[`utils.ts`](packages/frontend/src/lib/utils.ts)、[`machine-network-panel.tsx`](packages/frontend/src/pages/machine-network-panel.tsx)、[`machine-annotations-panel.tsx`](packages/frontend/src/pages/machine-annotations-panel.tsx)、[`machine-tailnet-panel.tsx`](packages/frontend/src/pages/machine-tailnet-panel.tsx)）：将机器工作区「映射」（FRP）提取回独立一级 Tab，「网络」Tab 改为全宽上下堆叠展示「公网地址（操作者声明）」与「Tailnet」；为公网地址和 Tailnet 卡片新增语义化状态芯片、等宽地址胶囊与一键复制按钮，将 Tailnet 观测重构为 4 列自适应网格（未安装 Tailscale 时精简展示）并优化宽屏下凭据与管理操作的水平排布。
