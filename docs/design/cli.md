@@ -401,5 +401,5 @@ node -e "const u='https://raw.githubusercontent.com/xuzhen97/VCPDeck/main/script
 
 - `vcpdeck notify kinds [--json]` — 查看已注册通知渠道类型及支持特性；
 - `vcpdeck notify send --body=<text> [--title=<text>] [--channel=<slug|id>] [--level=info|warn|error|urgent] [--tags=a,b] [--click=<url>] [--markdown] [--json]` — 通过指定或默认启用渠道发送通知；
-- `vcpdeck notify channel list|get|add|update|delete|test` — 管理通知渠道（支持 `--slug`、`--name`、`--kind=ntfy`、`--server-url`、`--topic`、`--auth=none|bearer|basic`、`--username`、`--token`、`--password`、`--priority=1..5`、`--tags`、`--proxy`、`--default` 等）；
+- `vcpdeck notify channel list|get|add|update|delete|test` — 管理通知渠道（支持 `--slug`、`--name`、`--kind=ntfy|qqbot`；`ntfy` 支持 `--server-url`、`--topic`、`--auth=none|bearer|basic`、`--username`、`--token`、`--password`、`--priority=1..5`、`--tags`；`qqbot` 支持 `--app-id`、`--app-secret`、`--group-open-ids=<id1,id2>`、`--sandbox|--no-sandbox`；通用支持 `--timeout`、`--proxy`、`--default` 等）；
 - `vcpdeck notify logs [--channel=<slug|id>] [--status=sent|failed] [--source=<src>] [--page=<n>] [--page-size=<n>] [--json]` — 查询发送审计日志。

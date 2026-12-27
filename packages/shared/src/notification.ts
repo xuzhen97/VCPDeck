@@ -2,11 +2,11 @@
  * VCPDeck 统一消息通知系统跨运行时契约（ADR-0081）。
  *
  * 零第三方依赖，供 Shared / Server / SDK / CLI / Frontend 共用。
- * V1 仅实现 ntfy 渠道，类型与配置模型预留多渠道（如 dingtalk / wecom）扩展位。
+ * 支持 ntfy 与腾讯官方 QQBot 群主动推送（qqbot）渠道。
  */
 
 /** 支持的通知渠道类型；后续扩展渠道只需在此联合类型追加字面量并注册对应 Provider。 */
-export const NOTIFICATION_CHANNEL_KINDS = ["ntfy"] as const;
+export const NOTIFICATION_CHANNEL_KINDS = ["ntfy", "qqbot"] as const;
 export type NotificationChannelKind =
 	(typeof NOTIFICATION_CHANNEL_KINDS)[number];
 
@@ -61,7 +61,14 @@ export const NOTIFICATION_LIMITS = {
 	maxTopicLength: 128,
 	maxUsernameLength: 128,
 	maxSecretLength: 1024,
+	maxQqbotAppIdLength: 64,
+	maxQqbotGroupOpenIdsCount: 50,
+	maxQqbotGroupOpenIdLength: 128,
+	qqbotIdPattern: /^[A-Za-z0-9_-]{4,128}$/,
 	defaultNtfyServerUrl: "https://ntfy.sh",
+	defaultQqbotTokenUrl: "https://bots.qq.com/app/getAppAccessToken",
+	defaultQqbotApiBaseUrl: "https://api.sgroup.qq.com",
+	defaultQqbotSandboxApiBaseUrl: "https://sandbox.api.sgroup.qq.com",
 	defaultTimeoutMs: 10_000,
 	minTimeoutMs: 1_000,
 	maxTimeoutMs: 60_000,
@@ -119,8 +126,35 @@ export interface NtfyChannelSecret {
 	password?: string;
 }
 
-export type NotificationChannelConfig = NtfyChannelConfig;
-export type NotificationChannelSecret = NtfyChannelSecret;
+/** QQBot 群主动推送渠道非敏感配置。 */
+export interface QqbotChannelConfig {
+	appId: string;
+	groupOpenIds: string[];
+	sandbox?: boolean;
+	timeoutMs?: number;
+}
+
+/** QQBot 渠道敏感凭据（仅在服务端根密钥加密落盘，绝不回传前端/CLI/MCP）。 */
+export interface QqbotChannelSecret {
+	appSecret: string;
+}
+
+export type NotificationChannelConfig = NtfyChannelConfig | QqbotChannelConfig;
+export type NotificationChannelSecret = NtfyChannelSecret | QqbotChannelSecret;
+
+/** 类型守卫：判断配置是否为 ntfy 渠道配置。 */
+export function isNtfyChannelConfig(
+	config: NotificationChannelConfig,
+): config is NtfyChannelConfig {
+	return "topic" in config;
+}
+
+/** 类型守卫：判断配置是否为 QQBot 渠道配置。 */
+export function isQqbotChannelConfig(
+	config: NotificationChannelConfig,
+): config is QqbotChannelConfig {
+	return "appId" in config && Array.isArray(config.groupOpenIds);
+}
 
 /** 列表与详情返回的脱敏通知渠道信息（不含任何明文凭据）。 */
 export interface NotificationChannelInfo {
@@ -445,18 +479,7 @@ export function parseNtfyChannelConfig(raw: unknown): NtfyChannelConfig {
 
 	let timeoutMs: number | undefined;
 	if (raw.timeoutMs !== undefined && raw.timeoutMs !== null && raw.timeoutMs !== "") {
-		const num =
-			typeof raw.timeoutMs === "number" ? raw.timeoutMs : Number(raw.timeoutMs);
-		if (
-			!Number.isInteger(num) ||
-			num < NOTIFICATION_LIMITS.minTimeoutMs ||
-			num > NOTIFICATION_LIMITS.maxTimeoutMs
-		) {
-			throw new NotificationProtocolError(
-				`config.timeoutMs 必须为 ${NOTIFICATION_LIMITS.minTimeoutMs} 到 ${NOTIFICATION_LIMITS.maxTimeoutMs} 的整数`,
-			);
-		}
-		timeoutMs = num;
+		timeoutMs = parseTimeoutMs(raw.timeoutMs);
 	}
 
 	return {
@@ -468,6 +491,137 @@ export function parseNtfyChannelConfig(raw: unknown): NtfyChannelConfig {
 		...(defaultTags ? { defaultTags } : {}),
 		...(timeoutMs !== undefined ? { timeoutMs } : {}),
 	};
+}
+
+function parseTimeoutMs(raw: unknown): number {
+	const num = typeof raw === "number" ? raw : Number(raw);
+	if (
+		!Number.isInteger(num) ||
+		num < NOTIFICATION_LIMITS.minTimeoutMs ||
+		num > NOTIFICATION_LIMITS.maxTimeoutMs
+	) {
+		throw new NotificationProtocolError(
+			`config.timeoutMs 必须为 ${NOTIFICATION_LIMITS.minTimeoutMs} 到 ${NOTIFICATION_LIMITS.maxTimeoutMs} 的整数`,
+		);
+	}
+	return num;
+}
+
+/** 校验并规范化 QQBot 群 OpenID 列表（支持数组或逗号/换行分隔文本）。 */
+export function parseQqbotGroupOpenIds(
+	value: unknown,
+	field = "config.groupOpenIds",
+): string[] {
+	const list = Array.isArray(value)
+		? value
+		: typeof value === "string"
+			? value.split(/[\r\n,]+/)
+			: null;
+	if (!list) {
+		throw new NotificationProtocolError(
+			`${field} 必须为字符串数组或逗号/换行分隔文本`,
+		);
+	}
+	const result: string[] = [];
+	for (const item of list) {
+		if (typeof item !== "string") {
+			throw new NotificationProtocolError(`${field} 元素必须为字符串`);
+		}
+		const trimmed = item.trim();
+		if (!trimmed) continue;
+		if (
+			trimmed.length > NOTIFICATION_LIMITS.maxQqbotGroupOpenIdLength ||
+			!NOTIFICATION_LIMITS.qqbotIdPattern.test(trimmed)
+		) {
+			throw new NotificationProtocolError(
+				`${field} 包含无效的群 OpenID: ${trimmed}（仅支持 4–128 位字母、数字、下划线或短横线）`,
+			);
+		}
+		if (!result.includes(trimmed)) {
+			result.push(trimmed);
+		}
+	}
+	if (result.length === 0) {
+		throw new NotificationProtocolError(`${field} 至少需要 1 个群 OpenID`);
+	}
+	if (result.length > NOTIFICATION_LIMITS.maxQqbotGroupOpenIdsCount) {
+		throw new NotificationProtocolError(
+			`${field} 最多支持 ${NOTIFICATION_LIMITS.maxQqbotGroupOpenIdsCount} 个群 OpenID`,
+		);
+	}
+	return result;
+}
+
+/** 校验并规范化 QQBot 渠道非敏感配置。 */
+export function parseQqbotChannelConfig(raw: unknown): QqbotChannelConfig {
+	if (!isPlainObject(raw)) {
+		throw new NotificationProtocolError("qqbot config 必须为对象");
+	}
+	const appId = requireNonEmptyString(
+		raw.appId,
+		"config.appId",
+		NOTIFICATION_LIMITS.maxQqbotAppIdLength,
+	);
+	if (!NOTIFICATION_LIMITS.qqbotIdPattern.test(appId)) {
+		throw new NotificationProtocolError(
+			"config.appId 格式无效（仅支持 4–64 位字母、数字、下划线或短横线）",
+		);
+	}
+	const groupOpenIds = parseQqbotGroupOpenIds(
+		raw.groupOpenIds,
+		"config.groupOpenIds",
+	);
+
+	let sandbox: boolean | undefined;
+	if (raw.sandbox !== undefined && raw.sandbox !== null && raw.sandbox !== "") {
+		if (typeof raw.sandbox === "boolean") {
+			sandbox = raw.sandbox ? true : undefined;
+		} else if (raw.sandbox === "true" || raw.sandbox === "false") {
+			sandbox = raw.sandbox === "true" ? true : undefined;
+		} else {
+			throw new NotificationProtocolError("config.sandbox 必须为布尔值");
+		}
+	}
+
+	let timeoutMs: number | undefined;
+	if (raw.timeoutMs !== undefined && raw.timeoutMs !== null && raw.timeoutMs !== "") {
+		timeoutMs = parseTimeoutMs(raw.timeoutMs);
+	}
+
+	return {
+		appId,
+		groupOpenIds,
+		...(sandbox ? { sandbox: true } : {}),
+		...(timeoutMs !== undefined ? { timeoutMs } : {}),
+	};
+}
+
+/** 校验并规范化 QQBot 敏感凭据（必须包含 appSecret）。 */
+export function parseQqbotChannelSecret(
+	raw: unknown,
+	requirePresent: boolean,
+): QqbotChannelSecret | null {
+	if (raw === null || raw === undefined) {
+		if (requirePresent) {
+			throw new NotificationProtocolError("QQBot 渠道必须填写 secret.appSecret");
+		}
+		return null;
+	}
+	if (!isPlainObject(raw)) {
+		throw new NotificationProtocolError("secret 必须为对象或 null");
+	}
+	const appSecret = optionalString(
+		raw.appSecret,
+		"secret.appSecret",
+		NOTIFICATION_LIMITS.maxSecretLength,
+	);
+	if (!appSecret) {
+		if (requirePresent) {
+			throw new NotificationProtocolError("QQBot 渠道必须填写 secret.appSecret");
+		}
+		return null;
+	}
+	return { appSecret };
 }
 
 /** 校验并规范化 ntfy 敏感凭据。 */
@@ -554,8 +708,16 @@ export function parseNotificationChannelCreateInput(
 			? null
 			: requireNonEmptyString(raw.proxyId, "proxyId", 128);
 
-	const config = parseNtfyChannelConfig(raw.config);
-	const secret = parseNtfyChannelSecret(raw.secret, config.authType, true);
+	let config: NotificationChannelConfig;
+	let secret: NotificationChannelSecret | null;
+	if (kind === "ntfy") {
+		const ntfyConfig = parseNtfyChannelConfig(raw.config);
+		config = ntfyConfig;
+		secret = parseNtfyChannelSecret(raw.secret, ntfyConfig.authType, true);
+	} else {
+		config = parseQqbotChannelConfig(raw.config);
+		secret = parseQqbotChannelSecret(raw.secret, true);
+	}
 
 	return {
 		slug,
@@ -610,7 +772,11 @@ export function parseNotificationChannelUpdateInput(
 				: requireNonEmptyString(raw.proxyId, "proxyId", 128);
 	}
 	if (raw.config !== undefined) {
-		out.config = parseNtfyChannelConfig(raw.config);
+		if (!isPlainObject(raw.config)) {
+			throw new NotificationProtocolError("config 必须为对象");
+		}
+		// 由服务端 NotificationService.updateChannel 依据既有渠道 kind 交由对应 Provider 严格校验
+		out.config = raw.config as unknown as NotificationChannelConfig;
 	}
 	if (raw.secret !== undefined) {
 		if (raw.secret === null) {
@@ -629,13 +795,19 @@ export function parseNotificationChannelUpdateInput(
 				"secret.password",
 				NOTIFICATION_LIMITS.maxSecretLength,
 			);
-			if (!token && !password) {
+			const appSecret = optionalString(
+				raw.secret.appSecret,
+				"secret.appSecret",
+				NOTIFICATION_LIMITS.maxSecretLength,
+			);
+			if (!token && !password && !appSecret) {
 				out.secret = null;
 			} else {
 				out.secret = {
 					...(token ? { token } : {}),
 					...(password ? { password } : {}),
-				};
+					...(appSecret ? { appSecret } : {}),
+				} as NotificationChannelSecret;
 			}
 		}
 	}

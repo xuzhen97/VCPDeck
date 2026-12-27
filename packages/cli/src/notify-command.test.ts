@@ -193,4 +193,115 @@ describe("cli notify command", () => {
 			pageSize: undefined,
 		});
 	});
+
+	it("supports qqbot multi-group channel add, update, and list", async () => {
+		const client = createMockClient();
+		client.notifications.listChannels.mockResolvedValueOnce({
+			items: [
+				{
+					id: "ch-qq",
+					slug: "qq-yinyue",
+					name: "银月群推送",
+					description: "",
+					kind: "qqbot",
+					enabled: true,
+					isDefault: false,
+					config: {
+						appId: "1906812435",
+						groupOpenIds: ["GROUP_1", "GROUP_2"],
+					},
+					hasSecret: true,
+					proxyId: null,
+					proxySlug: null,
+					proxyName: null,
+					lastTestedAt: null,
+					lastTestOk: true,
+					lastTestError: null,
+					createdAt: "2026-12-27T00:00:00.000Z",
+					updatedAt: "2026-12-27T00:00:00.000Z",
+				} as any,
+			],
+			total: 1,
+			page: 1,
+			pageSize: 20,
+		});
+		client.notifications.getChannel.mockResolvedValueOnce({
+			id: "ch-qq",
+			slug: "qq-yinyue",
+			name: "银月群推送",
+			description: "",
+			kind: "qqbot",
+			enabled: true,
+			isDefault: false,
+			config: {
+				appId: "1906812435",
+				groupOpenIds: ["GROUP_1"],
+			},
+			hasSecret: true,
+			proxyId: null,
+			proxySlug: null,
+			proxyName: null,
+			lastTestedAt: null,
+			lastTestOk: null,
+			lastTestError: null,
+			createdAt: "2026-12-27T00:00:00.000Z",
+			updatedAt: "2026-12-27T00:00:00.000Z",
+		} as any);
+
+		const output: string[] = [];
+		const log = (msg: string) => output.push(msg);
+
+		await runNotifyCommand("channel", ["list"], { client: client as any, log });
+		expect(output.at(-1)).toContain("app=1906812435 (2群)");
+
+		await runNotifyCommand(
+			"channel",
+			[
+				"add",
+				"--kind=qqbot",
+				"--slug=qq-yinyue",
+				"--name=银月群推送",
+				"--app-id=1906812435",
+				"--app-secret=sec_qq",
+				"--group-open-ids=GROUP_1,GROUP_2",
+				"--sandbox",
+				"--json",
+			],
+			{ client: client as any, log },
+		);
+		expect(client.notifications.createChannel).toHaveBeenCalledWith(
+			expect.objectContaining({
+				kind: "qqbot",
+				slug: "qq-yinyue",
+				config: {
+					appId: "1906812435",
+					groupOpenIds: ["GROUP_1", "GROUP_2"],
+					sandbox: true,
+				},
+				secret: { appSecret: "sec_qq" },
+			}),
+		);
+
+		await runNotifyCommand(
+			"channel",
+			[
+				"update",
+				"qq-yinyue",
+				"--group-open-ids=GROUP_1,GROUP_3",
+				"--app-secret=sec_new",
+				"--json",
+			],
+			{ client: client as any, log },
+		);
+		expect(client.notifications.updateChannel).toHaveBeenCalledWith(
+			"qq-yinyue",
+			expect.objectContaining({
+				config: {
+					appId: "1906812435",
+					groupOpenIds: ["GROUP_1", "GROUP_3"],
+				},
+				secret: { appSecret: "sec_new" },
+			}),
+		);
+	});
 });

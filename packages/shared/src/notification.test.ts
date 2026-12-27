@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+	isNtfyChannelConfig,
+	isQqbotChannelConfig,
 	mapNotificationLevelToNtfyPriority,
 	NotificationProtocolError,
 	parseNotificationChannelCreateInput,
 	parseNotificationChannelUpdateInput,
 	parseNotificationSlug,
 	parseNtfyChannelConfig,
+	parseQqbotChannelConfig,
+	parseQqbotGroupOpenIds,
 	parseSendNotificationInput,
 	redactNotificationText,
 } from "./notification.js";
@@ -71,7 +75,10 @@ describe("shared notification contracts", () => {
 			secret: { password: "s3cret-password" },
 		});
 		expect(basicChannel.secret).toEqual({ password: "s3cret-password" });
-		expect(basicChannel.config.defaultPriority).toBe(4);
+		expect(isNtfyChannelConfig(basicChannel.config)).toBe(true);
+		if (isNtfyChannelConfig(basicChannel.config)) {
+			expect(basicChannel.config.defaultPriority).toBe(4);
+		}
 
 		expect(() =>
 			parseNtfyChannelConfig({
@@ -131,5 +138,70 @@ describe("shared notification contracts", () => {
 				"pass_abc",
 			]),
 		).toBe("Bearer *** failed with ***");
+	});
+
+	it("validates qqbot multi-group config, appSecret, update patches, and type guards", () => {
+		const qqChannel = parseNotificationChannelCreateInput({
+			slug: "qq-yinyue",
+			name: "银月 QQ 群通知",
+			kind: "qqbot",
+			config: {
+				appId: "1906812435",
+				groupOpenIds: "EF3D3E9FE747F751E99DF9A8DBF7CCFD,\n A1B2C3D4E5F6071829304A5B6C7D8E9F \n EF3D3E9FE747F751E99DF9A8DBF7CCFD",
+				sandbox: false,
+				timeoutMs: 8000,
+			} as unknown as Record<string, unknown>,
+			secret: { appSecret: "sec_qq_123456" },
+		});
+		expect(qqChannel.kind).toBe("qqbot");
+		expect(isQqbotChannelConfig(qqChannel.config)).toBe(true);
+		expect(isNtfyChannelConfig(qqChannel.config)).toBe(false);
+		expect(qqChannel.config).toEqual({
+			appId: "1906812435",
+			groupOpenIds: [
+				"EF3D3E9FE747F751E99DF9A8DBF7CCFD",
+				"A1B2C3D4E5F6071829304A5B6C7D8E9F",
+			],
+			timeoutMs: 8000,
+		});
+		expect(qqChannel.secret).toEqual({ appSecret: "sec_qq_123456" });
+
+		expect(() =>
+			parseNotificationChannelCreateInput({
+				slug: "qq-missing-secret",
+				name: "缺密钥",
+				kind: "qqbot",
+				config: {
+					appId: "1906812435",
+					groupOpenIds: ["EF3D3E9FE747F751E99DF9A8DBF7CCFD"],
+				},
+			}),
+		).toThrow(/appSecret/);
+
+		expect(() =>
+			parseQqbotChannelConfig({
+				appId: "1906812435",
+				groupOpenIds: [],
+			}),
+		).toThrow(/至少需要 1 个/);
+
+		expect(() =>
+			parseQqbotGroupOpenIds(["bad/group?id"]),
+		).toThrow(NotificationProtocolError);
+
+		const qqPatch = parseNotificationChannelUpdateInput({
+			config: {
+				appId: "1906812435",
+				groupOpenIds: ["EF3D3E9FE747F751E99DF9A8DBF7CCFD"],
+				sandbox: true,
+			},
+			secret: { appSecret: "new_sec" },
+		});
+		expect(qqPatch.config).toEqual({
+			appId: "1906812435",
+			groupOpenIds: ["EF3D3E9FE747F751E99DF9A8DBF7CCFD"],
+			sandbox: true,
+		});
+		expect(qqPatch.secret).toEqual({ appSecret: "new_sec" });
 	});
 });

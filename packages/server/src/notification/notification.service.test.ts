@@ -6,6 +6,7 @@ import { NOTIFICATION_ERROR_CODES, type ActorContext } from "@vcpdeck/shared";
 import { NotificationService } from "./notification.service.js";
 import { NotificationProviderRegistry } from "./providers/notification-provider.registry.js";
 import { NtfyNotificationProvider } from "./providers/ntfy.provider.js";
+import { QqbotNotificationProvider } from "./providers/qqbot.provider.js";
 
 const ADMIN: ActorContext = {
 	identityId: "id-admin",
@@ -300,5 +301,75 @@ describe("NotificationService", () => {
 		expect(res.ok).toBe(true);
 		expect(proxies.createFetcherForProxy).toHaveBeenCalledWith("px-1");
 		expect(proxyFetcher).toHaveBeenCalledTimes(1);
+	});
+
+	it("manages, encrypts, updates, and delivers multi-group qqbot channels", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "vcp-notif-qqbot-"));
+		tempDirs.push(dir);
+		const { prisma } = createFakePrisma();
+		const proxies = { findByIdOrSlug: vi.fn(), createFetcherForProxy: vi.fn() } as any;
+		const registry = new NotificationProviderRegistry([
+			new NtfyNotificationProvider(),
+			new QqbotNotificationProvider(),
+		]);
+		const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url.endsWith("/app/getAppAccessToken")) {
+				return new Response(
+					JSON.stringify({ access_token: "qq_tok_live", expires_in: 7200 }),
+					{ status: 200 },
+				);
+			}
+			return new Response(JSON.stringify({ id: "qq-msg-1" }), { status: 200 });
+		});
+
+		const service = new NotificationService(prisma, proxies, registry, {
+			cwd: dir,
+			env: {},
+			fetcher: fetcher as unknown as typeof fetch,
+		});
+
+		const created = await service.createChannel(
+			{
+				slug: "qq-yinyue",
+				name: "银月群推送",
+				kind: "qqbot",
+				config: {
+					appId: "1906812435",
+					groupOpenIds: ["GROUP_1", "GROUP_2"],
+				},
+				secret: { appSecret: "qq_secret_initial" },
+			},
+			ADMIN,
+		);
+		expect(created.kind).toBe("qqbot");
+		expect(created.hasSecret).toBe(true);
+		expect(JSON.stringify(created)).not.toContain("qq_secret_initial");
+
+		// 更新群列表但省略 secret，应保留原加密凭据
+		const updated = await service.updateChannel(
+			"qq-yinyue",
+			{
+				config: {
+					appId: "1906812435",
+					groupOpenIds: ["GROUP_1", "GROUP_2", "GROUP_3"],
+				},
+			},
+			ADMIN,
+		);
+		expect(updated.hasSecret).toBe(true);
+		expect(updated.config).toEqual({
+			appId: "1906812435",
+			groupOpenIds: ["GROUP_1", "GROUP_2", "GROUP_3"],
+		});
+
+		const sendRes = await service.send(
+			{ channel: "qq-yinyue", title: "发版通知", body: "构建已完成" },
+			{ source: "api", actor: OPERATOR },
+		);
+		expect(sendRes.ok).toBe(true);
+		expect(sendRes.channelKind).toBe("qqbot");
+		expect(sendRes.providerMessageId).toBe("qq-msg-1,qq-msg-1,qq-msg-1");
+		expect(fetcher).toHaveBeenCalledTimes(4);
 	});
 });

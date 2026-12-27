@@ -1,10 +1,15 @@
 import {
+	isNtfyChannelConfig,
+	isQqbotChannelConfig,
 	NOTIFICATION_LEVELS,
 	NOTIFICATION_LIMITS,
 	NTFY_AUTH_TYPES,
 	NTFY_PRIORITIES,
+	parseQqbotGroupOpenIds,
+	type NotificationChannelConfig,
 	type NotificationChannelInfo,
 	type NotificationChannelKind,
+	type NotificationChannelSecret,
 	type NotificationLevel,
 	type NotificationLogStatus,
 	type NotificationProviderMeta,
@@ -13,6 +18,8 @@ import {
 	type NtfyChannelSecret,
 	type NtfyPriority,
 	type OutboundProxyInfo,
+	type QqbotChannelConfig,
+	type QqbotChannelSecret,
 } from "@vcpdeck/shared";
 import { useCallback, useState, type FormEvent } from "react";
 import { useAuth } from "@/auth-context";
@@ -157,7 +164,7 @@ export function NotificationsPanel() {
 					<div>
 						<CardTitle>消息通知渠道</CardTitle>
 						<p className="mt-1 text-xs text-muted-foreground">
-							统一配置外发通知渠道（当前支持 ntfy，可绑定出站代理），供 MCP 工具、REST API、SDK 与 CLI 调用；Token 与密码加密落盘后不再回显。
+							统一配置外发通知渠道（支持 ntfy 与 QQBot 群主动推送，可绑定出站代理），供 MCP 工具、REST API、SDK 与 CLI 调用；Token、密码与 AppSecret 加密落盘后不再回显。
 						</p>
 					</div>
 					<div className="flex flex-wrap items-center gap-2">
@@ -190,7 +197,7 @@ export function NotificationsPanel() {
 
 					{channels.length === 0 ? (
 						<p className="text-sm text-muted-foreground">
-							尚未配置通知渠道。{isAdmin ? "点击右上角「新建渠道」添加 ntfy 推送目标。" : "请联系管理员配置通知渠道。"}
+							尚未配置通知渠道。{isAdmin ? "点击右上角「新建渠道」添加 ntfy 或 QQBot 推送目标。" : "请联系管理员配置通知渠道。"}
 						</p>
 					) : (
 						<div className="space-y-2">
@@ -229,8 +236,22 @@ export function NotificationsPanel() {
 											)}
 										</div>
 										<p className="font-mono text-xs text-muted-foreground">
-											{ch.config.serverUrl} · topic={ch.config.topic} · 鉴权={ch.config.authType}
-											{ch.hasSecret ? "（已存凭据）" : ""}
+											{isNtfyChannelConfig(ch.config) ? (
+												<>
+													{ch.config.serverUrl} · topic={ch.config.topic} · 鉴权={ch.config.authType}
+													{ch.hasSecret ? "（已存凭据）" : ""}
+												</>
+											) : isQqbotChannelConfig(ch.config) ? (
+												<>
+													AppID={ch.config.appId} · 目标群={ch.config.groupOpenIds.length} 个（
+													{ch.config.groupOpenIds.slice(0, 2).join(", ")}
+													{ch.config.groupOpenIds.length > 2
+														? ` 等 ${ch.config.groupOpenIds.length} 群`
+														: ""}
+													）· {ch.config.sandbox ? "沙箱" : "正式"}
+													{ch.hasSecret ? "（已存凭据）" : ""}
+												</>
+											) : null}
 										</p>
 										{ch.lastTestedAt && (
 											<p className="text-xs text-muted-foreground">
@@ -449,20 +470,33 @@ function ChannelEditorDialog({
 	const [isDefault, setIsDefault] = useState(initial?.isDefault ?? false);
 	const [proxyId, setProxyId] = useState(initial?.proxyId ?? "");
 
+	const initialNtfy =
+		initial && isNtfyChannelConfig(initial.config) ? initial.config : null;
+	const initialQqbot =
+		initial && isQqbotChannelConfig(initial.config) ? initial.config : null;
+
 	const [serverUrl, setServerUrl] = useState(
-		initial?.config.serverUrl ?? NOTIFICATION_LIMITS.defaultNtfyServerUrl,
+		initialNtfy?.serverUrl ?? NOTIFICATION_LIMITS.defaultNtfyServerUrl,
 	);
-	const [topic, setTopic] = useState(initial?.config.topic ?? "");
+	const [topic, setTopic] = useState(initialNtfy?.topic ?? "");
 	const [authType, setAuthType] = useState<NtfyAuthType>(
-		initial?.config.authType ?? "none",
+		initialNtfy?.authType ?? "none",
 	);
-	const [username, setUsername] = useState(initial?.config.username ?? "");
+	const [username, setUsername] = useState(initialNtfy?.username ?? "");
 	const [defaultPriority, setDefaultPriority] = useState<string>(
-		initial?.config.defaultPriority ? String(initial.config.defaultPriority) : "3",
+		initialNtfy?.defaultPriority ? String(initialNtfy.defaultPriority) : "3",
 	);
 	const [defaultTags, setDefaultTags] = useState(
-		(initial?.config.defaultTags ?? []).join(", "),
+		(initialNtfy?.defaultTags ?? []).join(", "),
 	);
+
+	const [appId, setAppId] = useState(initialQqbot?.appId ?? "");
+	const [groupOpenIdsText, setGroupOpenIdsText] = useState(
+		(initialQqbot?.groupOpenIds ?? []).join("\n"),
+	);
+	const [sandbox, setSandbox] = useState(Boolean(initialQqbot?.sandbox));
+	const [appSecret, setAppSecret] = useState("");
+
 	const [timeoutMs, setTimeoutMs] = useState(
 		String(initial?.config.timeoutMs ?? NOTIFICATION_LIMITS.defaultTimeoutMs),
 	);
@@ -478,32 +512,54 @@ function ChannelEditorDialog({
 		setError(null);
 		setSaving(true);
 		try {
-			const parsedPriority = Number.parseInt(defaultPriority, 10) as NtfyPriority;
 			const parsedTimeout = Number.parseInt(timeoutMs, 10);
-			const parsedTags = defaultTags
-				.split(",")
-				.map((t) => t.trim())
-				.filter(Boolean);
+			let config: NotificationChannelConfig;
+			let secret: NotificationChannelSecret | null | undefined;
 
-			const config: NtfyChannelConfig = {
-				serverUrl: serverUrl.trim(),
-				topic: topic.trim(),
-				authType,
-				...(authType === "basic" && username.trim()
-					? { username: username.trim() }
-					: {}),
-				...(Number.isInteger(parsedPriority) ? { defaultPriority: parsedPriority } : {}),
-				...(parsedTags.length > 0 ? { defaultTags: parsedTags } : {}),
-				...(Number.isInteger(parsedTimeout) ? { timeoutMs: parsedTimeout } : {}),
-			};
+			if (kind === "qqbot") {
+				const qqConfig: QqbotChannelConfig = {
+					appId: appId.trim(),
+					groupOpenIds: parseQqbotGroupOpenIds(
+						groupOpenIdsText,
+						"目标群 OpenID 列表",
+					),
+					...(sandbox ? { sandbox: true } : {}),
+					...(Number.isInteger(parsedTimeout) ? { timeoutMs: parsedTimeout } : {}),
+				};
+				config = qqConfig;
+				if (appSecret.trim().length > 0) {
+					const qqSecret: QqbotChannelSecret = {
+						appSecret: appSecret.trim(),
+					};
+					secret = qqSecret;
+				}
+			} else {
+				const parsedPriority = Number.parseInt(defaultPriority, 10) as NtfyPriority;
+				const parsedTags = defaultTags
+					.split(",")
+					.map((t) => t.trim())
+					.filter(Boolean);
 
-			let secret: NtfyChannelSecret | null | undefined;
-			if (clearSecret || authType === "none") {
-				secret = clearSecret ? null : undefined;
-			} else if (authType === "bearer" && token.length > 0) {
-				secret = { token };
-			} else if (authType === "basic" && password.length > 0) {
-				secret = { password };
+				const ntfyConfig: NtfyChannelConfig = {
+					serverUrl: serverUrl.trim(),
+					topic: topic.trim(),
+					authType,
+					...(authType === "basic" && username.trim()
+						? { username: username.trim() }
+						: {}),
+					...(Number.isInteger(parsedPriority) ? { defaultPriority: parsedPriority } : {}),
+					...(parsedTags.length > 0 ? { defaultTags: parsedTags } : {}),
+					...(Number.isInteger(parsedTimeout) ? { timeoutMs: parsedTimeout } : {}),
+				};
+				config = ntfyConfig;
+
+				if (clearSecret || authType === "none") {
+					secret = clearSecret ? null : undefined;
+				} else if (authType === "bearer" && token.length > 0) {
+					secret = { token };
+				} else if (authType === "basic" && password.length > 0) {
+					secret = { password };
+				}
 			}
 
 			if (initial) {
@@ -544,7 +600,9 @@ function ChannelEditorDialog({
 					{initial ? `编辑通知渠道 ${initial.slug}` : "新建通知渠道"}
 				</DialogTitle>
 				<DialogDescription>
-					配置 ntfy 服务端地址、Topic、鉴权凭据与可选出站代理。
+					{kind === "qqbot"
+						? "配置 QQ 开放平台机器人 AppID、AppSecret、目标群 OpenID 列表（支持多群发）与可选出站代理。"
+						: "配置 ntfy 服务端地址、Topic、鉴权凭据与可选出站代理。"}
 				</DialogDescription>
 				<form className="mt-3 space-y-3" onSubmit={submit}>
 					{!initial && (
@@ -600,141 +658,235 @@ function ChannelEditorDialog({
 						/>
 					</div>
 
-					<div className="grid gap-3 sm:grid-cols-2">
-						<div className="space-y-1">
-							<Label htmlFor="notify-server">Server URL</Label>
-							<Input
-								id="notify-server"
-								placeholder="https://ntfy.sh"
-								value={serverUrl}
-								onChange={(e) => setServerUrl(e.target.value)}
-								required
-							/>
-						</div>
-						<div className="space-y-1">
-							<Label htmlFor="notify-topic">Topic</Label>
-							<Input
-								id="notify-topic"
-								placeholder="vcpdeck-alerts"
-								value={topic}
-								onChange={(e) => setTopic(e.target.value)}
-								required
-							/>
-						</div>
-					</div>
+					{kind === "qqbot" ? (
+						<>
+							<div className="grid gap-3 sm:grid-cols-2">
+								<div className="space-y-1">
+									<Label htmlFor="notify-qq-appid">AppID</Label>
+									<Input
+										id="notify-qq-appid"
+										placeholder="1906812435"
+										value={appId}
+										onChange={(e) => setAppId(e.target.value)}
+										required
+									/>
+								</div>
+								<div className="space-y-1">
+									<Label htmlFor="notify-qq-secret">
+										AppSecret{initial?.hasSecret ? "（留空保留原凭据）" : ""}
+									</Label>
+									<Input
+										id="notify-qq-secret"
+										type="password"
+										placeholder={
+											initial?.hasSecret ? "留空则保留已有 AppSecret" : "输入 QQBot AppSecret"
+										}
+										value={appSecret}
+										onChange={(e) => setAppSecret(e.target.value)}
+										required={!initial}
+									/>
+								</div>
+							</div>
 
-					<div className="grid gap-3 sm:grid-cols-3">
-						<div className="space-y-1">
-							<Label htmlFor="notify-auth">鉴权方式</Label>
-							<select
-								id="notify-auth"
-								className="flex h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
-								value={authType}
-								onChange={(e) => setAuthType(e.target.value as NtfyAuthType)}
-							>
-								{NTFY_AUTH_TYPES.map((a) => (
-									<option key={a} value={a}>
-										{AUTH_LABEL[a]}
-									</option>
-								))}
-							</select>
-						</div>
-						<div className="space-y-1">
-							<Label htmlFor="notify-priority">默认优先级</Label>
-							<select
-								id="notify-priority"
-								className="flex h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
-								value={defaultPriority}
-								onChange={(e) => setDefaultPriority(e.target.value)}
-							>
-								{NTFY_PRIORITIES.map((p) => (
-									<option key={p} value={String(p)}>
-										{p}
-									</option>
-								))}
-							</select>
-						</div>
-						<div className="space-y-1">
-							<Label htmlFor="notify-timeout">超时 (ms)</Label>
-							<Input
-								id="notify-timeout"
-								type="number"
-								min={NOTIFICATION_LIMITS.minTimeoutMs}
-								max={NOTIFICATION_LIMITS.maxTimeoutMs}
-								value={timeoutMs}
-								onChange={(e) => setTimeoutMs(e.target.value)}
-							/>
-						</div>
-					</div>
-
-					{authType === "bearer" && (
-						<div className="space-y-1">
-							<Label htmlFor="notify-token">
-								Access Token{initial?.hasSecret ? "（留空保留原凭据）" : ""}
-							</Label>
-							<Input
-								id="notify-token"
-								type="password"
-								placeholder={initial?.hasSecret ? "留空则保留已有 Token" : "tk_..."}
-								value={token}
-								onChange={(e) => setToken(e.target.value)}
-							/>
-						</div>
-					)}
-
-					{authType === "basic" && (
-						<div className="grid gap-3 sm:grid-cols-2">
 							<div className="space-y-1">
-								<Label htmlFor="notify-username">用户名</Label>
-								<Input
-									id="notify-username"
-									value={username}
-									onChange={(e) => setUsername(e.target.value)}
+								<Label htmlFor="notify-qq-groups">
+									目标群 OpenID 列表（支持多群发，逗号或换行分隔）
+								</Label>
+								<textarea
+									id="notify-qq-groups"
+									className="flex min-h-[84px] w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-xs"
+									placeholder={"EF3D3E9FE747F751E99DF9A8DBF7CCFD\n可换行或逗号分隔填写多个群 OpenID"}
+									value={groupOpenIdsText}
+									onChange={(e) => setGroupOpenIdsText(e.target.value)}
 									required
 								/>
+								<p className="text-[11px] text-muted-foreground">
+									需群主在手机端 QQ（群设置 → 群聊成员 → 机器人资料卡）开启「机器人主动在群聊内发言」开关。
+								</p>
 							</div>
-							<div className="space-y-1">
-								<Label htmlFor="notify-password">
-									密码{initial?.hasSecret ? "（留空保留原凭据）" : ""}
-								</Label>
-								<Input
-									id="notify-password"
-									type="password"
-									placeholder={initial?.hasSecret ? "留空则保留已有密码" : ""}
-									value={password}
-									onChange={(e) => setPassword(e.target.value)}
-								/>
-							</div>
-						</div>
-					)}
 
-					<div className="grid gap-3 sm:grid-cols-2">
-						<div className="space-y-1">
-							<Label htmlFor="notify-tags">默认标签（逗号分隔）</Label>
-							<Input
-								id="notify-tags"
-								placeholder="vcpdeck, server"
-								value={defaultTags}
-								onChange={(e) => setDefaultTags(e.target.value)}
-							/>
-						</div>
-						<div className="space-y-1">
-							<Label htmlFor="notify-proxy">出站代理（可选）</Label>
-							<select
-								id="notify-proxy"
-								className="flex h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
-								value={proxyId}
-								onChange={(e) => setProxyId(e.target.value)}
-							>
-								<option value="">直连（不使用代理）</option>
-								{proxies.map((p) => (
-									<option key={p.id} value={p.id}>
-										{p.name} ({p.slug})
-									</option>
-								))}
-							</select>
-						</div>
-					</div>
+							<div className="grid gap-3 sm:grid-cols-2">
+								<div className="space-y-1">
+									<Label htmlFor="notify-qq-sandbox">运行环境</Label>
+									<select
+										id="notify-qq-sandbox"
+										className="flex h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
+										value={sandbox ? "true" : "false"}
+										onChange={(e) => setSandbox(e.target.value === "true")}
+									>
+										<option value="false">正式环境 (api.sgroup.qq.com)</option>
+										<option value="true">沙箱环境 (sandbox.api.sgroup.qq.com)</option>
+									</select>
+								</div>
+								<div className="space-y-1">
+									<Label htmlFor="notify-timeout">超时 (ms)</Label>
+									<Input
+										id="notify-timeout"
+										type="number"
+										min={NOTIFICATION_LIMITS.minTimeoutMs}
+										max={NOTIFICATION_LIMITS.maxTimeoutMs}
+										value={timeoutMs}
+										onChange={(e) => setTimeoutMs(e.target.value)}
+									/>
+								</div>
+							</div>
+
+							<div className="space-y-1">
+								<Label htmlFor="notify-proxy">出站代理（可选）</Label>
+								<select
+									id="notify-proxy"
+									className="flex h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
+									value={proxyId}
+									onChange={(e) => setProxyId(e.target.value)}
+								>
+									<option value="">直连（不使用代理）</option>
+									{proxies.map((p) => (
+										<option key={p.id} value={p.id}>
+											{p.name} ({p.slug})
+										</option>
+									))}
+								</select>
+							</div>
+						</>
+					) : (
+						<>
+							<div className="grid gap-3 sm:grid-cols-2">
+								<div className="space-y-1">
+									<Label htmlFor="notify-server">Server URL</Label>
+									<Input
+										id="notify-server"
+										placeholder="https://ntfy.sh"
+										value={serverUrl}
+										onChange={(e) => setServerUrl(e.target.value)}
+										required
+									/>
+								</div>
+								<div className="space-y-1">
+									<Label htmlFor="notify-topic">Topic</Label>
+									<Input
+										id="notify-topic"
+										placeholder="vcpdeck-alerts"
+										value={topic}
+										onChange={(e) => setTopic(e.target.value)}
+										required
+									/>
+								</div>
+							</div>
+
+							<div className="grid gap-3 sm:grid-cols-3">
+								<div className="space-y-1">
+									<Label htmlFor="notify-auth">鉴权方式</Label>
+									<select
+										id="notify-auth"
+										className="flex h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
+										value={authType}
+										onChange={(e) => setAuthType(e.target.value as NtfyAuthType)}
+									>
+										{NTFY_AUTH_TYPES.map((a) => (
+											<option key={a} value={a}>
+												{AUTH_LABEL[a]}
+											</option>
+										))}
+									</select>
+								</div>
+								<div className="space-y-1">
+									<Label htmlFor="notify-priority">默认优先级</Label>
+									<select
+										id="notify-priority"
+										className="flex h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
+										value={defaultPriority}
+										onChange={(e) => setDefaultPriority(e.target.value)}
+									>
+										{NTFY_PRIORITIES.map((p) => (
+											<option key={p} value={String(p)}>
+												{p}
+											</option>
+										))}
+									</select>
+								</div>
+								<div className="space-y-1">
+									<Label htmlFor="notify-timeout">超时 (ms)</Label>
+									<Input
+										id="notify-timeout"
+										type="number"
+										min={NOTIFICATION_LIMITS.minTimeoutMs}
+										max={NOTIFICATION_LIMITS.maxTimeoutMs}
+										value={timeoutMs}
+										onChange={(e) => setTimeoutMs(e.target.value)}
+									/>
+								</div>
+							</div>
+
+							{authType === "bearer" && (
+								<div className="space-y-1">
+									<Label htmlFor="notify-token">
+										Access Token{initial?.hasSecret ? "（留空保留原凭据）" : ""}
+									</Label>
+									<Input
+										id="notify-token"
+										type="password"
+										placeholder={initial?.hasSecret ? "留空则保留已有 Token" : "tk_..."}
+										value={token}
+										onChange={(e) => setToken(e.target.value)}
+									/>
+								</div>
+							)}
+
+							{authType === "basic" && (
+								<div className="grid gap-3 sm:grid-cols-2">
+									<div className="space-y-1">
+										<Label htmlFor="notify-username">用户名</Label>
+										<Input
+											id="notify-username"
+											value={username}
+											onChange={(e) => setUsername(e.target.value)}
+											required
+										/>
+									</div>
+									<div className="space-y-1">
+										<Label htmlFor="notify-password">
+											密码{initial?.hasSecret ? "（留空保留原凭据）" : ""}
+										</Label>
+										<Input
+											id="notify-password"
+											type="password"
+											placeholder={initial?.hasSecret ? "留空则保留已有密码" : ""}
+											value={password}
+											onChange={(e) => setPassword(e.target.value)}
+										/>
+									</div>
+								</div>
+							)}
+
+							<div className="grid gap-3 sm:grid-cols-2">
+								<div className="space-y-1">
+									<Label htmlFor="notify-tags">默认标签（逗号分隔）</Label>
+									<Input
+										id="notify-tags"
+										placeholder="vcpdeck, server"
+										value={defaultTags}
+										onChange={(e) => setDefaultTags(e.target.value)}
+									/>
+								</div>
+								<div className="space-y-1">
+									<Label htmlFor="notify-proxy">出站代理（可选）</Label>
+									<select
+										id="notify-proxy"
+										className="flex h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
+										value={proxyId}
+										onChange={(e) => setProxyId(e.target.value)}
+									>
+										<option value="">直连（不使用代理）</option>
+										{proxies.map((p) => (
+											<option key={p.id} value={p.id}>
+												{p.name} ({p.slug})
+											</option>
+										))}
+									</select>
+								</div>
+							</div>
+						</>
+					)}
 
 					<div className="flex flex-wrap items-center gap-4 text-xs">
 						<label className="flex items-center gap-2">
@@ -753,7 +905,7 @@ function ChannelEditorDialog({
 							/>
 							设为默认渠道
 						</label>
-						{initial?.hasSecret && (
+						{initial?.hasSecret && kind === "ntfy" && (
 							<label className="flex items-center gap-2 text-amber-400">
 								<input
 									type="checkbox"

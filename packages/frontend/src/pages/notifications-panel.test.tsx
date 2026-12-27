@@ -18,6 +18,15 @@ describe("NotificationsPanel", () => {
 				supportsClickUrl: true,
 				fields: [],
 			},
+			{
+				kind: "qqbot",
+				displayName: "QQBot（官方群主动推送）",
+				description: "QQBot 群主动推送",
+				supportsMarkdown: false,
+				supportsTags: false,
+				supportsClickUrl: false,
+				fields: [],
+			},
 		]);
 		const listChannels = vi.fn(async () => ({
 			items: [
@@ -153,5 +162,131 @@ describe("NotificationsPanel", () => {
 			level: "info",
 		});
 		expect(await screen.findByText(/通知已发送至 ntfy-main/)).toBeVisible();
+	});
+
+	it("renders qqbot channels and submits multi-group creation form", async () => {
+		const createChannel = vi.fn(async (input: unknown) => ({
+			id: "ch-qq",
+			...(input as object),
+		}));
+		const sdk = {
+			auth: {
+				me: async () => ({
+					id: "id1",
+					username: "admin",
+					displayName: "Admin",
+					isAdmin: true,
+					disabledAt: null,
+					createdAt: "2026-12-12T00:00:00.000Z",
+				}),
+			},
+			proxies: {
+				list: vi.fn(async () => ({
+					data: [],
+					total: 0,
+					page: 1,
+					pageSize: 100,
+					totalPages: 0,
+				})),
+			},
+			notifications: {
+				listKinds: vi.fn(async () => [
+					{
+						kind: "ntfy",
+						displayName: "ntfy",
+						description: "ntfy",
+						supportsMarkdown: true,
+						supportsTags: true,
+						supportsClickUrl: true,
+						fields: [],
+					},
+					{
+						kind: "qqbot",
+						displayName: "QQBot（官方群主动推送）",
+						description: "qqbot",
+						supportsMarkdown: false,
+						supportsTags: false,
+						supportsClickUrl: false,
+						fields: [],
+					},
+				]),
+				listChannels: vi.fn(async () => ({
+					items: [
+						{
+							id: "ch-qq-existing",
+							slug: "qq-ops",
+							name: "QQ 运维群",
+							description: "",
+							kind: "qqbot",
+							enabled: true,
+							isDefault: false,
+							config: {
+								appId: "1906812435",
+								groupOpenIds: ["GROUP_1", "GROUP_2"],
+							},
+							hasSecret: true,
+							proxyId: null,
+							proxySlug: null,
+							proxyName: null,
+							lastTestedAt: null,
+							lastTestOk: true,
+							lastTestError: null,
+							createdAt: "2026-12-27T00:00:00.000Z",
+							updatedAt: "2026-12-27T00:00:00.000Z",
+						},
+					],
+					total: 1,
+					page: 1,
+					pageSize: 100,
+				})),
+				listLogs: vi.fn(async () => ({
+					items: [],
+					total: 0,
+					page: 1,
+					pageSize: 15,
+				})),
+				testChannel: vi.fn(),
+				send: vi.fn(),
+				createChannel,
+				updateChannel: vi.fn(),
+				deleteChannel: vi.fn(),
+			},
+		};
+
+		render(
+			<SdkProvider client={sdk as unknown as VcpDeckClient}>
+				<AuthProvider>
+					<NotificationsPanel />
+				</AuthProvider>
+			</SdkProvider>,
+		);
+
+		expect(await screen.findByText("QQ 运维群")).toBeVisible();
+		expect(screen.getByText(/AppID=1906812435 · 目标群=2 个/)).toBeVisible();
+
+		await userEvent.click(screen.getByRole("button", { name: "新建渠道" }));
+		await userEvent.selectOptions(screen.getByLabelText("渠道类型"), "qqbot");
+		await userEvent.type(screen.getByLabelText("Slug（程序调用标识）"), "qq-yinyue");
+		await userEvent.type(screen.getByLabelText("名称"), "银月群通知");
+		await userEvent.type(screen.getByLabelText("AppID"), "1906812435");
+		await userEvent.type(screen.getByLabelText("AppSecret"), "sec_qq_test");
+		await userEvent.type(
+			screen.getByLabelText("目标群 OpenID 列表（支持多群发，逗号或换行分隔）"),
+			"GROUP_A,GROUP_B",
+		);
+		await userEvent.click(screen.getByRole("button", { name: "保存" }));
+
+		expect(createChannel).toHaveBeenCalledWith(
+			expect.objectContaining({
+				slug: "qq-yinyue",
+				name: "银月群通知",
+				kind: "qqbot",
+				config: expect.objectContaining({
+					appId: "1906812435",
+					groupOpenIds: ["GROUP_A", "GROUP_B"],
+				}),
+				secret: { appSecret: "sec_qq_test" },
+			}),
+		);
 	});
 });

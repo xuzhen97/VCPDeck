@@ -6,6 +6,7 @@ import {
 import { mcpServiceError } from "../../mcp/mcp-crypto.js";
 import type { NotificationProvider } from "./notification-provider.interface.js";
 import { NtfyNotificationProvider } from "./ntfy.provider.js";
+import { QqbotNotificationProvider } from "./qqbot.provider.js";
 
 /**
  * 通知渠道 Provider 注册表（ADR-0081）。
@@ -16,7 +17,10 @@ export class NotificationProviderRegistry {
 	private readonly providers = new Map<string, NotificationProvider>();
 
 	constructor(@Optional() customProviders?: NotificationProvider[]) {
-		const list = customProviders ?? [new NtfyNotificationProvider()];
+		const list = customProviders ?? [
+			new NtfyNotificationProvider(),
+			new QqbotNotificationProvider(),
+		];
 		for (const provider of list) {
 			this.providers.set(provider.kind, provider);
 		}

@@ -609,12 +609,12 @@ PUT    /api/event-bus/catalog/annotations        # 更新或清空 domain / sour
 
 ### 8.13 统一消息通知系统协议（`/api/notifications/*` + 内建 MCP 工具）
 
-- **契约来源**：`@vcpdeck/shared`（`notification.ts`）定义 `NotificationChannelKind`（V1 为 `"ntfy"`）、`NotificationLevel`（`"info" | "warn" | "error" | "urgent"`）、`NtfyChannelConfig`、`NtfyChannelSecret`、`SendNotificationInput`、`SendNotificationResult`、`NotificationLogInfo` 与严格解析器；
+- **契约来源**：`@vcpdeck/shared`（`notification.ts`）定义 `NotificationChannelKind`（`"ntfy" | "qqbot"`）、`NotificationLevel`（`"info" | "warn" | "error" | "urgent"`）、`NtfyChannelConfig` / `NtfyChannelSecret`、`QqbotChannelConfig` / `QqbotChannelSecret`、`SendNotificationInput`、`SendNotificationResult`、`NotificationLogInfo` 与严格解析器；
 - **REST 端点**（全部挂载全局 `AuthGuard`）：
   - `GET /api/notifications/kinds` — 返回已注册渠道 Provider 元信息及动态配置字段描述；
   - `GET /api/notifications/channels`、`GET /api/notifications/channels/:idOrSlug` — 返回脱敏渠道配置（`hasSecret: boolean`，绝不回传明文凭据）；
   - `POST /api/notifications/channels`、`PATCH /api/notifications/channels/:idOrSlug`、`DELETE /api/notifications/channels/:idOrSlug`、`POST /api/notifications/channels/:idOrSlug/test` — 仅 `isAdmin` 可操作，支持 `isDefault` 事务唯一切换与可选 `proxyId` 绑定；
-  - `POST /api/notifications/send` — 统一发送入口（省略 `channel` 时自动路由到已启用的默认渠道），强制走 `ntfy` JSON Publish API；
+  - `POST /api/notifications/send` — 统一发送入口（省略 `channel` 时自动路由到已启用的默认渠道）；`ntfy` 走 JSON Publish API，`qqbot` 走腾讯官方 `bots.qq.com/app/getAppAccessToken` 缓存鉴权并按 `groupOpenIds` 顺序向 `/v2/groups/{groupOpenId}/messages` 发送 `msg_type=0` 群主动消息（支持沙箱环境切换与 `40034105` 报错指引）；
   - `GET /api/notifications/logs` — 按 `channel` / `status` / `source` 分页查询 30 天内发送审计日志；
 - **内建 MCP 工具**：`builtin://vcpdeck` 新增 `list_notification_channels`（只读）与 `send_notification`（写操作，`source: "mcp"`），内置工具总数 `83` → `85`。完整架构决策见 [ADR-0081](./adr/0081-notification-system.md)。
 

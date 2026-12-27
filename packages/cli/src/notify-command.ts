@@ -6,12 +6,21 @@
  */
 import { VcpDeckClient } from "@vcpdeck/sdk";
 import {
+	isNtfyChannelConfig,
+	isQqbotChannelConfig,
+	NOTIFICATION_CHANNEL_KINDS,
 	NOTIFICATION_LEVELS,
 	NTFY_AUTH_TYPES,
+	parseQqbotGroupOpenIds,
+	type NotificationChannelConfig,
+	type NotificationChannelKind,
+	type NotificationChannelSecret,
 	type NtfyAuthType,
 	type NtfyChannelConfig,
 	type NtfyChannelSecret,
 	type NtfyPriority,
+	type QqbotChannelConfig,
+	type QqbotChannelSecret,
 } from "@vcpdeck/shared";
 import { parseCommandArgs, stringOption } from "./arguments.js";
 import { createAuthenticatedClient } from "./authenticated-client.js";
@@ -34,7 +43,8 @@ function notifyUsage(): string {
 		"  vcpdeck notify channel list [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
 		"  vcpdeck notify channel get <slug|id> [--env=<name>] [--json]",
 		"  vcpdeck notify channel add --slug=<slug> --name=<name> --topic=<topic> [--kind=ntfy] [--server-url=<url>] [--auth=none|bearer|basic] [--username=<user>] [--token=<tok>] [--password=<pwd>] [--priority=1..5] [--tags=a,b] [--proxy=<id|slug>] [--default] [--disabled] [--description=<text>] [--env=<name>] [--json]",
-		"  vcpdeck notify channel update <slug|id> [--name=<name>] [--description=<text>] [--server-url=<url>] [--topic=<topic>] [--auth=none|bearer|basic] [--username=<user>] [--token=<tok>] [--password=<pwd>] [--clear-secret] [--priority=1..5] [--tags=a,b] [--proxy=<id|slug>] [--clear-proxy] [--default|--no-default] [--enable|--disable] [--env=<name>] [--json]",
+		"  vcpdeck notify channel add --kind=qqbot --slug=<slug> --name=<name> --app-id=<id> --app-secret=<secret> --group-open-ids=<id1,id2> [--sandbox] [--timeout=<ms>] [--proxy=<id|slug>] [--default] [--disabled] [--description=<text>] [--env=<name>] [--json]",
+		"  vcpdeck notify channel update <slug|id> [--name=<name>] [--description=<text>] [--server-url=<url>] [--topic=<topic>] [--auth=none|bearer|basic] [--username=<user>] [--token=<tok>] [--password=<pwd>] [--priority=1..5] [--tags=a,b] [--app-id=<id>] [--app-secret=<secret>] [--group-open-ids=<id1,id2>] [--sandbox|--no-sandbox] [--timeout=<ms>] [--clear-secret] [--proxy=<id|slug>] [--clear-proxy] [--default|--no-default] [--enable|--disable] [--env=<name>] [--json]",
 		"  vcpdeck notify channel delete <slug|id> [--env=<name>] [--json]",
 		"  vcpdeck notify channel test <slug|id> [--title=<text>] [--body=<text>] [--env=<name>] [--json]",
 		"  vcpdeck notify logs [--channel=<slug|id>] [--status=sent|failed] [--source=<src>] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
@@ -103,6 +113,10 @@ function parseNotifyArgs(args: string[]) {
 			"password",
 			"priority",
 			"timeout",
+			"app-id",
+			"app-secret",
+			"group-open-ids",
+			"groups",
 			"proxy",
 			"status",
 			"source",
@@ -112,6 +126,8 @@ function parseNotifyArgs(args: string[]) {
 		boolean: [
 			"json",
 			"markdown",
+			"sandbox",
+			"no-sandbox",
 			"default",
 			"no-default",
 			"enable",
@@ -273,22 +289,32 @@ export async function runNotifyCommand(
 			}
 			log(
 				formatTable(
-					res.items.map((c) => ({
-						slug: c.slug,
-						name: c.name,
-						kind: c.kind,
-						default: c.isDefault ? "yes" : "no",
-						enabled: c.enabled ? "yes" : "no",
-						auth: c.config.authType,
-						topic: c.config.topic,
-						test:
-							c.lastTestOk === null
-								? "-"
-								: c.lastTestOk
-									? "ok"
-									: `fail(${c.lastTestError ?? ""})`,
-					})),
-					["slug", "name", "kind", "default", "enabled", "auth", "topic", "test"],
+					res.items.map((c) => {
+						const auth = isNtfyChannelConfig(c.config)
+							? c.config.authType
+							: "access_token";
+						const target = isNtfyChannelConfig(c.config)
+							? c.config.topic
+							: isQqbotChannelConfig(c.config)
+								? `app=${c.config.appId} (${c.config.groupOpenIds.length}群)`
+								: "-";
+						return {
+							slug: c.slug,
+							name: c.name,
+							kind: c.kind,
+							default: c.isDefault ? "yes" : "no",
+							enabled: c.enabled ? "yes" : "no",
+							auth,
+							target,
+							test:
+								c.lastTestOk === null
+									? "-"
+									: c.lastTestOk
+										? "ok"
+										: `fail(${c.lastTestError ?? ""})`,
+						};
+					}),
+					["slug", "name", "kind", "default", "enabled", "auth", "target", "test"],
 				),
 			);
 			return;
@@ -305,48 +331,82 @@ export async function runNotifyCommand(
 		if (action === "add") {
 			const slug = stringOption(parsed.options, "slug");
 			const name = stringOption(parsed.options, "name") ?? slug;
-			const topic = stringOption(parsed.options, "topic");
 			if (!slug) throw new Error("缺少 --slug");
 			if (!name) throw new Error("缺少 --name");
-			if (!topic) throw new Error("缺少 --topic");
-			const kind = (stringOption(parsed.options, "kind") ?? "ntfy") as "ntfy";
-			const authRaw = (stringOption(parsed.options, "auth") ?? "none") as NtfyAuthType;
-			if (!(NTFY_AUTH_TYPES as readonly string[]).includes(authRaw)) {
-				throw new Error(`无效 --auth: ${authRaw}`);
+			const kindRaw = stringOption(parsed.options, "kind") ?? "ntfy";
+			if (!(NOTIFICATION_CHANNEL_KINDS as readonly string[]).includes(kindRaw)) {
+				throw new Error(
+					`不支持的 --kind: ${kindRaw}（可选: ${NOTIFICATION_CHANNEL_KINDS.join(", ")}）`,
+				);
 			}
-			const priorityRaw = parseOptionalInt(
-				stringOption(parsed.options, "priority"),
-				"--priority",
-			);
+			const kind = kindRaw as NotificationChannelKind;
 			const timeoutRaw = parseOptionalInt(
 				stringOption(parsed.options, "timeout"),
 				"--timeout",
 			);
-			const tagsRaw = stringOption(parsed.options, "tags");
-			const defaultTags = tagsRaw
-				? tagsRaw
-						.split(",")
-						.map((t) => t.trim())
-						.filter(Boolean)
-				: undefined;
 
-			const config: NtfyChannelConfig = {
-				serverUrl: stringOption(parsed.options, "server-url") ?? "https://ntfy.sh",
-				topic,
-				authType: authRaw,
-				username: stringOption(parsed.options, "username"),
-				defaultPriority: priorityRaw as NtfyPriority | undefined,
-				defaultTags,
-				timeoutMs: timeoutRaw,
-			};
-			const token = stringOption(parsed.options, "token");
-			const password = stringOption(parsed.options, "password");
-			const secret: NtfyChannelSecret | null =
-				authRaw === "bearer"
-					? { token }
-					: authRaw === "basic"
-						? { password }
-						: null;
+			let config: NotificationChannelConfig;
+			let secret: NotificationChannelSecret | null;
+
+			if (kind === "qqbot") {
+				const appId = stringOption(parsed.options, "app-id");
+				const appSecret = stringOption(parsed.options, "app-secret");
+				const groupsRaw =
+					stringOption(parsed.options, "group-open-ids") ??
+					stringOption(parsed.options, "groups");
+				if (!appId) throw new Error("QQBot 渠道缺少 --app-id");
+				if (!appSecret) throw new Error("QQBot 渠道缺少 --app-secret");
+				if (!groupsRaw) {
+					throw new Error("QQBot 渠道缺少 --group-open-ids=<id1,id2>");
+				}
+				const qqConfig: QqbotChannelConfig = {
+					appId,
+					groupOpenIds: parseQqbotGroupOpenIds(groupsRaw, "--group-open-ids"),
+					...(parsed.options.sandbox === true ? { sandbox: true } : {}),
+					...(timeoutRaw !== undefined ? { timeoutMs: timeoutRaw } : {}),
+				};
+				const qqSecret: QqbotChannelSecret = { appSecret };
+				config = qqConfig;
+				secret = qqSecret;
+			} else {
+				const topic = stringOption(parsed.options, "topic");
+				if (!topic) throw new Error("缺少 --topic");
+				const authRaw = (stringOption(parsed.options, "auth") ?? "none") as NtfyAuthType;
+				if (!(NTFY_AUTH_TYPES as readonly string[]).includes(authRaw)) {
+					throw new Error(`无效 --auth: ${authRaw}`);
+				}
+				const priorityRaw = parseOptionalInt(
+					stringOption(parsed.options, "priority"),
+					"--priority",
+				);
+				const tagsRaw = stringOption(parsed.options, "tags");
+				const defaultTags = tagsRaw
+					? tagsRaw
+							.split(",")
+							.map((t) => t.trim())
+							.filter(Boolean)
+					: undefined;
+
+				const ntfyConfig: NtfyChannelConfig = {
+					serverUrl: stringOption(parsed.options, "server-url") ?? "https://ntfy.sh",
+					topic,
+					authType: authRaw,
+					username: stringOption(parsed.options, "username"),
+					defaultPriority: priorityRaw as NtfyPriority | undefined,
+					defaultTags,
+					timeoutMs: timeoutRaw,
+				};
+				const token = stringOption(parsed.options, "token");
+				const password = stringOption(parsed.options, "password");
+				const ntfySecret: NtfyChannelSecret | null =
+					authRaw === "bearer"
+						? { token }
+						: authRaw === "basic"
+							? { password }
+							: null;
+				config = ntfyConfig;
+				secret = ntfySecret;
+			}
 
 			const created = await client.notifications.createChannel({
 				slug,
@@ -372,62 +432,105 @@ export async function runNotifyCommand(
 			if (!target) throw new Error("缺少渠道 <slug|id>");
 			const existing = await client.notifications.getChannel(target);
 
-			const hasConfigChanges =
-				parsed.options["server-url"] !== undefined ||
-				parsed.options.topic !== undefined ||
-				parsed.options.auth !== undefined ||
-				parsed.options.username !== undefined ||
-				parsed.options.priority !== undefined ||
-				parsed.options.tags !== undefined ||
-				parsed.options.timeout !== undefined;
+			let nextConfig: NotificationChannelConfig | undefined;
+			let nextSecret: NotificationChannelSecret | null | undefined;
 
-			let nextConfig: NtfyChannelConfig | undefined;
-			if (hasConfigChanges) {
-				const tagsRaw = stringOption(parsed.options, "tags");
-				nextConfig = {
-					serverUrl:
-						stringOption(parsed.options, "server-url") ??
-						existing.config.serverUrl,
-					topic: stringOption(parsed.options, "topic") ?? existing.config.topic,
-					authType:
-						(stringOption(parsed.options, "auth") as NtfyAuthType | undefined) ??
-						existing.config.authType,
-					username:
-						stringOption(parsed.options, "username") ?? existing.config.username,
-					defaultPriority:
-						(parseOptionalInt(
-							stringOption(parsed.options, "priority"),
-							"--priority",
-						) as NtfyPriority | undefined) ?? existing.config.defaultPriority,
-					defaultTags: tagsRaw
-						? tagsRaw
-								.split(",")
-								.map((t) => t.trim())
-								.filter(Boolean)
-						: existing.config.defaultTags,
-					timeoutMs:
-						parseOptionalInt(
-							stringOption(parsed.options, "timeout"),
-							"--timeout",
-						) ?? existing.config.timeoutMs,
-				};
-			}
+			if (existing.kind === "qqbot" && isQqbotChannelConfig(existing.config)) {
+				const groupsRaw =
+					stringOption(parsed.options, "group-open-ids") ??
+					stringOption(parsed.options, "groups");
+				const hasQqConfigChanges =
+					parsed.options["app-id"] !== undefined ||
+					groupsRaw !== undefined ||
+					parsed.options.sandbox === true ||
+					parsed.options["no-sandbox"] === true ||
+					parsed.options.timeout !== undefined;
 
-			let nextSecret: NtfyChannelSecret | null | undefined;
-			if (parsed.options["clear-secret"] === true) {
-				nextSecret = null;
-			} else if (
-				parsed.options.token !== undefined ||
-				parsed.options.password !== undefined
-			) {
-				nextSecret = {
-					...(stringOption(parsed.options, "token")
-						? { token: stringOption(parsed.options, "token") }
-						: {}),
-					...(stringOption(parsed.options, "password")
-						? { password: stringOption(parsed.options, "password") }
-						: {}),
-				};
+				if (hasQqConfigChanges) {
+					const sandbox =
+						parsed.options.sandbox === true
+							? true
+							: parsed.options["no-sandbox"] === true
+								? undefined
+								: existing.config.sandbox;
+					nextConfig = {
+						appId: stringOption(parsed.options, "app-id") ?? existing.config.appId,
+						groupOpenIds: groupsRaw
+							? parseQqbotGroupOpenIds(groupsRaw, "--group-open-ids")
+							: existing.config.groupOpenIds,
+						...(sandbox ? { sandbox: true } : {}),
+						timeoutMs:
+							parseOptionalInt(
+								stringOption(parsed.options, "timeout"),
+								"--timeout",
+							) ?? existing.config.timeoutMs,
+					};
+				}
+
+				if (parsed.options["clear-secret"] === true) {
+					nextSecret = null;
+				} else if (parsed.options["app-secret"] !== undefined) {
+					const appSecret = stringOption(parsed.options, "app-secret");
+					if (appSecret) {
+						nextSecret = { appSecret };
+					}
+				}
+			} else if (isNtfyChannelConfig(existing.config)) {
+				const hasConfigChanges =
+					parsed.options["server-url"] !== undefined ||
+					parsed.options.topic !== undefined ||
+					parsed.options.auth !== undefined ||
+					parsed.options.username !== undefined ||
+					parsed.options.priority !== undefined ||
+					parsed.options.tags !== undefined ||
+					parsed.options.timeout !== undefined;
+
+				if (hasConfigChanges) {
+					const tagsRaw = stringOption(parsed.options, "tags");
+					nextConfig = {
+						serverUrl:
+							stringOption(parsed.options, "server-url") ??
+							existing.config.serverUrl,
+						topic: stringOption(parsed.options, "topic") ?? existing.config.topic,
+						authType:
+							(stringOption(parsed.options, "auth") as NtfyAuthType | undefined) ??
+							existing.config.authType,
+						username:
+							stringOption(parsed.options, "username") ?? existing.config.username,
+						defaultPriority:
+							(parseOptionalInt(
+								stringOption(parsed.options, "priority"),
+								"--priority",
+							) as NtfyPriority | undefined) ?? existing.config.defaultPriority,
+						defaultTags: tagsRaw
+							? tagsRaw
+									.split(",")
+									.map((t) => t.trim())
+									.filter(Boolean)
+							: existing.config.defaultTags,
+						timeoutMs:
+							parseOptionalInt(
+								stringOption(parsed.options, "timeout"),
+								"--timeout",
+							) ?? existing.config.timeoutMs,
+					};
+				}
+
+				if (parsed.options["clear-secret"] === true) {
+					nextSecret = null;
+				} else if (
+					parsed.options.token !== undefined ||
+					parsed.options.password !== undefined
+				) {
+					nextSecret = {
+						...(stringOption(parsed.options, "token")
+							? { token: stringOption(parsed.options, "token") }
+							: {}),
+						...(stringOption(parsed.options, "password")
+							? { password: stringOption(parsed.options, "password") }
+							: {}),
+					};
+				}
 			}
 
 			const updated = await client.notifications.updateChannel(target, {
