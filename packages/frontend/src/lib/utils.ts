@@ -28,6 +28,7 @@ export const MACHINE_TABS = [
 	["overview", "概览"],
 	["execute", "执行"],
 	["files", "文件"],
+	["frp", "映射"],
 	["network", "网络"],
 	["jobs", "任务记录"],
 	["terminal", "终端"],

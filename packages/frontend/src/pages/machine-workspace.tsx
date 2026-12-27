@@ -22,6 +22,7 @@ import { StatusChip } from "@/components/status-chip";
 import { MACHINE_TABS as tabs, capabilitiesLabel } from "@/lib/utils";
 import { ExecutePanel } from "@/pages/execute-panel";
 import { FilesPanel } from "@/pages/files-panel";
+import { FrpPanel } from "@/pages/frp-panel";
 import { JobsPage } from "@/pages/jobs-page";
 import {
 	MachineAnnotationsPanel,
@@ -318,9 +319,8 @@ function Workspace({
 				{tab === "files" && (
 					<FilesPanel clientId={client.clientId} client={client} />
 				)}
-				{(tab === "frp" || tab === "tailnet") && (
-					<Navigate to={`${base}/network`} replace />
-				)}
+				{tab === "frp" && <FrpPanel clientId={client.clientId} />}
+				{tab === "tailnet" && <Navigate to={`${base}/network`} replace />}
 				{tab === "network" && (
 					<MachineNetworkPanel
 						client={client}

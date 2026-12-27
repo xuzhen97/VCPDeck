@@ -4,9 +4,10 @@ import type {
 	ClientInfo,
 } from "@vcpdeck/shared";
 import { VcpDeckApiError } from "@vcpdeck/sdk";
-import { Pencil } from "lucide-react";
+import { Check, Copy, Pencil } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useSdk } from "@/api/context";
+import { StatusChip } from "@/components/status-chip";
 import { Button } from "@/components/ui/button";
 import {
 	Card,
@@ -22,6 +23,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { copyText } from "@/lib/clipboard";
 
 type AddressMode = "unknown" | "none" | "yes";
 
@@ -45,6 +47,17 @@ export function publicAddressText(
 	const values = [...publicAddress.v4, ...publicAddress.v6];
 	if (publicAddress.host) values.push(publicAddress.host);
 	return values.length === 0 ? "无公网地址" : values.join(" · ");
+}
+
+function addressStatusBadge(annotations: ClientAnnotations | undefined): {
+	label: string;
+	tone: "success" | "warning" | "neutral";
+} {
+	if (!annotations) return { label: "待补充", tone: "neutral" };
+	if (annotations.publicAddress === null) return { label: "未声明公网", tone: "warning" };
+	return addressMode(annotations) === "none"
+		? { label: "无公网", tone: "neutral" }
+		: { label: "已声明", tone: "success" };
 }
 
 function linesToAddresses(value: string): string[] {
@@ -110,12 +123,29 @@ export function MachineAnnotationsPanel({
 	const [open, setOpen] = useState(false);
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const [copied, setCopied] = useState(false);
+	const [copyError, setCopyError] = useState(false);
 	const meta = PANEL_META[mode];
+	const badge = addressStatusBadge(annotations);
+	const hasAddresses = addressMode(annotations) === "yes";
+	const addressText = publicAddressText(annotations);
 
 	// Server 是注解权威；父级 10s 轮询刷新后同步展示。
 	useEffect(() => {
 		setAnnotations(client.annotations);
 	}, [client.annotations]);
+
+	async function handleCopyAddress() {
+		if (!hasAddresses) return;
+		setCopyError(false);
+		try {
+			await copyText(addressText);
+			setCopied(true);
+			setTimeout(() => setCopied(false), 1500);
+		} catch {
+			setCopyError(true);
+		}
+	}
 
 	async function save(input: ClientAnnotationsInput) {
 		setSaving(true);
@@ -148,7 +178,12 @@ export function MachineAnnotationsPanel({
 		<Card>
 			<CardHeader className="flex flex-row items-start justify-between gap-4 pb-4">
 				<div>
-					<CardTitle>{meta.title}</CardTitle>
+					<div className="flex flex-wrap items-center gap-2">
+						<CardTitle>{meta.title}</CardTitle>
+						{mode !== "notes" && (
+							<StatusChip label={badge.label} tone={badge.tone} />
+						)}
+					</div>
 					<p className="mt-1 text-sm text-muted-foreground">{meta.subtitle}</p>
 				</div>
 				<Button
@@ -163,11 +198,48 @@ export function MachineAnnotationsPanel({
 			</CardHeader>
 			<CardContent className="space-y-3 text-sm">
 				{mode !== "notes" && (
-					<div className="flex flex-wrap items-baseline gap-2">
+					<div className="flex flex-wrap items-center gap-2.5">
 						<span className="text-muted-foreground">公网地址</span>
-						<span data-testid="machine-public-address">
-							{publicAddressText(annotations)}
-						</span>
+						{hasAddresses ? (
+							<div className="flex flex-wrap items-center gap-2">
+								<code
+									data-testid="machine-public-address"
+									className="rounded-md border border-border/60 bg-secondary/40 px-2.5 py-1 font-mono text-sm text-foreground"
+								>
+									{addressText}
+								</code>
+								<Button
+									type="button"
+									size="sm"
+									variant="ghost"
+									aria-label="复制公网地址"
+									className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+									onClick={() => void handleCopyAddress()}
+								>
+									{copied ? (
+										<>
+											<Check className="size-3.5 text-emerald-500" />
+											已复制
+										</>
+									) : (
+										<>
+											<Copy className="size-3.5" />
+											复制
+										</>
+									)}
+								</Button>
+								{copyError && (
+									<span className="text-xs text-destructive">复制失败</span>
+								)}
+							</div>
+						) : (
+							<span
+								data-testid="machine-public-address"
+								className="text-muted-foreground"
+							>
+								{addressText}
+							</span>
+						)}
 					</div>
 				)}
 				{mode !== "publicAddress" && (

@@ -371,4 +371,53 @@ describe("MachineTailnetPanel", () => {
 		).toBeVisible();
 		await waitFor(() => expect(listKeys.mock.calls.length).toBeGreaterThan(1));
 	});
+
+	it("未安装 Tailscale 时精简展示观测区，不铺陈冗余未知字段", async () => {
+		renderPanel({
+			status: {
+				clientId: "c1",
+				online: true,
+				supported: true,
+				snapshot: {
+					installed: "no",
+					version: null,
+					service: "unknown",
+					backend: "unknown",
+					nodeName: null,
+					ipv4: [],
+					ipv6: [],
+					observedAt: "2026-12-27T11:19:41.000Z",
+					errorCode: "TAILNET_CLI_MISSING",
+				},
+			},
+		});
+		expect(await screen.findByText("未安装 Tailscale")).toBeVisible();
+		expect(screen.getByText("TAILNET_CLI_MISSING")).toBeVisible();
+		expect(screen.queryByText("节点名称")).toBeNull();
+		expect(screen.queryByText("Tailnet 地址")).toBeNull();
+	});
+
+	it("已入网并有 Tailnet 地址时支持一键复制", async () => {
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		Object.defineProperty(navigator, "clipboard", {
+			value: { writeText },
+			configurable: true,
+		});
+		renderPanel({
+			status: {
+				clientId: "c1",
+				online: true,
+				supported: true,
+				snapshot: {
+					...freshSnapshot,
+					backend: "running",
+					ipv4: ["100.64.0.1"],
+				},
+			},
+		});
+		expect(await screen.findByText("已入网")).toBeVisible();
+		fireEvent.click(screen.getByRole("button", { name: "复制 Tailnet 地址" }));
+		await waitFor(() => expect(writeText).toHaveBeenCalledWith("100.64.0.1"));
+		expect(await screen.findByText("已复制")).toBeVisible();
+	});
 });

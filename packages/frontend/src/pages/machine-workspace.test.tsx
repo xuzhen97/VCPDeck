@@ -229,11 +229,11 @@ describe("MachineWorkspace overview", () => {
 		);
 		const workspaceNav = screen.getByRole("navigation", { name: "机器工作区" });
 		expect(
+			within(workspaceNav).getByRole("link", { name: "映射" }),
+		).toHaveAttribute("href", "/machines/c1/frp");
+		expect(
 			within(workspaceNav).getByRole("link", { name: "网络" }),
 		).toHaveAttribute("href", "/machines/c1/network");
-		expect(
-			within(workspaceNav).queryByRole("link", { name: "映射" }),
-		).not.toBeInTheDocument();
 		expect(
 			within(workspaceNav).queryByRole("link", { name: "Tailnet" }),
 		).not.toBeInTheDocument();
@@ -316,32 +316,28 @@ describe("MachineWorkspace 网络入口与旧路由兼容", () => {
 		lastHeartbeatAt: null,
 	} as unknown as ClientInfo;
 
-	it("导航提供网络 Tab，进入后同时展示公网地址、Tailnet 与机器映射", async () => {
-		renderWorkspace([client], "network");
+	it("导航同时提供映射与网络 Tab，各自渲染对应面板", async () => {
+		const { unmount } = renderWorkspace([client], "network");
 
 		expect(await screen.findByRole("link", { name: "网络" })).toBeVisible();
+		expect(screen.getByRole("link", { name: "映射" })).toBeVisible();
 		expect(
 			await screen.findByRole("heading", { name: "公网地址" }),
 		).toBeVisible();
 		expect(
 			await screen.findByRole("heading", { name: "Tailnet" }),
 		).toBeVisible();
+		expect(screen.queryByRole("heading", { name: "机器映射" })).toBeNull();
+		unmount();
+
+		renderWorkspace([client], "frp");
 		expect(
 			await screen.findByRole("heading", { name: "机器映射" }),
 		).toBeVisible();
 	});
 
-	it("访问旧的 /frp 与 /tailnet 子路径会自动重定向到 /network", async () => {
-		const { unmount } = renderWorkspace([client], "tailnet");
-		expect(
-			await screen.findByRole("heading", { name: "Tailnet" }),
-		).toBeVisible();
-		expect(
-			await screen.findByRole("heading", { name: "机器映射" }),
-		).toBeVisible();
-		unmount();
-
-		renderWorkspace([client], "frp");
+	it("访问旧的 /tailnet 子路径会自动重定向到 /network", async () => {
+		renderWorkspace([client], "tailnet");
 		expect(
 			await screen.findByRole("heading", { name: "公网地址" }),
 		).toBeVisible();

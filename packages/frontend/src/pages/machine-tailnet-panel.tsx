@@ -9,9 +9,9 @@ import {
 	type TailnetStatus,
 } from "@vcpdeck/shared";
 import { VcpDeckApiError } from "@vcpdeck/sdk";
-import { RefreshCw, ShieldAlert } from "lucide-react";
+import { Check, Copy, RefreshCw, ShieldAlert } from "lucide-react";
 import { Link } from "react-router-dom";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useSdk } from "@/api/context";
 import { StatusChip } from "@/components/status-chip";
 import { Button } from "@/components/ui/button";
@@ -22,6 +22,7 @@ import {
 	CardTitle,
 } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
+import { copyText } from "@/lib/clipboard";
 
 /** 观测时效阈值；只影响 UI 提示，不证明网络可达。 */
 const OBSERVATION_STALE_MS = 120_000;
@@ -147,6 +148,34 @@ function isStale(snapshot: TailnetSnapshot): boolean {
 	return Number.isFinite(time) && Date.now() - time > OBSERVATION_STALE_MS;
 }
 
+function headerStatusBadge(snapshot: TailnetSnapshot | null): {
+	label: string;
+	tone: "success" | "warning" | "neutral";
+} {
+	if (snapshot === null) return { label: "待观测", tone: "neutral" };
+	if (snapshot.installed === "no") return { label: "未安装 Tailscale", tone: "neutral" };
+	if (snapshot.backend === "running") return { label: "已入网", tone: "success" };
+	if (snapshot.backend === "needs-approval") return { label: "待批准", tone: "warning" };
+	if (snapshot.backend === "needs-login") return { label: "未登录", tone: "warning" };
+	if (snapshot.backend === "stopped") return { label: "服务已停", tone: "neutral" };
+	return { label: "状态未知", tone: "neutral" };
+}
+
+function ObservationCell({
+	label,
+	children,
+}: {
+	label: string;
+	children: ReactNode;
+}) {
+	return (
+		<div className="rounded-lg border border-border/50 bg-secondary/20 px-3 py-2.5">
+			<dt className="text-xs text-muted-foreground">{label}</dt>
+			<dd className="mt-1 break-all font-medium">{children}</dd>
+		</div>
+	);
+}
+
 /**
  * 机器概览内的 Tailnet 观测与管理面板（ADR-0062）。
  *
@@ -165,6 +194,8 @@ export function MachineTailnetPanel({ clientId }: { clientId: string }) {
 	const [job, setJob] = useState<ActiveJob | null>(null);
 	const [selectedKeyId, setSelectedKeyId] = useState("");
 	const [installIfMissing, setInstallIfMissing] = useState(false);
+	const [copiedIps, setCopiedIps] = useState(false);
+	const [copyIpsError, setCopyIpsError] = useState(false);
 	/**
 	 * ADR-0064：对「可复用 + 状态不确定」凭据的逐次确认。
 	 *
@@ -293,16 +324,55 @@ export function MachineTailnetPanel({ clientId }: { clientId: string }) {
 	const snapshot = status?.snapshot ?? null;
 	const showHistory = snapshot !== null && status !== null && !status.online;
 	const showStale = snapshot !== null && status?.online === true && isStale(snapshot);
+	const headerBadge = headerStatusBadge(snapshot);
+	const tailnetIps = snapshot ? [...snapshot.ipv4, ...snapshot.ipv6].join(", ") : "";
+
+	async function handleCopyIps() {
+		if (!tailnetIps) return;
+		setCopyIpsError(false);
+		try {
+			await copyText(tailnetIps);
+			setCopiedIps(true);
+			setTimeout(() => setCopiedIps(false), 1500);
+		} catch {
+			setCopyIpsError(true);
+		}
+	}
 
 	return (
 		<Card>
-			<CardHeader className="pb-4">
-				<CardTitle>Tailnet</CardTitle>
-				<p className="mt-1 text-sm text-muted-foreground">
-					只读观测来自 Client 的官方 CLI；观测成功不代表端口可达，也不改变公网回退。
-				</p>
+			<CardHeader className="flex flex-row flex-wrap items-start justify-between gap-4 pb-4">
+				<div>
+					<div className="flex flex-wrap items-center gap-2">
+						<CardTitle>Tailnet</CardTitle>
+						{status !== null && (
+							<StatusChip label={headerBadge.label} tone={headerBadge.tone} />
+						)}
+						{showHistory && (
+							<StatusChip label="历史观测 / 离线" tone="neutral" />
+						)}
+						{showStale && (
+							<StatusChip label="观测可能过期" tone="warning" />
+						)}
+					</div>
+					<p className="mt-1 text-sm text-muted-foreground">
+						只读观测来自 Client 的官方 CLI；观测成功不代表端口可达，也不改变公网回退。
+					</p>
+				</div>
+				{status !== null && !statusError && (
+					<Button
+						type="button"
+						size="sm"
+						variant="outline"
+						disabled={!canOperate}
+						onClick={() => void runManage({ action: "inspect" })}
+					>
+						<RefreshCw className="size-4" />
+						刷新 Tailnet 观测
+					</Button>
+				)}
 			</CardHeader>
-			<CardContent className="space-y-5 text-sm">
+			<CardContent className="space-y-6 text-sm">
 				{statusError ? (
 					<div className="flex items-center justify-between gap-3">
 						<p className="text-destructive">{statusError}</p>
@@ -314,253 +384,272 @@ export function MachineTailnetPanel({ clientId }: { clientId: string }) {
 					<p className="text-muted-foreground">正在读取 Tailnet 状态…</p>
 				) : (
 					<>
-						<section aria-label="Tailnet 观测" className="space-y-2">
-							<div className="flex flex-wrap items-center gap-2">
-								<h3 className="font-medium">当前观测</h3>
-								{showHistory && (
-									<StatusChip label="历史观测 / 离线" tone="neutral" />
-								)}
-								{showStale && (
-									<StatusChip label="观测可能过期" tone="warning" />
-								)}
-							</div>
+						<section aria-label="Tailnet 观测" className="space-y-3">
+							<h3 className="font-medium">当前观测</h3>
 							{snapshot === null ? (
 								<p className="text-muted-foreground">未知 / 未报告</p>
-							) : (
-								<dl className="grid gap-2 sm:grid-cols-2">
-									<div>
-										<dt className="text-muted-foreground">安装</dt>
-										<dd>{INSTALLED_LABELS[snapshot.installed]}</dd>
-									</div>
-									<div>
-										<dt className="text-muted-foreground">版本</dt>
-										<dd>{snapshot.version ?? "未知"}</dd>
-									</div>
-									<div>
-										<dt className="text-muted-foreground">服务</dt>
-										<dd>{SERVICE_LABELS[snapshot.service]}</dd>
-									</div>
-									<div>
-										<dt className="text-muted-foreground">后端</dt>
-										<dd>{BACKEND_LABELS[snapshot.backend]}</dd>
-									</div>
-									<div>
-										<dt className="text-muted-foreground">节点名称</dt>
-										<dd>{snapshot.nodeName ?? "未知"}</dd>
-									</div>
-									<div>
-										<dt className="text-muted-foreground">Tailnet 地址</dt>
-										<dd>
-											{[...snapshot.ipv4, ...snapshot.ipv6].join(", ") || "无"}
-										</dd>
-									</div>
-									<div>
-										<dt className="text-muted-foreground">观测时间</dt>
-										<dd>{formatObservedAt(snapshot.observedAt)}</dd>
-									</div>
+							) : snapshot.installed === "no" ? (
+								<dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+									<ObservationCell label="安装">
+										{INSTALLED_LABELS[snapshot.installed]}
+									</ObservationCell>
 									{snapshot.errorCode && (
-										<div>
-											<dt className="text-muted-foreground">最近错误</dt>
-											<dd>{snapshot.errorCode}</dd>
-										</div>
+										<ObservationCell label="最近错误">
+											<span className="font-mono text-xs">{snapshot.errorCode}</span>
+										</ObservationCell>
+									)}
+									<ObservationCell label="观测时间">
+										{formatObservedAt(snapshot.observedAt)}
+									</ObservationCell>
+								</dl>
+							) : (
+								<dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+									<ObservationCell label="安装">
+										{INSTALLED_LABELS[snapshot.installed]}
+									</ObservationCell>
+									<ObservationCell label="版本">
+										{snapshot.version ?? "未知"}
+									</ObservationCell>
+									<ObservationCell label="服务">
+										{SERVICE_LABELS[snapshot.service]}
+									</ObservationCell>
+									<ObservationCell label="后端">
+										{BACKEND_LABELS[snapshot.backend]}
+									</ObservationCell>
+									<ObservationCell label="节点名称">
+										<span className="font-mono text-xs">
+											{snapshot.nodeName ?? "未知"}
+										</span>
+									</ObservationCell>
+									<ObservationCell label="Tailnet 地址">
+										{tailnetIps ? (
+											<div className="flex flex-wrap items-center gap-1.5">
+												<span className="font-mono text-xs">{tailnetIps}</span>
+												<Button
+													type="button"
+													size="sm"
+													variant="ghost"
+													aria-label="复制 Tailnet 地址"
+													className="h-6 px-1.5 text-xs text-muted-foreground hover:text-foreground"
+													onClick={() => void handleCopyIps()}
+												>
+													{copiedIps ? (
+														<>
+															<Check className="size-3 text-emerald-500" />
+															已复制
+														</>
+													) : (
+														<>
+															<Copy className="size-3" />
+															复制
+														</>
+													)}
+												</Button>
+												{copyIpsError && (
+													<span className="text-xs text-destructive">复制失败</span>
+												)}
+											</div>
+										) : (
+											"无"
+										)}
+									</ObservationCell>
+									<ObservationCell label="观测时间">
+										{formatObservedAt(snapshot.observedAt)}
+									</ObservationCell>
+									{snapshot.errorCode && (
+										<ObservationCell label="最近错误">
+											<span className="font-mono text-xs">{snapshot.errorCode}</span>
+										</ObservationCell>
 									)}
 								</dl>
 							)}
 						</section>
 
-						<section aria-label="Tailnet 凭据" className="space-y-2">
-							<div className="flex flex-wrap items-center justify-between gap-2">
-								<h3 className="font-medium">Tailnet 凭据</h3>
-								<Link
-									className="text-sm font-medium text-primary hover:underline"
-									to="/settings/tailnet"
-								>
-									在设置中管理凭据
-								</Link>
-							</div>
-							<p className="text-xs text-muted-foreground">
-								只保存名称、声明与使用状态；密钥加密保存且不再回显。声明不代表真实验证。
-							</p>
-							{keys.length === 0 ? (
-								<p className="text-muted-foreground">尚未导入凭据</p>
-							) : (
-								<>
-									<Label htmlFor="tailnet-key-select">选择 Tailnet 凭据</Label>
-									<select
-										id="tailnet-key-select"
-										className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm"
-										value={selectedKeyId}
-										onChange={(event) => {
-											setSelectedKeyId(event.target.value);
-											// 换凭据就重新确认：上一枚 key 的确认不能沿用到这一次
-											setConfirmedKeyId(null);
-										}}
+						<div className="grid gap-6 border-t border-border/60 pt-5 lg:grid-cols-[1.2fr_1fr]">
+							<section aria-label="Tailnet 凭据" className="space-y-3">
+								<div className="flex flex-wrap items-center justify-between gap-2">
+									<h3 className="font-medium">Tailnet 凭据</h3>
+									<Link
+										className="text-sm font-medium text-primary hover:underline"
+										to="/settings/tailnet"
 									>
-										<option value="">未选择</option>
-										{keys.map((key) => {
-											const selectable =
-												key.use === "available" ||
-												(key.use === "uncertain" &&
-													key.declaredReuse === "reusable");
-											return (
-												<option key={key.id} value={key.id} disabled={!selectable}>
-													{!selectable
-														? `${key.name}（${USE_LABELS[key.use]}，不可用于加入）`
-														: key.use === "available"
-															? key.name
-															: `${key.name}（状态不确定，确认后可重试）`}
-												</option>
-											);
-										})}
-									</select>
-									<ul className="space-y-2">
-										{keys.map((key) => {
-											const reusableUncertain =
-												key.use === "uncertain" && key.declaredReuse === "reusable";
-											const hint = reusableUncertain
-												? REUSABLE_UNCERTAIN_HINT
-												: UNUSABLE_HINTS[key.use];
-											return (
-												<li
-													key={key.id}
-													className="flex flex-wrap items-baseline gap-x-3 gap-y-1"
-												>
-													<span className="font-medium">{key.name}</span>
-													<span>{REUSE_LABELS[key.declaredReuse]}</span>
-													<span>使用：{USE_LABELS[key.use]}</span>
-													{hint && (
-														<span className="text-xs text-muted-foreground">
-															{hint}
-														</span>
-													)}
-													{key.declaredExpiresAt && (
-														<span className="text-xs text-muted-foreground">
-															声明过期于{" "}
-															{formatObservedAt(key.declaredExpiresAt)}
-														</span>
-													)}
-												</li>
-											);
-										})}
-									</ul>
-									{availableKeys.length === 0 && (
-										<p className="text-xs text-destructive">
-											没有可直接使用的凭据：只有「可用」的凭据能被直接预留。
-											{reusableUncertainKeys.length > 0
-												? "已声明可复用的「状态不确定」凭据在勾选确认后仍可再下发一次——前提是该 Auth key 未过期且未被撤销。"
-												: "状态不确定表示上次下发后结果不明，一次性 Auth key 不能保证可重复使用，因此 VCPDeck 不会自动重试；请先到设置页导入一枚新的 Auth key。"}
-										</p>
-									)}
-								</>
-							)}
-						</section>
-
-						<section aria-label="Tailnet 管理" className="space-y-3">
-							<h3 className="font-medium">管理操作</h3>
-							{!status.supported && (
+										在设置中管理凭据
+									</Link>
+								</div>
 								<p className="text-xs text-muted-foreground">
-									该 Client 未声明 Tailnet 管理能力；只可查看历史观测。
+									只保存名称、声明与使用状态；密钥加密保存且不再回显。声明不代表真实验证。
 								</p>
-							)}
-							<div className="flex flex-wrap items-center gap-2">
-								<Button
-									type="button"
-									size="sm"
-									variant="outline"
-									disabled={!canOperate}
-									onClick={() => void runManage({ action: "inspect" })}
-								>
-									<RefreshCw className="size-4" />
-									刷新 Tailnet 观测
-								</Button>
-							</div>
-							<label className="flex items-start gap-2 text-xs text-muted-foreground">
-								<input
-									type="checkbox"
-									checked={installIfMissing}
-									disabled={!canOperate}
-									onChange={(event) => setInstallIfMissing(event.target.checked)}
-								/>
-								<span>
-									如果尚未安装，允许安装官方 Tailscale 1.104.5（需要 Client
-									管理员/root 权限；已有安装或状态时不覆盖）
-								</span>
-							</label>
-							{selectedReusableUncertain && (
+								{keys.length === 0 ? (
+									<p className="text-muted-foreground">尚未导入凭据</p>
+								) : (
+									<>
+										<div className="space-y-1.5">
+											<Label htmlFor="tailnet-key-select">选择 Tailnet 凭据</Label>
+											<select
+												id="tailnet-key-select"
+												className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm"
+												value={selectedKeyId}
+												onChange={(event) => {
+													setSelectedKeyId(event.target.value);
+													// 换凭据就重新确认：上一枚 key 的确认不能沿用到这一次
+													setConfirmedKeyId(null);
+												}}
+											>
+												<option value="">未选择</option>
+												{keys.map((key) => {
+													const selectable =
+														key.use === "available" ||
+														(key.use === "uncertain" &&
+															key.declaredReuse === "reusable");
+													return (
+														<option key={key.id} value={key.id} disabled={!selectable}>
+															{!selectable
+																? `${key.name}（${USE_LABELS[key.use]}，不可用于加入）`
+																: key.use === "available"
+																	? key.name
+																	: `${key.name}（状态不确定，确认后可重试）`}
+														</option>
+													);
+												})}
+											</select>
+										</div>
+										<ul className="space-y-1.5 text-xs">
+											{keys.map((key) => {
+												const reusableUncertain =
+													key.use === "uncertain" && key.declaredReuse === "reusable";
+												const hint = reusableUncertain
+													? REUSABLE_UNCERTAIN_HINT
+													: UNUSABLE_HINTS[key.use];
+												return (
+													<li
+														key={key.id}
+														className="flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded-md border border-border/40 bg-secondary/10 px-2.5 py-1.5"
+													>
+														<span className="text-sm font-medium">{key.name}</span>
+														<span>{REUSE_LABELS[key.declaredReuse]}</span>
+														<span>使用：{USE_LABELS[key.use]}</span>
+														{hint && (
+															<span className="text-muted-foreground">
+																{hint}
+															</span>
+														)}
+														{key.declaredExpiresAt && (
+															<span className="text-muted-foreground">
+																声明过期于{" "}
+																{formatObservedAt(key.declaredExpiresAt)}
+															</span>
+														)}
+													</li>
+												);
+											})}
+										</ul>
+										{availableKeys.length === 0 && (
+											<p className="text-xs text-destructive">
+												没有可直接使用的凭据：只有「可用」的凭据能被直接预留。
+												{reusableUncertainKeys.length > 0
+													? "已声明可复用的「状态不确定」凭据在勾选确认后仍可再下发一次——前提是该 Auth key 未过期且未被撤销。"
+													: "状态不确定表示上次下发后结果不明，一次性 Auth key 不能保证可重复使用，因此 VCPDeck 不会自动重试；请先到设置页导入一枚新的 Auth key。"}
+											</p>
+										)}
+									</>
+								)}
+							</section>
+
+							<section aria-label="Tailnet 管理" className="space-y-3">
+								<h3 className="font-medium">管理操作</h3>
+								{!status.supported && (
+									<p className="text-xs text-muted-foreground">
+										该 Client 未声明 Tailnet 管理能力；只可查看历史观测。
+									</p>
+								)}
 								<label className="flex items-start gap-2 text-xs text-muted-foreground">
 									<input
 										type="checkbox"
-										checked={allowUncertainReuse}
+										checked={installIfMissing}
 										disabled={!canOperate}
-										onChange={(event) =>
-											setConfirmedKeyId(
-												event.target.checked ? selectedKeyId : null,
-											)
-										}
+										onChange={(event) => setInstallIfMissing(event.target.checked)}
 									/>
 									<span>
-										我确认这枚 Auth key 仍然有效且未被撤销，允许在「状态不确定」的情况下再下发一次
-										（一次性 key 不能重试；确认错误只会再失败一次，不会自动重试）
+										如果尚未安装，允许安装官方 Tailscale 1.104.5（需要 Client
+										管理员/root 权限；已有安装或状态时不覆盖）
 									</span>
 								</label>
-							)}
-							<div className="flex flex-wrap items-center gap-2">
-								<Button
-									type="button"
-									size="sm"
-									disabled={!canJoin}
-									onClick={() =>
-										void runManage({
-											action: "ensure",
-											credentialId: selectedKeyId,
-											installIfMissing,
-											...(allowUncertainReuse && selectedReusableUncertain
-												? { allowUncertainReuse: true }
-												: {}),
-										})
-									}
-								>
-									<ShieldAlert className="size-4" />
-									加入 Tailnet（使用选中凭据）
-								</Button>
-							</div>
-							<p className="text-xs text-muted-foreground">
-								加入 Tailnet 会改变该机器的网络出口与 DNS
-								策略；仅在明确需要时执行。已有登录身份时不会自动覆盖。
-							</p>
-							{actionError && <p className="text-destructive">{actionError}</p>}
-							{job && (
-								<div
-									data-testid="tailnet-job"
-									className="space-y-1 rounded-md border border-border/70 px-3 py-2"
-								>
-									<p>
-										Job {job.jobId}：
-										{job.stage
-											? STAGE_LABELS[job.stage]
-											: (STATUS_LABELS[job.status] ?? job.status)}
-									</p>
-									{job.errorCode && (
-										<p className="text-destructive">错误码：{job.errorCode}</p>
-									)}
-									<div className="flex flex-wrap items-center gap-2">
-										<Button
-											type="button"
-											size="sm"
-											variant="destructive"
-											disabled={busy || job.status === "cancelled"}
-											onClick={() => void cancelJob()}
-										>
-											取消 Job
-										</Button>
-										<span className="text-xs text-muted-foreground">
-											取消不会自动撤销已安装软件、已生效登录或其他机器的改动。
+								{selectedReusableUncertain && (
+									<label className="flex items-start gap-2 text-xs text-muted-foreground">
+										<input
+											type="checkbox"
+											checked={allowUncertainReuse}
+											disabled={!canOperate}
+											onChange={(event) =>
+												setConfirmedKeyId(
+													event.target.checked ? selectedKeyId : null,
+												)
+											}
+										/>
+										<span>
+											我确认这枚 Auth key 仍然有效且未被撤销，允许在「状态不确定」的情况下再下发一次
+											（一次性 key 不能重试；确认错误只会再失败一次，不会自动重试）
 										</span>
-									</div>
+									</label>
+								)}
+								<div className="flex flex-wrap items-center gap-2 pt-1">
+									<Button
+										type="button"
+										size="sm"
+										disabled={!canJoin}
+										onClick={() =>
+											void runManage({
+												action: "ensure",
+												credentialId: selectedKeyId,
+												installIfMissing,
+												...(allowUncertainReuse && selectedReusableUncertain
+													? { allowUncertainReuse: true }
+													: {}),
+											})
+										}
+									>
+										<ShieldAlert className="size-4" />
+										加入 Tailnet（使用选中凭据）
+									</Button>
 								</div>
-							)}
-							{notice && <p className="text-xs text-muted-foreground">{notice}</p>}
-						</section>
+								<p className="text-xs text-muted-foreground">
+									加入 Tailnet 会改变该机器的网络出口与 DNS
+									策略；仅在明确需要时执行。已有登录身份时不会自动覆盖。
+								</p>
+								{actionError && <p className="text-destructive">{actionError}</p>}
+								{job && (
+									<div
+										data-testid="tailnet-job"
+										className="space-y-1 rounded-md border border-border/70 px-3 py-2"
+									>
+										<p>
+											Job {job.jobId}：
+											{job.stage
+												? STAGE_LABELS[job.stage]
+												: (STATUS_LABELS[job.status] ?? job.status)}
+										</p>
+										{job.errorCode && (
+											<p className="text-destructive">错误码：{job.errorCode}</p>
+										)}
+										<div className="flex flex-wrap items-center gap-2">
+											<Button
+												type="button"
+												size="sm"
+												variant="destructive"
+												disabled={busy || job.status === "cancelled"}
+												onClick={() => void cancelJob()}
+											>
+												取消 Job
+											</Button>
+											<span className="text-xs text-muted-foreground">
+												取消不会自动撤销已安装软件、已生效登录或其他机器的改动。
+											</span>
+										</div>
+									</div>
+								)}
+								{notice && <p className="text-xs text-muted-foreground">{notice}</p>}
+							</section>
+						</div>
 					</>
 				)}
 			</CardContent>

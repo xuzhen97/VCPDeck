@@ -119,9 +119,11 @@ describe("MachineAnnotationsPanel", () => {
 		});
 		fireEvent.click(screen.getByRole("button", { name: "保存" }));
 
-		expect(
-			await screen.findByTestId("machine-public-address"),
-		).toHaveTextContent("5.6.7.8");
+		await waitFor(() =>
+			expect(screen.getByTestId("machine-public-address")).toHaveTextContent(
+				"5.6.7.8",
+			),
+		);
 		expect(updateAnnotations).toHaveBeenCalledWith("c1", {
 			publicAddress: { v4: ["5.6.7.8"], v6: [], host: null },
 			notes: "新备注",
@@ -263,5 +265,31 @@ describe("MachineAnnotationsPanel", () => {
 				notes: "既有维护窗口",
 			}),
 		);
+	});
+
+	it("publicAddress 模式展示已声明徽章并支持一键复制", async () => {
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		Object.defineProperty(navigator, "clipboard", {
+			value: { writeText },
+			configurable: true,
+		});
+		renderPanel(
+			{
+				...baseClient,
+				annotations: {
+					publicAddress: { v4: ["82.156.198.226"], v6: [], host: null },
+					notes: null,
+					updatedAt: "2026-12-27T00:00:00.000Z",
+				},
+			},
+			undefined,
+			"publicAddress",
+		);
+		expect(screen.getByText("已声明")).toBeVisible();
+		fireEvent.click(screen.getByRole("button", { name: "复制公网地址" }));
+		await waitFor(() =>
+			expect(writeText).toHaveBeenCalledWith("82.156.198.226"),
+		);
+		expect(await screen.findByText("已复制")).toBeVisible();
 	});
 });

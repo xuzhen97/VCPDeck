@@ -893,7 +893,7 @@ vcpdeck tailnet ensure <clientId> --key-id <id> [--install-if-missing] [--wait] 
 
 Auth key 只从 stdin 读入，**不接受 `--auth-key` 明文参数**。`--wait` 只轮询既有 Job，不会自动重试或自动安装；`awaiting-approval` 表示需要在 Tailscale 管理端完成设备批准。
 
-Frontend 的 `/settings/tailnet` 是全局凭据维护入口，与 Token、Git 密钥等设置项并列；机器工作区的 `网络` 标签页合并了公网地址声明、Tailnet 观测与机器 FRP 映射，其中 Tailnet 区块只选择已有凭据并发起 `inspect`/`ensure`，不在机器页重复导入或删除（旧 `/machines/:clientId/frp` 与 `/tailnet` 入口自动跳转至 `/network`）。凭据属于 Server 全局资产，不绑定单台机器。
+Frontend 的 `/settings/tailnet` 是全局凭据维护入口，与 Token、Git 密钥等设置项并列；机器工作区保持「映射」（FRP 端口映射）独立标签页，「网络」标签页上下展示公网地址声明与 Tailnet 观测/操作，其中 Tailnet 区块只选择已有凭据并发起 `inspect`/`ensure`，不在机器页重复导入或删除（旧 `/machines/:clientId/tailnet` 入口自动跳转至 `/network`）。凭据属于 Server 全局资产，不绑定单台机器。
 
 Job result 的 `stage` 取值为 `inspected`、`installed`、`joined`、`existing-login`、`awaiting-approval`、`interrupted`。取消、超时或断线不会撤销已安装软件、已生效登录或其他机器的变更；`interrupted` 必须结合摘要人工核对。
 
