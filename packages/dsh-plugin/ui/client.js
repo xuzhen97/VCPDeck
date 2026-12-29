@@ -1418,7 +1418,7 @@ window.__ModuleLoader__.load({
 											mcpGatewayEnabled: e.target.checked,
 										}),
 								}),
-								"启用网关工具（mcp_list_catalog / mcp_search_tools / mcp_describe_tools / mcp_call_tool）",
+								"启用网关工具（vd_mcp_list_catalog / vd_mcp_search_tools / vd_mcp_describe_tools / vd_mcp_call_tool）",
 							),
 						),
 						h(

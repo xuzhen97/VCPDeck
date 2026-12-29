@@ -20,7 +20,11 @@ export { createDshStudioApiHandler, DSH_STUDIO_API_PREFIX } from "./http-api.js"
 export { registerDshLifecycleHooks } from "./lifecycle-hooks.js";
 export { registerDshStudioSkills } from "./skills-provider.js";
 export { DshStudioRuntime, resolveDshStudioDataDir } from "./studio-runtime.js";
-export { DshStudioToolRegistry } from "./tool-registry.js";
+export {
+	DSH_GATEWAY_META_TOOL_NAME_MAP,
+	DshStudioToolRegistry,
+	rewriteDshGatewayMetaText,
+} from "./tool-registry.js";
 export type {
 	DshAgentLike,
 	DshBannerMessage,

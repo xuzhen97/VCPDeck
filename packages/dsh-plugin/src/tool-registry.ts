@@ -39,9 +39,35 @@ function sessionIdOf(exec?: DshToolExecContext): string | undefined {
 }
 
 /**
+ * DSH 宿主侧 VCPDeck MCP 网关 4 元工具固定名称映射（统一加 `vd_` 前缀）。
+ *
+ * DSH 的 `ctx.tools` 为所有插件共享的扁平全局命名空间，固定前缀可彻底避免与
+ * `dsh-mcp-manager` 的 `mcp_search_tools` / `mcp_describe_tool` / `mcp_execute_tool`
+ * 发生同名冲突或启动顺序竞态，并避免模型误将网关工具交给外部 MCP 执行器调用。
+ */
+export const DSH_GATEWAY_META_TOOL_NAME_MAP: Readonly<Record<string, string>> =
+	{
+		mcp_list_catalog: "vd_mcp_list_catalog",
+		mcp_search_tools: "vd_mcp_search_tools",
+		mcp_describe_tools: "vd_mcp_describe_tools",
+		mcp_call_tool: "vd_mcp_call_tool",
+	};
+
+const GATEWAY_META_TOOL_REF_RE =
+	/\b(mcp_list_catalog|mcp_search_tools|mcp_describe_tools|mcp_call_tool)\b/g;
+
+/** 将网关描述或引导提示中的裸元工具名替换为 DSH 侧的 `vd_mcp_*` 名称。 */
+export function rewriteDshGatewayMetaText(text: string): string {
+	return text.replace(
+		GATEWAY_META_TOOL_REF_RE,
+		(match) => DSH_GATEWAY_META_TOOL_NAME_MAP[match] ?? match,
+	);
+}
+
+/**
  * 统一管理 DSH 侧的工具注册与毫秒级热插拔：
  * - 核心工具（`vcp_*`、`horon_cli`、`horon`、`horon_circuit_status`）随插件常驻；
- * - VCPDeck MCP 网关工具（`mcp_*`）与本机 ProjectForge 工具（`pf_*`）由设置开关实时热注册/热卸载。
+ * - VCPDeck MCP 网关工具（`vd_mcp_*` 及可选置顶工具）与本机 ProjectForge 工具（`pf_*`）由设置开关实时热注册/热卸载。
  */
 export class DshStudioToolRegistry {
 	private coreDisposers: Array<() => void> = [];
@@ -68,11 +94,19 @@ export class DshStudioToolRegistry {
 		def: DshToolDefinition,
 		bucket: Array<() => void>,
 		nameSet: Set<string>,
-	): void {
-		const disposer = this.ctx.tools.register(def);
-		nameSet.add(def.name);
-		if (typeof disposer === "function") {
-			bucket.push(disposer);
+	): boolean {
+		try {
+			const disposer = this.ctx.tools.register(def);
+			nameSet.add(def.name);
+			if (typeof disposer === "function") {
+				bucket.push(disposer);
+			}
+			return true;
+		} catch (err) {
+			this.ctx.logger?.warn?.(
+				`vcpdeck-studio: 注册工具 "${def.name}" 失败（已跳过，不影响其余工具）：${err instanceof Error ? err.message : String(err)}`,
+			);
+			return false;
 		}
 	}
 
@@ -885,16 +919,25 @@ export class DshStudioToolRegistry {
 			if (this.disposed) return;
 
 			for (const tool of tools) {
+				const exposedName =
+					DSH_GATEWAY_META_TOOL_NAME_MAP[tool.name] ?? tool.name;
 				if (
-					this.registeredCoreNames.has(tool.name) ||
-					this.registeredPfNames.has(tool.name)
+					this.registeredCoreNames.has(exposedName) ||
+					this.registeredPfNames.has(exposedName)
 				) {
 					continue;
 				}
+				const baseDesc = rewriteDshGatewayMetaText(
+					tool.description || `VCPDeck MCP 网关工具 (${profile})`,
+				);
+				const description =
+					tool.name === "mcp_list_catalog"
+						? `${baseDesc}（查到工具名后请使用 vd_mcp_describe_tools 查看参数、vd_mcp_call_tool 调用）`
+						: baseDesc;
 				this.safeRegister(
 					{
-						name: tool.name,
-						description: tool.description || `VCPDeck MCP 网关工具 (${profile})`,
+						name: exposedName,
+						description,
 						parameters: tool.inputSchema ?? { type: "object", properties: {} },
 						output: TEXT_OUTPUT,
 						execute: async (rawArgs, exec) => {
@@ -908,9 +951,14 @@ export class DshStudioToolRegistry {
 									tool.name,
 									rawArgs,
 								);
-								const text = result.content.map((c) => c.text).join("\n");
+								const rawText = result.content.map((c) => c.text).join("\n");
+								const text =
+									tool.name === "mcp_list_catalog" ||
+									tool.name === "mcp_search_tools"
+										? rewriteDshGatewayMetaText(rawText)
+										: rawText;
 								this.runtime.recordAudit({
-									toolName: tool.name,
+									toolName: exposedName,
 									agentName: activeAgent,
 									command: `gateway:${curSettings.mcpGatewayProfile}`,
 									summary: result.isError ? "error" : "ok",
@@ -927,7 +975,7 @@ export class DshStudioToolRegistry {
 							} catch (err) {
 								const msg = err instanceof Error ? err.message : String(err);
 								this.runtime.recordAudit({
-									toolName: tool.name,
+									toolName: exposedName,
 									agentName: activeAgent,
 									command: `gateway:${curSettings.mcpGatewayProfile}`,
 									summary: "error",

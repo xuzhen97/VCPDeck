@@ -287,6 +287,13 @@ const STUDIO_BARE_TOOL_NAMES = new Set([
 	"mcp_call_tool",
 ]);
 
+const DSH_VD_GATEWAY_TOOL_ALIASES: Readonly<Record<string, string>> = {
+	vd_mcp_list_catalog: "mcp_list_catalog",
+	vd_mcp_search_tools: "mcp_search_tools",
+	vd_mcp_describe_tools: "mcp_describe_tools",
+	vd_mcp_call_tool: "mcp_call_tool",
+};
+
 function addStudioMcpCandidates(
 	candidates: Set<string>,
 	innerTool: string,
@@ -350,6 +357,11 @@ export function resolveToolNameCandidates(
 		candidates.add("horon_cli");
 		addStudioMcpCandidates(candidates, "horon_cli");
 		addStudioMcpCandidates(candidates, "horon");
+	} else if (primary in DSH_VD_GATEWAY_TOOL_ALIASES) {
+		const canonical = DSH_VD_GATEWAY_TOOL_ALIASES[primary];
+		candidates.add(canonical);
+		addStudioMcpCandidates(candidates, canonical);
+		addStudioMcpCandidates(candidates, primary);
 	} else if (STUDIO_BARE_TOOL_NAMES.has(primary) || primary.startsWith("pf_")) {
 		addStudioMcpCandidates(candidates, primary);
 	} else if (primary.startsWith("mcp_") && !primary.startsWith("mcp__")) {

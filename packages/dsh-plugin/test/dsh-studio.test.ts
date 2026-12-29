@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import {
 	openRulesDatabase,
+	resolveToolNameCandidates,
 	saveHoronCredentials,
 	saveSettings,
 } from "@vcpdeck/studio-core";
@@ -300,19 +301,21 @@ describe("@vcpdeck/dsh-studio 全功能 DSH 原生插件", () => {
 
 		await plugin.mountReady;
 
-		// 1. 初始全部开启：核心 + 网关 + 31 个 PF 工具均已注册
+		// 1. 初始全部开启：核心 + 网关（vd_mcp_*）+ 31 个 PF 工具均已注册
 		expect(mock.tools.has("vcp_agents")).toBe(true);
 		expect(mock.tools.has("horon_cli")).toBe(true);
 		expect(mock.tools.has("horon")).toBe(true);
-		expect(mock.tools.has("mcp_list_catalog")).toBe(true);
+		expect(mock.tools.has("vd_mcp_list_catalog")).toBe(true);
+		expect(mock.tools.has("vd_mcp_call_tool")).toBe(true);
+		expect(mock.tools.has("mcp_list_catalog")).toBe(false);
 		expect(mock.tools.has("pf_health")).toBe(true);
 		expect(plugin.registry.getRegisteredCounts().pf).toBeGreaterThanOrEqual(30);
 
-		// 2. 实际调用热注册的 pf_health 和 mcp_list_catalog
+		// 2. 实际调用热注册的 pf_health 和 vd_mcp_list_catalog
 		const pfRes = await mock.tools.get("pf_health")!.execute({});
 		expect(String(pfRes)).toContain('"status": "ok"');
-		const gwRes = await mock.tools.get("mcp_list_catalog")!.execute({});
-		expect(String(gwRes)).toContain("mcp_list_catalog");
+		const gwRes = await mock.tools.get("vd_mcp_list_catalog")!.execute({});
+		expect(String(gwRes)).toContain("vd_mcp_list_catalog");
 
 		// 3. 通过 HTTP API 检测冲突并关闭 PF 与网关（实时热卸载，无需重启）
 		const handler = createDshStudioApiHandler(plugin.runtime, plugin.registry);
@@ -341,7 +344,7 @@ describe("@vcpdeck/dsh-studio 全功能 DSH 原生插件", () => {
 		);
 		expect(offRes.status).toBe(200);
 		expect(mock.tools.has("pf_health")).toBe(false);
-		expect(mock.tools.has("mcp_list_catalog")).toBe(false);
+		expect(mock.tools.has("vd_mcp_list_catalog")).toBe(false);
 		expect(mock.tools.has("vcp_agents")).toBe(true);
 
 		// 4. 重新开启 PF（实时热恢复）
@@ -353,7 +356,7 @@ describe("@vcpdeck/dsh-studio 全功能 DSH 原生插件", () => {
 		);
 		expect(onRes.status).toBe(200);
 		expect(mock.tools.has("pf_health")).toBe(true);
-		expect(mock.tools.has("mcp_list_catalog")).toBe(false);
+		expect(mock.tools.has("vd_mcp_list_catalog")).toBe(false);
 
 		// 5. 技能提供者包含 projectforge-local
 		const provider = mock.getProvider();
@@ -1193,6 +1196,206 @@ describe("@vcpdeck/dsh-studio 全功能 DSH 原生插件", () => {
 			}),
 			expect.anything(),
 		);
+
+		plugin.dispose();
+	});
+
+	it("与 dsh-mcp-manager 同名共存与单工具容错：网关 4 元工具固定 vd_ 前缀映射且不因单条撞名中断", async () => {
+		const mock = createMockDshContext();
+		// 模拟真实 DSH ctx.tools.register 的严格重名抛错行为
+		const strictRegister = mock.ctx.tools.register.bind(mock.ctx.tools);
+		mock.ctx.tools.register = (def) => {
+			if (mock.tools.has(def.name)) {
+				throw new Error(`tool "${def.name}" is already registered`);
+			}
+			return strictRegister(def);
+		};
+
+		// 预先模拟 dsh-mcp-manager（onDemandToolInjection=true）注册的 broker 工具及一个撞名第三方工具
+		const foreignSearch = vi.fn(() => "foreign");
+		mock.ctx.tools.register({
+			name: "mcp_search_tools",
+			description: "foreign dsh-mcp-manager broker",
+			parameters: { type: "object", properties: {} },
+			execute: foreignSearch,
+		});
+		mock.ctx.tools.register({
+			name: "mcp_describe_tool",
+			description: "foreign",
+			parameters: { type: "object", properties: {} },
+			execute: () => "foreign",
+		});
+		mock.ctx.tools.register({
+			name: "mcp_execute_tool",
+			description: "foreign",
+			parameters: { type: "object", properties: {} },
+			execute: () => "foreign",
+		});
+		mock.ctx.tools.register({
+			name: "vcpdeck__dup_pinned",
+			description: "foreign dup",
+			parameters: { type: "object", properties: {} },
+			execute: () => "foreign",
+		});
+
+		const calledGatewayNames: string[] = [];
+		const gatewayFetch = vi.fn(async (_input: any, init?: RequestInit) => {
+			const body = JSON.parse(String(init?.body || "{}")) as {
+				id?: number;
+				method?: string;
+				params?: Record<string, unknown>;
+			};
+			if (body.method === "initialize") {
+				return new Response(
+					JSON.stringify({
+						jsonrpc: "2.0",
+						id: body.id,
+						result: { protocolVersion: "2025-03-26", capabilities: { tools: {} } },
+					}),
+					{
+						status: 200,
+						headers: {
+							"Content-Type": "application/json",
+							"Mcp-Session-Id": "dsh-gw-strict",
+						},
+					},
+				);
+			}
+			if (body.method === "tools/list") {
+				return new Response(
+					JSON.stringify({
+						jsonrpc: "2.0",
+						id: body.id,
+						result: {
+							tools: [
+								{
+									name: "mcp_list_catalog",
+									description: "列出目录，或调 mcp_search_tools 检索",
+									inputSchema: { type: "object", properties: {} },
+								},
+								{
+									name: "mcp_search_tools",
+									description: "按关键词检索网关工具",
+									inputSchema: { type: "object", properties: {} },
+								},
+								{
+									name: "vcpdeck__dup_pinned",
+									description: "会撞名的置顶工具",
+									inputSchema: { type: "object", properties: {} },
+								},
+								{
+									name: "mcp_describe_tools",
+									description: "批量查 Schema",
+									inputSchema: { type: "object", properties: {} },
+								},
+								{
+									name: "mcp_call_tool",
+									description: "调用网关工具",
+									inputSchema: { type: "object", properties: {} },
+								},
+								{
+									name: "vcpdeck__list_machines",
+									description: "正常置顶工具",
+									inputSchema: { type: "object", properties: {} },
+								},
+							],
+						},
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			if (body.method === "tools/call") {
+				const rawName = String(body.params?.name ?? "");
+				calledGatewayNames.push(rawName);
+				const payload =
+					rawName === "mcp_list_catalog"
+						? {
+								hint: "可传 upstream 查看某服务工具清单，或直接调用 mcp_search_tools 检索目标能力。",
+							}
+						: { called: rawName, args: body.params?.arguments };
+				return new Response(
+					JSON.stringify({
+						jsonrpc: "2.0",
+						id: body.id,
+						result: {
+							content: [{ type: "text", text: JSON.stringify(payload) }],
+						},
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			return new Response("{}", { status: 200 });
+		});
+
+		const plugin = createDshStudioPlugin(
+			mock.ctx,
+			{},
+			{
+				dataDir,
+				fallbackDataDirs: [fallbackDir],
+				resolveAuth: async () => ({
+					server: "https://deck.example.com",
+					headers: { Authorization: "Bearer test" },
+					summary: {
+						name: "prod",
+						server: "https://deck.example.com",
+						authType: "bearer",
+						maskedCredential: "tes...****",
+						source: "test",
+					},
+				}),
+				gatewayFetch,
+				pfClientOptions: {
+					baseUrl: "http://127.0.0.1:28765",
+					token: "vcp_pf_test",
+					fetch: createMockPfFetch(),
+				},
+			},
+		);
+
+		await plugin.mountReady;
+
+		// 1. 4 个网关元工具全部以 vd_ 前缀注册，且不覆盖 dsh-mcp-manager 的 mcp_search_tools
+		expect(mock.tools.has("vd_mcp_list_catalog")).toBe(true);
+		expect(mock.tools.has("vd_mcp_search_tools")).toBe(true);
+		expect(mock.tools.has("vd_mcp_describe_tools")).toBe(true);
+		expect(mock.tools.has("vd_mcp_call_tool")).toBe(true);
+		expect(mock.tools.has("vcpdeck__list_machines")).toBe(true);
+		expect(mock.tools.get("mcp_search_tools")?.execute).toBe(foreignSearch);
+
+		// 2. 撞名的 vcpdeck__dup_pinned 仅记 warn 跳过，未中断后续工具注册
+		expect(mock.ctx.logger?.warn).toHaveBeenCalledWith(
+			expect.stringContaining('注册工具 "vcpdeck__dup_pinned" 失败'),
+		);
+
+		// 3. 描述与返回 hint 中的元工具名已自动改写为 vd_mcp_*
+		expect(mock.tools.get("vd_mcp_list_catalog")?.description).toContain(
+			"vd_mcp_search_tools",
+		);
+		expect(mock.tools.get("vd_mcp_list_catalog")?.description).toContain(
+			"vd_mcp_call_tool",
+		);
+
+		const catalogRes = await mock.tools.get("vd_mcp_list_catalog")!.execute({});
+		expect(String(catalogRes)).toContain("vd_mcp_search_tools");
+		expect(String(catalogRes)).not.toContain('"mcp_search_tools"');
+
+		// 4. 调用 vd_mcp_search_tools / vd_mcp_call_tool 时底层还原为网关原始名
+		await mock.tools.get("vd_mcp_search_tools")!.execute({ query: "machines" });
+		await mock.tools
+			.get("vd_mcp_call_tool")!
+			.execute({ name: "vcpdeck__list_machines", arguments: {} });
+		expect(calledGatewayNames).toEqual([
+			"mcp_list_catalog",
+			"mcp_search_tools",
+			"mcp_call_tool",
+		]);
+
+		// 5. Horon 候选名映射兼容云端规则（双端一致命中）
+		const candidates = resolveToolNameCandidates("vd_mcp_call_tool");
+		expect(candidates).toContain("vd_mcp_call_tool");
+		expect(candidates).toContain("mcp_call_tool");
+		expect(candidates).toContain("mcp__vcpdeck-studio__mcp_call_tool");
 
 		plugin.dispose();
 	});
