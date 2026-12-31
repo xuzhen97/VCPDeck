@@ -6,7 +6,6 @@ import { PROJECTFORGE_DEVELOPMENT_PROMPT } from "@vcpdeck/shared/projectforge-lo
 import { fetchVcpSkillDetailCached, fetchVcpSkillsIndexCached, } from "@vcpdeck/studio-core";
 import { getOptionalService } from "./types.js";
 const PROVIDER_NAME = "vcpdeck-dsh-studio";
-const VCP_SKILLS_PROVIDER_NAME = "vcpdeck-vcp-skills";
 const SKILL_RANK = 610;
 const VCP_SKILL_RANK = 590;
 function parseFrontmatter(raw) {
@@ -137,7 +136,7 @@ export function registerDshStudioSkills(ctx, options) {
                             description: s.description || `VCP Skill (${s.category})`,
                             invocation: { modelInvocable: true, userInvocable: true },
                             source: "remote",
-                            provider: VCP_SKILLS_PROVIDER_NAME,
+                            provider: PROVIDER_NAME,
                             path: `vcp-skill://${s.name}/SKILL.md`,
                             rank: VCP_SKILL_RANK,
                             locator: `vcp:${s.name}`,
@@ -152,8 +151,9 @@ export function registerDshStudioSkills(ctx, options) {
         },
         async get(candidate, opts) {
             const rawKey = candidate?.locator ?? candidate?.name ?? "";
-            if (rawKey.startsWith("vcp:") && runtime) {
-                const skillName = rawKey.slice(4);
+            const bundledItem = buildDescriptors().find((d) => d.name === rawKey);
+            if ((rawKey.startsWith("vcp:") || !bundledItem) && runtime) {
+                const skillName = rawKey.startsWith("vcp:") ? rawKey.slice(4) : rawKey;
                 const { client, summary } = await runtime.getClient();
                 const detail = await fetchVcpSkillDetailCached({
                     client,
@@ -163,7 +163,7 @@ export function registerDshStudioSkills(ctx, options) {
                     timeoutMs: 3000,
                 });
                 if (!detail) {
-                    throw new Error(`vcpdeck-vcp-skills: 无法读取技能 ${skillName}`);
+                    throw new Error(`${PROVIDER_NAME}: 无法读取技能 ${skillName}`);
                 }
                 const extraLines = [];
                 const refs = detail.files.filter((f) => f.startsWith("references/") || f.startsWith("templates/"));
@@ -181,12 +181,12 @@ export function registerDshStudioSkills(ctx, options) {
                     description: detail.description || detail.name,
                     invocation: { modelInvocable: true, userInvocable: true },
                     source: "remote",
-                    provider: VCP_SKILLS_PROVIDER_NAME,
+                    provider: PROVIDER_NAME,
                     path: `vcp-skill://${detail.name}/SKILL.md`,
                     content,
                 };
             }
-            const item = buildDescriptors().find((d) => d.name === rawKey);
+            const item = bundledItem;
             if (!item) {
                 throw new Error(`vcpdeck-dsh-studio: 未知技能 ${rawKey}`);
             }

@@ -400,7 +400,7 @@ VCPDeck 将原单机运行在 Electron / VCPChat 中的 ProjectForge（V 工程�
    - AGY（`mcp_search_tools` / `mcp_call_tool`）、DSH（`vd_mcp_*`）、CLI（`vcpdeck vcp plugins list|call`）与外部 MCP 客户端均通过 `lazy-meta` 按需发现与调用，零常驻 Token 膨胀。
 2. **SkillBridge 只读技能消费与按轮自动展开**：
    - 代理上游 `/v1/human/skills*` 只读接口（老版上游 404 时识别为 `VCP_SKILLS_UNSUPPORTED` 优雅降级），暴露 `/api/vcp-bridge/skills*` REST/SDK、`vcpdeck vcp skills list|read` CLI 及 `vcp_skills_list` / `vcp_skill_read` 只读工具；
-   - **DSH（`@vcpdeck/dsh-studio`）**：注册动态异步 `skills-provider`（`vcpdeck-vcp-skills`）实现零落盘原生技能发现；
+   - **DSH（`@vcpdeck/dsh-studio`）**：在 `vcpdeck-dsh-studio` `skills-provider` 内动态合并远端 `SkillBridge` 技能实现零落盘原生发现；
    - **AGY（`@vcpdeck/agy-plugin`）**：支持通过 `vcp_skill_read` 即时按需读取，并在侧栏「MCP 集成」页签一键增量同步至本地 `skills/vcp-*` 目录（`.vcpdeck-managed.json` 隔离托管，绝不误删用户自定义技能）；
    - **按轮语义自动展开**：`@vcpdeck/studio-core` 的 `matchAndExpandVcpSkills()` 并发挂入 AGY `PreInvocation` 与 DSH `agent/pre-step`，执行本地初筛（`< 2ms`）+ 可选复用 Horon JEV 并发复筛 + 5 轮滑窗去重（显式点名豁免）+ `4,500` 字符预算截断，由 `StudioSettings.vcpSkillsAutoExpand` 独立开关控制。
 

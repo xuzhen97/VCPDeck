@@ -1399,4 +1399,81 @@ describe("@vcpdeck/dsh-studio 全功能 DSH 原生插件", () => {
 
 		plugin.dispose();
 	});
+
+	it("merges remote SkillBridge skills under provider 'vcpdeck-dsh-studio' in list() and get()", async () => {
+		const mock = createMockDshContext();
+		const mockClient = {
+			vcpBridge: {
+				listSkills: vi.fn(async () => ({
+					version: "1.0",
+					etag: 'W/"dsh-sk-1"',
+					generatedAt: "2026-12-31T00:00:00.000Z",
+					cached: false,
+					skills: [
+						{
+							name: "android-native-dev",
+							description: "Android native app guide",
+							triggers: ["android"],
+							category: "dev",
+							threshold: 0.35,
+							hasScripts: true,
+							files: ["SKILL.md", "references/ui.md"],
+						},
+					],
+				})),
+				getSkill: vi.fn(async () => ({
+					name: "android-native-dev",
+					description: "Android native app guide",
+					triggers: ["android"],
+					category: "dev",
+					threshold: 0.35,
+					hasScripts: true,
+					files: ["SKILL.md", "references/ui.md"],
+					skillMd: "---\nname: android-native-dev\n---\n# Android Guide",
+					body: "# Android Guide",
+				})),
+			},
+		} as any;
+
+		const plugin = createDshStudioPlugin(
+			mock.ctx,
+			{ hooks: false },
+			{
+				dataDir,
+				fallbackDataDirs: [fallbackDir],
+				resolveClient: async () => ({
+					client: mockClient,
+					summary: {
+						name: "test",
+						server: "https://deck.example.test",
+						authType: "bearer",
+						maskedCredential: "****",
+						source: "test",
+					},
+				}),
+			},
+		);
+		await plugin.mountReady;
+
+		const provider = mock.getProvider();
+		expect(provider?.name).toBe("vcpdeck-dsh-studio");
+
+		const list = await provider.list();
+		const remoteCand = list.find((s: any) => s.name === "android-native-dev");
+		expect(remoteCand).toBeTruthy();
+		expect(remoteCand.provider).toBe("vcpdeck-dsh-studio");
+		expect(remoteCand.source).toBe("remote");
+
+		const loaded = await provider.get(remoteCand);
+		expect(loaded.provider).toBe("vcpdeck-dsh-studio");
+		expect(loaded.content).toContain("# Android Guide");
+		expect(loaded.content).toContain("vcp_skill_read");
+		expect(loaded.content).toContain("vd_mcp_search_tools");
+
+		// Even if locator is omitted, get({ name }) still resolves the remote skill under vcpdeck-dsh-studio
+		const loadedByName = await provider.get({ name: "android-native-dev" });
+		expect(loadedByName.provider).toBe("vcpdeck-dsh-studio");
+
+		plugin.dispose();
+	});
 });
