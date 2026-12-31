@@ -32,7 +32,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.46.3";
+    exports2.VERSION = "0.46.4";
   }
 });
 
@@ -5477,7 +5477,8 @@ var require_mcp = __commonJS({
   "../shared/dist/mcp.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
-    exports2.McpProtocolError = exports2.MCP_LIMITS = exports2.MCP_ERROR_CODES = exports2.MCP_META_TOOL_NAMES = exports2.MCP_DEFAULT_PROFILE_SLUG = exports2.MCP_DEFAULT_PROFILE_ID = exports2.MCP_BUILTIN_UPSTREAM_SLUG = exports2.MCP_BUILTIN_UPSTREAM_ID = exports2.MCP_AUDIT_STATUSES = exports2.MCP_UPSTREAM_HEALTH_STATUSES = exports2.MCP_TOOL_RISK_LEVELS = exports2.MCP_EXPOSURE_MODES = exports2.MCP_HTTP_TRANSPORTS = exports2.MCP_EXTERNAL_TRANSPORTS = exports2.MCP_UPSTREAM_TRANSPORTS = exports2.MCP_PROTOCOL_VERSIONS = void 0;
+    exports2.McpProtocolError = exports2.MCP_LIMITS = exports2.MCP_ERROR_CODES = exports2.MCP_META_TOOL_NAMES = exports2.MCP_DEFAULT_PROFILE_SLUG = exports2.MCP_DEFAULT_PROFILE_ID = exports2.MCP_VCP_UPSTREAM_SLUG = exports2.MCP_VCP_UPSTREAM_ID = exports2.MCP_BUILTIN_UPSTREAM_SLUG = exports2.MCP_BUILTIN_UPSTREAM_ID = exports2.MCP_AUDIT_STATUSES = exports2.MCP_UPSTREAM_HEALTH_STATUSES = exports2.MCP_TOOL_RISK_LEVELS = exports2.MCP_EXPOSURE_MODES = exports2.MCP_HTTP_TRANSPORTS = exports2.MCP_EXTERNAL_TRANSPORTS = exports2.MCP_UPSTREAM_TRANSPORTS = exports2.MCP_PROTOCOL_VERSIONS = void 0;
+    exports2.isManagedMcpTransport = isManagedMcpTransport;
     exports2.isValidMcpSlug = isValidMcpSlug;
     exports2.validateUpstreamHttpUrl = validateUpstreamHttpUrl;
     exports2.compileMcpGlob = compileMcpGlob;
@@ -5491,6 +5492,7 @@ var require_mcp = __commonJS({
     exports2.MCP_PROTOCOL_VERSIONS = ["2025-03-26", "2024-11-05"];
     exports2.MCP_UPSTREAM_TRANSPORTS = [
       "builtin",
+      "vcp-human",
       "streamable-http",
       "sse",
       "stdio"
@@ -5511,6 +5513,11 @@ var require_mcp = __commonJS({
     exports2.MCP_AUDIT_STATUSES = ["ok", "error", "denied"];
     exports2.MCP_BUILTIN_UPSTREAM_ID = "mcp-upstream-vcpdeck";
     exports2.MCP_BUILTIN_UPSTREAM_SLUG = "vcpdeck";
+    exports2.MCP_VCP_UPSTREAM_ID = "mcp-upstream-vcp";
+    exports2.MCP_VCP_UPSTREAM_SLUG = "vcp";
+    function isManagedMcpTransport(transport) {
+      return transport === "builtin" || transport === "vcp-human";
+    }
     exports2.MCP_DEFAULT_PROFILE_ID = "mcp-profile-default";
     exports2.MCP_DEFAULT_PROFILE_SLUG = "default";
     exports2.MCP_META_TOOL_NAMES = [
@@ -6562,6 +6569,9 @@ var require_vcp_bridge = __commonJS({
     exports2.parseVcpDiaryWriteInput = parseVcpDiaryWriteInput;
     exports2.parseVcpOneRingReadInput = parseVcpOneRingReadInput;
     exports2.parseVcpOneRingSyncInput = parseVcpOneRingSyncInput;
+    exports2.parseVcpSkillName = parseVcpSkillName;
+    exports2.parseVcpSkillRelPath = parseVcpSkillRelPath;
+    exports2.parseVcpPluginCallInput = parseVcpPluginCallInput;
     exports2.VCP_BRIDGE_CONNECTION_ID = "default";
     exports2.VCP_BRIDGE_DEFAULT_VCP_URL = "http://127.0.0.1:6005";
     exports2.VCP_BRIDGE_DEFAULT_HUMAN_TOOL_URL = "http://127.0.0.1:6007";
@@ -6592,6 +6602,9 @@ var require_vcp_bridge = __commonJS({
       AGENT_NOT_FOUND: "VCP_AGENT_NOT_FOUND",
       AGENT_CONFLICT: "VCP_AGENT_CONFLICT",
       AUTO_DIARY_DISABLED: "VCP_AUTO_DIARY_DISABLED",
+      PLUGIN_NOT_FOUND: "VCP_PLUGIN_NOT_FOUND",
+      SKILL_NOT_FOUND: "VCP_SKILL_NOT_FOUND",
+      SKILLS_UNSUPPORTED: "VCP_SKILLS_UNSUPPORTED",
       UPSTREAM_FAILED: "VCP_UPSTREAM_FAILED"
     };
     var VcpBridgeProtocolError = class extends Error {
@@ -6707,7 +6720,8 @@ var require_vcp_bridge = __commonJS({
         throw new VcpBridgeProtocolError(`${field} \u4F7F\u7528\u975E\u672C\u673A HTTP \u65F6\u987B\u663E\u5F0F\u542F\u7528 allowPrivateHttp \u6216\u6539\u7528 HTTPS`);
       }
       const pathname = parsed.pathname.replace(/\/+$/, "");
-      return `${parsed.origin}${pathname === "/" ? "" : pathname}`;
+      const search = options.preserveQuery ? parsed.search : "";
+      return `${parsed.origin}${pathname === "/" ? "" : pathname}${search}`;
     }
     function parseVcpBridgeConfigInput(raw) {
       const obj = asPlainObject(raw, "VcpBridgeConfig");
@@ -7035,6 +7049,62 @@ var require_vcp_bridge = __commonJS({
       }
       if (obj.maxRecords !== void 0) {
         out.maxRecords = asBoundedInt(obj.maxRecords, "maxRecords", 10, 1e3);
+      }
+      return out;
+    }
+    var SAFE_VCP_SKILL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+    function parseVcpSkillName(raw) {
+      if (typeof raw !== "string" || !SAFE_VCP_SKILL_NAME_RE.test(raw.trim())) {
+        throw new VcpBridgeProtocolError("skill name \u975E\u6CD5\uFF08\u4EC5\u5141\u8BB8\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u70B9\u3001\u4E0B\u5212\u7EBF\u4E0E\u77ED\u6A2A\u7EBF\uFF0C\u6700\u957F 100 \u5B57\u7B26\uFF09");
+      }
+      return raw.trim();
+    }
+    function parseVcpSkillRelPath(raw) {
+      if (typeof raw !== "string" || !raw.trim()) {
+        throw new VcpBridgeProtocolError("skill file path \u4E0D\u80FD\u4E3A\u7A7A");
+      }
+      const normalized = raw.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+      if (!normalized || normalized.length > 240 || normalized.includes("\0")) {
+        throw new VcpBridgeProtocolError("skill file path \u975E\u6CD5");
+      }
+      const segments = normalized.split("/");
+      for (const seg of segments) {
+        if (!seg || seg === "." || seg === ".." || seg.startsWith(".")) {
+          throw new VcpBridgeProtocolError("skill file path \u7981\u6B62\u5305\u542B\u8DEF\u5F84\u7A7F\u8D8A\u6216\u9690\u85CF\u76EE\u5F55");
+        }
+      }
+      return segments.join("/");
+    }
+    function parseVcpPluginCallInput(raw) {
+      const obj = asPlainObject(raw, "VcpPluginCallInput");
+      const rawName = typeof obj.rawName === "string" && obj.rawName.trim() ? obj.rawName.trim() : void 0;
+      const pluginName = typeof obj.pluginName === "string" && obj.pluginName.trim() ? obj.pluginName.trim() : void 0;
+      if (!rawName && !pluginName) {
+        throw new VcpBridgeProtocolError("rawName \u4E0E pluginName \u81F3\u5C11\u9700\u63D0\u4F9B\u4E00\u9879");
+      }
+      if (rawName && (rawName.length > 160 || /[\r\n\0]/.test(rawName))) {
+        throw new VcpBridgeProtocolError("rawName \u683C\u5F0F\u975E\u6CD5");
+      }
+      if (pluginName && !/^[A-Za-z][A-Za-z0-9_-]{0,99}$/.test(pluginName)) {
+        throw new VcpBridgeProtocolError("pluginName \u683C\u5F0F\u975E\u6CD5");
+      }
+      let args = {};
+      if (obj.arguments !== void 0 && obj.arguments !== null) {
+        args = asPlainObject(obj.arguments, "arguments");
+      }
+      const out = {
+        ...rawName ? { rawName } : {},
+        ...pluginName ? { pluginName } : {},
+        arguments: args
+      };
+      if (obj.agentName !== void 0 && obj.agentName !== null && obj.agentName !== "") {
+        if (typeof obj.agentName !== "string") {
+          throw new VcpBridgeProtocolError("agentName \u5FC5\u987B\u662F\u5B57\u7B26\u4E32");
+        }
+        out.agentName = sanitizeSegment(obj.agentName, "agentName", exports2.VCP_BRIDGE_LIMITS.maxNameLength);
+      }
+      if (obj.timeoutMs !== void 0) {
+        out.timeoutMs = asBoundedInt(obj.timeoutMs, "timeoutMs", 1e3, 3e5);
       }
       return out;
     }
@@ -10292,7 +10362,27 @@ function createVcpBridgeApi(client) {
       const qs = params.toString();
       return client.request("GET", `/api/vcp-bridge/onering/${encodeURIComponent(agentName)}${qs ? `?${qs}` : ""}`, void 0, signal);
     },
-    recordOneRing: (input, signal) => client.request("POST", "/api/vcp-bridge/onering/sync", input, signal)
+    recordOneRing: (input, signal) => client.request("POST", "/api/vcp-bridge/onering/sync", input, signal),
+    listPlugins: (options = {}, signal) => {
+      const params = new URLSearchParams();
+      if (options.refresh)
+        params.set("refresh", "true");
+      const qs = params.toString();
+      return client.request("GET", `/api/vcp-bridge/plugins${qs ? `?${qs}` : ""}`, void 0, signal);
+    },
+    callPlugin: (input, signal) => client.request("POST", "/api/vcp-bridge/plugins/call", input, signal),
+    listSkills: (options = {}, signal) => {
+      const params = new URLSearchParams();
+      if (options.refresh)
+        params.set("refresh", "true");
+      const qs = params.toString();
+      return client.request("GET", `/api/vcp-bridge/skills${qs ? `?${qs}` : ""}`, void 0, signal);
+    },
+    getSkill: (name, signal) => client.request("GET", `/api/vcp-bridge/skills/${encodeURIComponent(name)}`, void 0, signal),
+    readSkillFile: (name, path2, signal) => {
+      const params = new URLSearchParams({ path: path2 });
+      return client.request("GET", `/api/vcp-bridge/skills/${encodeURIComponent(name)}/file?${params.toString()}`, void 0, signal);
+    }
   };
 }
 
