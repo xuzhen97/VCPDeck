@@ -227,4 +227,56 @@ export class VcpBridgeController {
 			throw mapVcpBridgeError(error);
 		}
 	}
+
+	@Get("plugins")
+	async listPlugins(@Query("refresh") refresh?: string) {
+		try {
+			return await this.vcpBridge.listHumanPlugins({
+				refresh: refresh === "true" || refresh === "1",
+			});
+		} catch (error) {
+			throw mapVcpBridgeError(error);
+		}
+	}
+
+	@Post("plugins/call")
+	async callPlugin(@Body() body: unknown, @Actor() actor?: ActorContext) {
+		try {
+			return await this.vcpBridge.callHumanPlugin(body, actor);
+		} catch (error) {
+			throw mapVcpBridgeError(error);
+		}
+	}
+
+	@Get("skills")
+	async listSkills(@Query("refresh") refresh?: string) {
+		try {
+			return await this.vcpBridge.listSkills({
+				refresh: refresh === "true" || refresh === "1",
+			});
+		} catch (error) {
+			throw mapVcpBridgeError(error);
+		}
+	}
+
+	@Get("skills/:name")
+	async getSkill(@Param("name") name: string) {
+		try {
+			return await this.vcpBridge.getSkill(name);
+		} catch (error) {
+			throw mapVcpBridgeError(error);
+		}
+	}
+
+	@Get("skills/:name/file")
+	async readSkillFile(
+		@Param("name") name: string,
+		@Query("path") relPath?: string,
+	) {
+		try {
+			return await this.vcpBridge.readSkillFile(name, relPath ?? "");
+		} catch (error) {
+			throw mapVcpBridgeError(error);
+		}
+	}
 }

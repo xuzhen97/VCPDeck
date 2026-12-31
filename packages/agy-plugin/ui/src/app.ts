@@ -126,6 +126,9 @@ interface McpBridgeUiSnapshot {
 	mcpGatewayEnabled: boolean;
 	mcpGatewayProfile: string;
 	pfLocalEnabled: boolean;
+	vcpSkillsAutoExpand?: boolean;
+	vcpSkillsLocalSyncDir?: string;
+	cachedVcpSkillsCount?: number;
 	pfToolCount: number;
 	pfEndpoint: {
 		baseUrl: string;
@@ -570,6 +573,7 @@ async function saveMcpBridgeConfig(patch: {
 	mcpGatewayEnabled?: boolean;
 	mcpGatewayProfile?: string;
 	pfLocalEnabled?: boolean;
+	vcpSkillsAutoExpand?: boolean;
 }) {
 	mcpBridgeState.saving = true;
 	if (activeTab === "mcp") renderMain();
@@ -749,6 +753,25 @@ function renderMcpBridgeTab(root: HTMLElement) {
 					: ""
 			}
     </div>
+
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">🧩 VCP 生态插件 & SkillBridge 技能</span>
+        <span class="tag">${d.cachedVcpSkillsCount ?? 0} 缓存技能</span>
+      </div>
+      <div class="switch-row">
+        <label for="vcpSkillsAutoExpandToggle">
+          <input id="vcpSkillsAutoExpandToggle" type="checkbox" ${d.vcpSkillsAutoExpand !== false ? "checked" : ""} ${
+						mcpBridgeState.saving ? "disabled" : ""
+					} />
+          每轮按语义自动展开匹配的 VCP Skill（本地初筛 + 可选 JEV 复筛）
+        </label>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
+        <button id="vcpPluginsSyncBtn" class="btn" type="button" ${mcpBridgeState.saving ? "disabled" : ""}>刷新 VCP 生态插件目录</button>
+        <button id="vcpSkillsSyncLocalBtn" class="btn" type="button" ${mcpBridgeState.saving ? "disabled" : ""}>同步 VCP Skills 到本地</button>
+      </div>
+    </div>
   `;
 
 	const probeBtn = $("mcpProbeBtn");
@@ -764,6 +787,62 @@ function renderMcpBridgeTab(root: HTMLElement) {
 	if (pfToggle) {
 		pfToggle.onchange = () =>
 			void saveMcpBridgeConfig({ pfLocalEnabled: pfToggle.checked });
+	}
+
+	const skillsAutoToggle = $("vcpSkillsAutoExpandToggle") as HTMLInputElement | null;
+	if (skillsAutoToggle) {
+		skillsAutoToggle.onchange = () =>
+			void saveMcpBridgeConfig({ vcpSkillsAutoExpand: skillsAutoToggle.checked });
+	}
+
+	const syncPluginsBtn = $("vcpPluginsSyncBtn") as HTMLButtonElement | null;
+	if (syncPluginsBtn) {
+		syncPluginsBtn.onclick = async () => {
+			mcpBridgeState.saving = true;
+			renderMain();
+			try {
+				const res = await app.callServerTool({
+					name: "vcpdeck_studio_get_state",
+					arguments: { skipHealth: true, mcpBridgeAction: "syncVcpPlugins" },
+				});
+				const parsed = parseMcpBridgeResponse(res);
+				if (parsed) mcpBridgeState.data = parsed;
+				const msg =
+					res?.content?.find((c) => typeof c?.text === "string")?.text ||
+					"已刷新 VCP 生态插件目录";
+				showToast(msg, "ok");
+			} catch (err) {
+				showToast(err instanceof Error ? err.message : String(err), "err");
+			} finally {
+				mcpBridgeState.saving = false;
+				if (activeTab === "mcp") renderMain();
+			}
+		};
+	}
+
+	const syncSkillsBtn = $("vcpSkillsSyncLocalBtn") as HTMLButtonElement | null;
+	if (syncSkillsBtn) {
+		syncSkillsBtn.onclick = async () => {
+			mcpBridgeState.saving = true;
+			renderMain();
+			try {
+				const res = await app.callServerTool({
+					name: "vcpdeck_studio_get_state",
+					arguments: { skipHealth: true, mcpBridgeAction: "syncVcpSkillsLocal" },
+				});
+				const parsed = parseMcpBridgeResponse(res);
+				if (parsed) mcpBridgeState.data = parsed;
+				const msg =
+					res?.content?.find((c) => typeof c?.text === "string")?.text ||
+					"已同步 VCP Skills 到本地";
+				showToast(msg, "ok");
+			} catch (err) {
+				showToast(err instanceof Error ? err.message : String(err), "err");
+			} finally {
+				mcpBridgeState.saving = false;
+				if (activeTab === "mcp") renderMain();
+			}
+		};
 	}
 
 	const profileSaveBtn = $("mcpGatewayProfileSaveBtn");

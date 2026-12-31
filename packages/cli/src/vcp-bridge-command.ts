@@ -48,6 +48,10 @@ function vcpUsage(): string {
 		"      [--title=<t>] [--folder=<f>] [--date=<YYYY-MM-DD>] [--env=<name>] [--json]",
 		"  vcpdeck vcp onering read <agentName> [--limit=<n>] [--since-id=<n>] [--exclude-source=<src>] [--env=<name>] [--json]",
 		"  vcpdeck vcp onering sync <agentName> [--user=<text>] [--assistant=<text>] [--sender=<name>] [--source=<src>] [--max-records=<n>] [--env=<name>] [--json]",
+		"  vcpdeck vcp plugins list [--refresh] [--env=<name>] [--json]",
+		"  vcpdeck vcp plugins call <pluginOrRawName> [--args=<json>] [--agent=<name>] [--timeout-ms=<n>] [--env=<name>] [--json]",
+		"  vcpdeck vcp skills list [--refresh] [--env=<name>] [--json]",
+		"  vcpdeck vcp skills read <name> [--file=<relPath>] [--env=<name>] [--json]",
 	].join("\n");
 }
 
@@ -142,6 +146,14 @@ export async function runVcpBridgeCommand(
 	}
 	if (subcommand === "onering") {
 		await runOneRing(argv, context);
+		return;
+	}
+	if (subcommand === "plugins") {
+		await runPlugins(argv, context);
+		return;
+	}
+	if (subcommand === "skills") {
+		await runSkills(argv, context);
 		return;
 	}
 	throw new Error(`未知 vcp 子命令: ${subcommand}\n\n${vcpUsage()}`);
@@ -717,4 +729,154 @@ async function runOneRing(
 	}
 
 	throw new Error(`未知 vcp onering 子命令: ${action ?? ""}\n\n${vcpUsage()}`);
+}
+
+async function runPlugins(
+	argv: string[],
+	context: VcpBridgeCommandContext,
+): Promise<void> {
+	const [action, ...rest] = argv;
+	const log = context.log ?? console.log;
+
+	if (!action || action === "list") {
+		const { options } = parseCommandArgs(action ? rest : argv, {
+			value: ["env", "environment"],
+			boolean: ["json", "refresh"],
+		});
+		const client = await connectClient(options, context);
+		const res = await client.vcpBridge.listPlugins({
+			refresh: Boolean(options.refresh),
+		});
+		if (options.json) {
+			log(JSON.stringify(res, null, 2));
+			return;
+		}
+		if (res.commands.length === 0) {
+			log("(未发现可用 VCP 生态插件)");
+			return;
+		}
+		log(
+			formatTable(
+				res.commands.map((c) => ({
+					raw_name: c.rawName,
+					plugin: c.pluginName,
+					category: c.category,
+					source: c.source,
+					description: c.description.slice(0, 60),
+				})),
+				["raw_name", "plugin", "category", "source", "description"],
+			),
+		);
+		return;
+	}
+
+	if (action === "call") {
+		const { positionals, options } = parseCommandArgs(rest, {
+			value: ["env", "environment", "args", "agent", "timeout-ms"],
+			boolean: ["json"],
+		});
+		const target = positionals[0];
+		if (!target) {
+			throw new Error("用法: vcpdeck vcp plugins call <pluginOrRawName> [--args=<json>]");
+		}
+		const rawArgs = stringOption(options, "args");
+		let parsedArgs: Record<string, unknown> = {};
+		if (rawArgs) {
+			const parsed = JSON.parse(rawArgs) as unknown;
+			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+				throw new Error("--args 必须是 JSON 对象");
+			}
+			parsedArgs = parsed as Record<string, unknown>;
+		}
+		const timeoutMs = parseIntOption(options, "timeout-ms");
+		const client = await connectClient(options, context);
+		const res = await client.vcpBridge.callPlugin({
+			rawName: target,
+			arguments: parsedArgs,
+			...(stringOption(options, "agent")
+				? { agentName: stringOption(options, "agent") }
+				: {}),
+			...(timeoutMs !== undefined ? { timeoutMs } : {}),
+		});
+		if (options.json) {
+			log(JSON.stringify(res, null, 2));
+			return;
+		}
+		log(res.text || "(empty)");
+		if (res.media.length > 0) {
+			log(
+				`\n[Media]\n${res.media.map((m) => `- (${m.type}) ${m.url}`).join("\n")}`,
+			);
+		}
+		return;
+	}
+
+	throw new Error(`未知 vcp plugins 子命令: ${action}\n\n${vcpUsage()}`);
+}
+
+async function runSkills(
+	argv: string[],
+	context: VcpBridgeCommandContext,
+): Promise<void> {
+	const [action, ...rest] = argv;
+	const log = context.log ?? console.log;
+
+	if (!action || action === "list") {
+		const { options } = parseCommandArgs(action ? rest : argv, {
+			value: ["env", "environment"],
+			boolean: ["json", "refresh"],
+		});
+		const client = await connectClient(options, context);
+		const res = await client.vcpBridge.listSkills({
+			refresh: Boolean(options.refresh),
+		});
+		if (options.json) {
+			log(JSON.stringify(res, null, 2));
+			return;
+		}
+		if (res.skills.length === 0) {
+			log("(未发现可用 VCP Skills)");
+			return;
+		}
+		log(
+			formatTable(
+				res.skills.map((s) => ({
+					name: s.name,
+					category: s.category,
+					scripts: s.hasScripts ? "yes" : "no",
+					description: s.description.slice(0, 60),
+				})),
+				["name", "category", "scripts", "description"],
+			),
+		);
+		return;
+	}
+
+	if (action === "read") {
+		const { positionals, options } = parseCommandArgs(rest, {
+			value: ["env", "environment", "file"],
+			boolean: ["json"],
+		});
+		const name = positionals[0];
+		if (!name) {
+			throw new Error("用法: vcpdeck vcp skills read <name> [--file=<relPath>]");
+		}
+		const relPath = stringOption(options, "file");
+		const client = await connectClient(options, context);
+		const res = relPath
+			? await client.vcpBridge.readSkillFile(name, relPath)
+			: await client.vcpBridge.getSkill(name);
+		if (options.json) {
+			log(JSON.stringify(res, null, 2));
+			return;
+		}
+		if ("content" in res) {
+			log(res.content);
+		} else {
+			log(res.body || res.skillMd);
+		}
+		return;
+	}
+
+	throw new Error(`未知 vcp skills 子命令: ${action}\n\n${vcpUsage()}`);
 }

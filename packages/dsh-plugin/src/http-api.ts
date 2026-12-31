@@ -1,5 +1,10 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { saveSettings, withTimeout } from "@vcpdeck/studio-core";
+import { MCP_VCP_UPSTREAM_ID } from "@vcpdeck/shared";
+import {
+	fetchVcpSkillsIndexCached,
+	saveSettings,
+	withTimeout,
+} from "@vcpdeck/studio-core";
 import type { DshStudioRuntime } from "./studio-runtime.js";
 import type { DshStudioToolRegistry } from "./tool-registry.js";
 import {
@@ -97,9 +102,47 @@ export function createDshStudioApiHandler(
 				if (typeof body.autoSyncConfig === "boolean") {
 					cur.autoSyncConfig = body.autoSyncConfig;
 				}
+				if (typeof body.vcpSkillsAutoExpand === "boolean") {
+					cur.vcpSkillsAutoExpand = body.vcpSkillsAutoExpand;
+				}
 				saveSettings(cur, runtime.dataDir);
 				const state = await runtime.buildFullState(false);
 				sendJson(res, 200, { ok: true, data: state });
+				return;
+			}
+
+			if (method === "POST" && route === "vcp-plugins/sync") {
+				const { client } = await runtime.getClient();
+				const syncRes = await withTimeout(15_000, (signal) =>
+					client.mcp.upstreams.sync(MCP_VCP_UPSTREAM_ID, signal),
+				);
+				await registry.syncDynamicTools().catch(() => {});
+				sendJson(res, 200, { ok: true, data: syncRes });
+				return;
+			}
+
+			if (method === "POST" && route === "vcp-skills/refresh") {
+				const { client, summary } = await runtime.getClient();
+				const indexRes = await fetchVcpSkillsIndexCached({
+					client,
+					server: summary.server,
+					dataDir: runtime.dataDir,
+					forceRefresh: true,
+					timeoutMs: 8000,
+				});
+				sendJson(res, 200, {
+					ok: true,
+					data: {
+						count: indexRes.skills.length,
+						etag: indexRes.etag,
+						skills: indexRes.skills.map((s) => ({
+							name: s.name,
+							category: s.category,
+							description: s.description,
+							hasScripts: s.hasScripts,
+						})),
+					},
+				});
 				return;
 			}
 

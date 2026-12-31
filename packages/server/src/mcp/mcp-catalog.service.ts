@@ -7,6 +7,8 @@ import { readFile } from "node:fs/promises";
 import {
 	MCP_BUILTIN_UPSTREAM_ID,
 	MCP_BUILTIN_UPSTREAM_SLUG,
+	MCP_VCP_UPSTREAM_ID,
+	MCP_VCP_UPSTREAM_SLUG,
 	MCP_ERROR_CODES,
 	MCP_LIMITS,
 	isMcpToolAllowed,
@@ -21,6 +23,7 @@ import {
 import { PrismaService } from "../prisma/prisma.service.js";
 import { ProxyService } from "../proxy/proxy.service.js";
 import { createProxyFetch } from "../proxy/proxy-transport.js";
+import { VcpBridgeService } from "../vcp-bridge/vcp-bridge.service.js";
 import { McpBuiltinProvider } from "./mcp-builtin-provider.js";
 import {
 	loadMcpKeyCipher,
@@ -168,6 +171,9 @@ export class McpCatalogService implements OnModuleDestroy {
 		@Optional() private readonly cwd: string = process.cwd(),
 		@Optional() fetcher?: typeof globalThis.fetch,
 		@Optional() @Inject(ProxyService) private readonly proxies?: ProxyService,
+		@Optional()
+		@Inject(VcpBridgeService)
+		private readonly vcpBridge?: VcpBridgeService,
 	) {
 		this.pool = new McpUpstreamClientPool(fetcher);
 		this.pool.start();
@@ -386,6 +392,46 @@ export class McpCatalogService implements OnModuleDestroy {
 				upstream.id === MCP_BUILTIN_UPSTREAM_ID
 			) {
 				rawTools = this.builtin.listTools();
+			} else if (
+				upstream.transport === "vcp-human" ||
+				upstream.id === MCP_VCP_UPSTREAM_ID
+			) {
+				if (!this.vcpBridge) {
+					rawTools = [];
+				} else {
+					const ready = await this.vcpBridge.isHumanToolReady();
+					if (!ready) {
+						await this.prisma.mcpUpstream.update({
+							where: { id: upstream.id },
+							data: {
+								healthStatus: "unknown",
+								lastErrorCode: null,
+								lastErrorMessage: "VCPBridge 尚未启用或未配置 HumanTool Token",
+							},
+						});
+						return {
+							upstreamId: upstream.id,
+							upstreamSlug: upstream.slug,
+							toolCount: 0,
+							added: 0,
+							updated: 0,
+							removed: 0,
+							syncedAt: new Date().toISOString(),
+						};
+					}
+					const catalog = await this.vcpBridge.listHumanPlugins({
+						refresh: true,
+					});
+					rawTools = catalog.commands.map((cmd) => ({
+						rawName: cmd.rawName,
+						description: cmd.description,
+						inputSchema: cmd.parametersSchema,
+						riskLevel:
+							cmd.category === "search" || cmd.category === "memory"
+								? "read"
+								: "write",
+					}));
+				}
 			} else {
 				await this.pool.invalidate(upstream.id);
 				const client = await this.acquireExternalClient(upstream);
@@ -647,6 +693,50 @@ export class McpCatalogService implements OnModuleDestroy {
 					signal,
 					localClientId,
 				);
+			} else if (
+				tool.upstreamSlug === MCP_VCP_UPSTREAM_SLUG ||
+				tool.upstreamId === MCP_VCP_UPSTREAM_ID
+			) {
+				if (!this.vcpBridge) {
+					throw mcpServiceError(
+						MCP_ERROR_CODES.UPSTREAM_UNREACHABLE,
+						"VCPBridge 服务不可用",
+						503,
+					);
+				}
+				const callRes = await this.vcpBridge.callHumanPlugin(
+					{ rawName: tool.rawName, arguments: args },
+					{
+						identityId: actor.identityId,
+						displayName: actor.displayName,
+						isAdmin: actor.isAdmin ?? false,
+						credentialId: actor.credentialId ?? null,
+						sessionId: actor.sessionId ?? null,
+						source: actor.source ?? "cli",
+						...(actor.oauthProfileSlug
+							? { oauthProfileSlug: actor.oauthProfileSlug }
+							: {}),
+						requestId: actor.requestId ?? randomUUID(),
+					},
+				);
+				const lines: string[] = [];
+				if (callRes.text) lines.push(callRes.text);
+				if (callRes.media.length > 0) {
+					lines.push(
+						`[Media]\n${callRes.media
+							.map((m) => `- (${m.type}) ${m.url}`)
+							.join("\n")}`,
+					);
+				}
+				if (callRes.omittedInlineMediaCount > 0) {
+					lines.push(
+						`[Note] 已自动省略 ${callRes.omittedInlineMediaCount} 处超大内联 base64 媒体数据以保护上下文预算。`,
+					);
+				}
+				rawResult = {
+					...(!callRes.ok ? { isError: true } : {}),
+					content: [{ type: "text", text: lines.join("\n\n") || "(empty)" }],
+				};
 			} else {
 				const upstream = await this.prisma.mcpUpstream.findUnique({
 					where: { id: tool.upstreamId },

@@ -4,6 +4,18 @@
 
 ## [Unreleased]
 
+## [0.46.4] - 2026-12-31
+
+### Added
+
+- `@vcpdeck/shared`、`@vcpdeck/sdk`、`@vcpdeck/server`、`@vcpdeck/studio-core`、`@vcpdeck/agy-plugin`、`@vcpdeck/dsh-studio`、`@vcpdeck/cli`、`@vcpdeck/frontend`（[ADR-0088](docs/adr/0088-vcp-plugins-and-skills-bridge.md)）：
+  - **VCP 生态插件接入**：在 MCP 网关新增受管虚拟上游 `vcp`（`transport: "vcp-human"`，零数据库迁移），经 `VcpBridgeService` 对接 VCPToolBox HumanToolBox V2 `GET /v1/human/catalog`（ETag 304 缓存、自动跳过专管插件 `DailyNote`/`OneRingBridge`）与 `POST /v1/human/tool`（`X-VCP-Envelope: normalized`、路由键自动注入、`maid` 自动补齐、媒体类分级超时及 `> 4 KiB` 裸 base64 防爆拦截），并通过 `lazy-meta` 零常驻 Token 负担暴露给 AGY、DSH、CLI 及所有外部 MCP 宿主；
+  - **SkillBridge 技能支持**：新增 `/api/vcp-bridge/skills*` REST/SDK 代理与 `vcp_skills_list` / `vcp_skill_read` 只读工具；DSH 通过动态远程 `skills-provider`（`vcpdeck-vcp-skills`）实现原生发现；AGY 支持侧栏一键增量镜像同步到本地 `skills/` 目录（托管清单隔离不误删用户技能）；`@vcpdeck/studio-core` 实现复刻 `SkillBridge` 的两阶段按轮语义自动展开（本地初筛 + 可选 JEV 并发复筛 + 5 轮滑窗去重 + 4,500 字符预算），并发挂入 AGY `PreInvocation` 与 DSH `agent/pre-step`；CLI 新增 `vcpdeck vcp plugins list|call` 与 `vcpdeck vcp skills list|read`。
+
+### Fixed
+
+- `@vcpdeck/shared`（[`vcp-bridge.ts`](packages/shared/src/vcp-bridge.ts)）：为 `validateVcpBridgeUrl` 新增可选 `preserveQuery` 选项，修复 `VcpBridgeService.fetchJson` 发起带 query 参数的请求（如 `/v1/human/skills/:name/file?path=...`）时查询串被意外剥离的问题。
+
 ## [0.46.3] - 2026-12-27
 
 ### Changed

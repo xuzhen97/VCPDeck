@@ -6,10 +6,13 @@ import { randomUUID } from "node:crypto";
 import {
 	MCP_BUILTIN_UPSTREAM_ID,
 	MCP_BUILTIN_UPSTREAM_SLUG,
+	MCP_VCP_UPSTREAM_ID,
+	MCP_VCP_UPSTREAM_SLUG,
 	MCP_DEFAULT_PROFILE_ID,
 	MCP_DEFAULT_PROFILE_SLUG,
 	MCP_ERROR_CODES,
 	MCP_LIMITS,
+	isManagedMcpTransport,
 	isValidMcpSlug,
 	parseMcpServersJson,
 	parseMcpUpstreamCreateInput,
@@ -102,6 +105,38 @@ export class McpAdminService {
 
 		await this.catalog.syncUpstream(builtin.id);
 
+		// 幂等初始化受管 VCPToolBox 生态插件虚拟上游（ADR-0088）
+		let vcpUpstream = await this.prisma.mcpUpstream.findUnique({
+			where: { id: MCP_VCP_UPSTREAM_ID },
+		});
+		let vcpNewlyCreated = false;
+		if (!vcpUpstream) {
+			const bySlug = await this.prisma.mcpUpstream.findUnique({
+				where: { slug: MCP_VCP_UPSTREAM_SLUG },
+			});
+			if (!bySlug) {
+				vcpUpstream = await this.prisma.mcpUpstream.create({
+					data: {
+						id: MCP_VCP_UPSTREAM_ID,
+						slug: MCP_VCP_UPSTREAM_SLUG,
+						name: "VCPToolBox 生态插件",
+						description:
+							"经 VCPBridge HumanToolBox V2 代理调用 VCPToolBox 本地与分布式生态插件（ADR-0088）。",
+						transport: "vcp-human",
+						enabled: true,
+						configJson: "{}",
+						healthStatus: "unknown",
+					},
+				});
+				vcpNewlyCreated = true;
+			} else {
+				vcpUpstream = bySlug;
+			}
+		}
+
+		// 非阻塞尝试同步一次 VCP 插件目录（未配置或上游离线时不阻断启动）
+		await this.catalog.syncUpstream(vcpUpstream.id).catch(() => {});
+
 		const defaultProfile = await this.prisma.mcpProfile.findUnique({
 			where: { slug: MCP_DEFAULT_PROFILE_SLUG },
 		});
@@ -112,21 +147,48 @@ export class McpAdminService {
 					slug: MCP_DEFAULT_PROFILE_SLUG,
 					name: "默认全功能网关",
 					description:
-						"默认懒加载（lazy-meta）网关包，自动聚合 VCPDeck 内建控制能力。",
+						"默认懒加载（lazy-meta）网关包，自动聚合 VCPDeck 内建控制能力与 VCPToolBox 生态插件。",
 					exposureMode: "lazy-meta",
 					pinnedToolsJson: "[]",
 					maxOutputBytes: MCP_LIMITS.defaultOutputBytes,
 					enabled: true,
 					bindings: {
-						create: {
-							id: randomUUID(),
-							upstreamId: builtin.id,
-							allowToolsJson: "[]",
-							denyToolsJson: "[]",
-						},
+						create: [
+							{
+								id: randomUUID(),
+								upstreamId: builtin.id,
+								allowToolsJson: "[]",
+								denyToolsJson: "[]",
+							},
+							{
+								id: randomUUID(),
+								upstreamId: vcpUpstream.id,
+								allowToolsJson: "[]",
+								denyToolsJson: "[]",
+							},
+						],
 					},
 				},
 			});
+		} else if (vcpNewlyCreated) {
+			// 老实例首次升级创建 `vcp` 上游时，自动将其绑定进 default Profile（管理员后续若手动解绑不再强制恢复）
+			const existingBinding = await this.prisma.mcpProfileBinding.findFirst({
+				where: {
+					profileId: defaultProfile.id,
+					upstreamId: vcpUpstream.id,
+				},
+			});
+			if (!existingBinding) {
+				await this.prisma.mcpProfileBinding.create({
+					data: {
+						id: randomUUID(),
+						profileId: defaultProfile.id,
+						upstreamId: vcpUpstream.id,
+						allowToolsJson: "[]",
+						denyToolsJson: "[]",
+					},
+				});
+			}
 		}
 	}
 
@@ -237,7 +299,7 @@ export class McpAdminService {
 			);
 		}
 		if (
-			existing.transport === "builtin" &&
+			isManagedMcpTransport(existing.transport) &&
 			(input.transport !== undefined ||
 				input.url !== undefined ||
 				input.command !== undefined ||
@@ -251,7 +313,7 @@ export class McpAdminService {
 		) {
 			throw mcpServiceError(
 				MCP_ERROR_CODES.BUILTIN_IMMUTABLE,
-				"内建 VCPDeck 上游不允许修改传输、URL、命令、代理或凭据",
+				"受管内置上游不允许修改传输、URL、命令、代理或凭据",
 				400,
 			);
 		}
@@ -291,7 +353,7 @@ export class McpAdminService {
 			secretHeaderNames?: string;
 		} = {};
 
-		if (existing.transport !== "builtin") {
+		if (!isManagedMcpTransport(existing.transport)) {
 			if (nextTransport === "stdio") {
 				if (
 					input.url !== undefined ||
@@ -441,12 +503,13 @@ export class McpAdminService {
 			);
 		}
 		if (
-			existing.transport === "builtin" ||
-			existing.id === MCP_BUILTIN_UPSTREAM_ID
+			isManagedMcpTransport(existing.transport) ||
+			existing.id === MCP_BUILTIN_UPSTREAM_ID ||
+			existing.id === MCP_VCP_UPSTREAM_ID
 		) {
 			throw mcpServiceError(
 				MCP_ERROR_CODES.BUILTIN_IMMUTABLE,
-				"内建 VCPDeck 上游不可删除，可通过停用或 Profile 裁剪控制暴露范围",
+				"受管内置上游不可删除，可通过停用或 Profile 裁剪控制暴露范围",
 				400,
 			);
 		}
@@ -687,10 +750,10 @@ export class McpAdminService {
 			let upstream: McpUpstreamInfo;
 
 			if (existing) {
-				if (existing.transport === "builtin") {
+				if (isManagedMcpTransport(existing.transport)) {
 					throw mcpServiceError(
 						MCP_ERROR_CODES.BUILTIN_IMMUTABLE,
-						`slug "${slug}" 为内建上游保留`,
+						`slug "${slug}" 为受管内置上游保留`,
 						400,
 					);
 				}
@@ -792,10 +855,10 @@ export class McpAdminService {
 		let action: "created" | "updated";
 		let upstream: McpUpstreamInfo;
 		if (existing) {
-			if (existing.transport === "builtin") {
+			if (isManagedMcpTransport(existing.transport)) {
 				throw mcpServiceError(
 					MCP_ERROR_CODES.BUILTIN_IMMUTABLE,
-					`slug "${rawSlug}" 为内建上游保留`,
+					`slug "${rawSlug}" 为受管内置上游保留`,
 					400,
 				);
 			}

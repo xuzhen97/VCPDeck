@@ -12,6 +12,7 @@ export type McpProtocolVersion = (typeof MCP_PROTOCOL_VERSIONS)[number];
 /** 支持的上游传输类型。 */
 export const MCP_UPSTREAM_TRANSPORTS = [
 	"builtin",
+	"vcp-human",
 	"streamable-http",
 	"sse",
 	"stdio",
@@ -54,6 +55,15 @@ export type McpAuditStatus = (typeof MCP_AUDIT_STATUSES)[number];
 /** 内建 VCPDeck 上游固定标识与 slug。 */
 export const MCP_BUILTIN_UPSTREAM_ID = "mcp-upstream-vcpdeck";
 export const MCP_BUILTIN_UPSTREAM_SLUG = "vcpdeck";
+
+/** 受管 VCPToolBox 生态插件虚拟上游固定标识与 slug（ADR-0088）。 */
+export const MCP_VCP_UPSTREAM_ID = "mcp-upstream-vcp";
+export const MCP_VCP_UPSTREAM_SLUG = "vcp";
+
+/** 判断上游传输类型是否由控制面自动托管（禁止外部创建、删除或改写凭据）。 */
+export function isManagedMcpTransport(transport: string): boolean {
+	return transport === "builtin" || transport === "vcp-human";
+}
 
 /** 默认开箱即用 Profile 固定标识与 slug。 */
 export const MCP_DEFAULT_PROFILE_ID = "mcp-profile-default";

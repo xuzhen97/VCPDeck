@@ -16,6 +16,9 @@ import {
 	parseVcpMemorySearchInput,
 	parseVcpOneRingReadInput,
 	parseVcpOneRingSyncInput,
+	parseVcpPluginCallInput,
+	parseVcpSkillName,
+	parseVcpSkillRelPath,
 	validateVcpBridgeUrl,
 	type ActorContext,
 	type PaginatedResult,
@@ -24,9 +27,17 @@ import {
 	type VcpBridgeErrorCode,
 	type VcpBridgeHealthStatus,
 	type VcpDiaryWriteResult,
+	type VcpHumanPluginCommandInfo,
+	type VcpHumanPluginsListResult,
 	type VcpMemorySearchResult,
 	type VcpOneRingReadResult,
 	type VcpOneRingSyncResult,
+	type VcpPluginCallResult,
+	type VcpPluginMediaItem,
+	type VcpSkillDetail,
+	type VcpSkillFileResult,
+	type VcpSkillsListResult,
+	type VcpSkillSummary,
 } from "@vcpdeck/shared";
 import {
 	mcpCipherFromKey,
@@ -45,8 +56,14 @@ const MEMORY_COOLDOWN_MS = 30_000;
 const MEMORY_FAILURE_THRESHOLD = 2;
 const DEFAULT_MEMORY_TIMEOUT_MS = 15_000;
 const DEFAULT_HUMAN_TOOL_TIMEOUT_MS = 60_000;
+const MEDIA_HUMAN_TOOL_TIMEOUT_MS = 240_000;
 const DAILY_NOTE_TIMEOUT_MS = 115_000;
 const A2A_CONTEXT_TIMEOUT_MS = 3_000;
+const CATALOG_CACHE_TTL_MS = 60_000;
+const SKILLS_CACHE_TTL_MS = 120_000;
+const MAX_INLINE_DATA_URI_CHARS = 4 * 1024;
+/** 已由 builtin://vcpdeck 专管封装的 HumanTool 插件，在 vcp 虚拟上游中默认跳过以防双入口冲突。 */
+const DEDICATED_VCP_BRIDGE_PLUGINS = new Set(["DailyNote", "OneRingBridge"]);
 
 export class VcpBridgeError extends Error {
 	constructor(
@@ -215,6 +232,17 @@ export class VcpBridgeService {
 
 	private memoryFailureCount = 0;
 	private memoryCooldownUntil = 0;
+	private humanPluginsCache: {
+		etag: string | null;
+		fetchedAt: number;
+		result: VcpHumanPluginsListResult;
+		byRawName: Map<string, VcpHumanPluginCommandInfo>;
+	} | null = null;
+	private skillsCatalogCache: {
+		etag: string | null;
+		fetchedAt: number;
+		result: VcpSkillsListResult;
+	} | null = null;
 
 	constructor(
 		@Inject(PrismaService) private readonly prisma: PrismaService,
@@ -740,12 +768,13 @@ export class VcpBridgeService {
 		url: string,
 		init: RequestInit,
 		timeoutMs: number,
-	): Promise<{ ok: boolean; status: number; data: unknown }> {
+	): Promise<{ ok: boolean; status: number; data: unknown; etag: string | null }> {
 		let validatedUrl: string;
 		try {
 			validatedUrl = validateVcpBridgeUrl(url, {
 				allowPrivateHttp: row.allowPrivateHttp,
 				field: "upstreamUrl",
+				preserveQuery: true,
 			});
 		} catch (error) {
 			throw vcpBridgeError(
@@ -764,12 +793,16 @@ export class VcpBridgeService {
 				redirect: "manual",
 				signal: controller.signal,
 			});
-			if (res.status >= 300 && res.status < 400) {
+			if (res.status !== 304 && res.status >= 300 && res.status < 400) {
 				throw vcpBridgeError(
 					VCP_BRIDGE_ERROR_CODES.SSRF_BLOCKED,
 					`已拒绝上游 HTTP ${res.status} 重定向`,
 					502,
 				);
+			}
+			const etag = res.headers?.get?.("etag") ?? null;
+			if (res.status === 304) {
+				return { ok: true, status: 304, data: null, etag };
 			}
 			const text = await res.text();
 			let data: unknown = null;
@@ -780,7 +813,7 @@ export class VcpBridgeService {
 					data = text;
 				}
 			}
-			return { ok: res.ok, status: res.status, data };
+			return { ok: res.ok, status: res.status, data, etag };
 		} catch (error) {
 			if (error instanceof VcpBridgeError) throw error;
 			const isAbort =
@@ -1463,5 +1496,564 @@ export class VcpBridgeService {
 		} catch {
 			return null;
 		}
+	}
+
+	/** 轻量检查 VCPBridge 是否已启用且配置了 HumanTool 凭据（供 MCP 网关同步前判定）。 */
+	async isHumanToolReady(): Promise<boolean> {
+		const row = (await this.prisma.vcpBridgeConnection.findUnique({
+			where: { id: VCP_BRIDGE_CONNECTION_ID },
+		})) as VcpBridgeConnectionRow | null;
+		return Boolean(row?.enabled && row.humanToolTokenCiphertext);
+	}
+
+	private async requireHumanToolToken(
+		row: VcpBridgeConnectionRow,
+	): Promise<string> {
+		const token = await this.decryptToken(
+			row.humanToolTokenCiphertext,
+			row.humanToolTokenKeyVersion,
+		);
+		if (!token) {
+			throw vcpBridgeError(
+				VCP_BRIDGE_ERROR_CODES.NOT_CONFIGURED,
+				"HumanTool Bearer Token 尚未配置",
+				400,
+			);
+		}
+		return token;
+	}
+
+	/** 拉取并编译 VCPToolBox HumanTool V2 生态插件目录（支持 ETag 304 缓存与自动跳过专管插件）。 */
+	async listHumanPlugins(
+		options: { refresh?: boolean; includeDedicated?: boolean } = {},
+	): Promise<VcpHumanPluginsListResult> {
+		const nowMs = this.now().getTime();
+		if (
+			!options.refresh &&
+			!options.includeDedicated &&
+			this.humanPluginsCache &&
+			nowMs - this.humanPluginsCache.fetchedAt < CATALOG_CACHE_TTL_MS
+		) {
+			return { ...this.humanPluginsCache.result, cached: true };
+		}
+
+		const row = await this.requireConnection();
+		const token = await this.requireHumanToolToken(row);
+		const endpoint = `${row.humanToolUrl.replace(/\/+$/, "")}/v1/human/catalog`;
+		const headers: Record<string, string> = {
+			Authorization: `Bearer ${token}`,
+		};
+		if (this.humanPluginsCache?.etag && !options.includeDedicated) {
+			headers["If-None-Match"] = this.humanPluginsCache.etag;
+		}
+
+		const res = await this.fetchJson(
+			row,
+			endpoint,
+			{ method: "GET", headers },
+			15_000,
+		);
+		if (res.status === 304 && this.humanPluginsCache) {
+			this.humanPluginsCache.fetchedAt = nowMs;
+			return { ...this.humanPluginsCache.result, cached: true };
+		}
+		if (!res.ok || !res.data || typeof res.data !== "object") {
+			throw vcpBridgeError(
+				VCP_BRIDGE_ERROR_CODES.UPSTREAM_FAILED,
+				`拉取 VCPToolBox 插件目录失败（HTTP ${res.status}）`,
+				502,
+			);
+		}
+
+		const payload = res.data as Record<string, unknown>;
+		const rawTools = Array.isArray(payload.tools) ? payload.tools : [];
+		const commands: VcpHumanPluginCommandInfo[] = [];
+		const byRawName = new Map<string, VcpHumanPluginCommandInfo>();
+		let pluginCount = 0;
+
+		for (const item of rawTools) {
+			if (!item || typeof item !== "object") continue;
+			const tool = item as Record<string, unknown>;
+			const pluginName =
+				typeof tool.name === "string" ? tool.name.trim() : "";
+			if (!pluginName) continue;
+			if (
+				!options.includeDedicated &&
+				DEDICATED_VCP_BRIDGE_PLUGINS.has(pluginName)
+			) {
+				continue;
+			}
+			const rawCmds = Array.isArray(tool.commands) ? tool.commands : [];
+			if (rawCmds.length === 0) continue;
+
+			pluginCount += 1;
+			const displayName =
+				typeof tool.displayName === "string" && tool.displayName.trim()
+					? tool.displayName.trim()
+					: pluginName;
+			const category =
+				typeof tool.category === "string" && tool.category.trim()
+					? tool.category.trim()
+					: "utility";
+			const source =
+				tool.source === "distributed" ? "distributed" : "local";
+			const pluginShortDesc =
+				typeof tool.shortDescription === "string"
+					? tool.shortDescription.trim()
+					: "";
+
+			for (let idx = 0; idx < rawCmds.length; idx++) {
+				const c = rawCmds[idx];
+				if (!c || typeof c !== "object") continue;
+				const cmd = c as Record<string, unknown>;
+				const invRaw =
+					cmd.invocation && typeof cmd.invocation === "object"
+						? (cmd.invocation as Record<string, unknown>)
+						: {};
+				const injectCommand = Boolean(invRaw.injectCommand);
+				const routeKey =
+					injectCommand && typeof invRaw.routeKey === "string"
+						? invRaw.routeKey.trim() || "command"
+						: null;
+				const routeValue =
+					injectCommand && typeof invRaw.routeValue === "string"
+						? invRaw.routeValue.trim() || null
+						: null;
+				const commandId =
+					typeof cmd.id === "string" && cmd.id.trim()
+						? cmd.id.trim()
+						: routeValue || `cmd_${idx + 1}`;
+				const label =
+					typeof cmd.label === "string" && cmd.label.trim()
+						? cmd.label.trim()
+						: commandId;
+				const cmdDesc =
+					typeof cmd.shortDescription === "string"
+						? cmd.shortDescription.trim()
+						: "";
+				const description =
+					[displayName !== pluginName ? `${displayName} (${pluginName})` : pluginName, cmdDesc || pluginShortDesc]
+						.filter(Boolean)
+						.join(" · ");
+
+				const rawName =
+					rawCmds.length === 1 && !injectCommand
+						? pluginName
+						: `${pluginName}__${commandId}`;
+				const schema =
+					cmd.parametersSchema && typeof cmd.parametersSchema === "object"
+						? (cmd.parametersSchema as Record<string, unknown>)
+						: { type: "object", properties: {} };
+
+				const info: VcpHumanPluginCommandInfo = {
+					rawName,
+					pluginName,
+					displayName,
+					commandId,
+					label,
+					category,
+					source,
+					description,
+					invocation: {
+						injectCommand,
+						routeKey,
+						routeValue,
+					},
+					hasExplicitMaid: Boolean(cmd.hasExplicitMaid),
+					parametersSchema: schema,
+				};
+				if (!byRawName.has(rawName)) {
+					byRawName.set(rawName, info);
+					commands.push(info);
+				}
+			}
+		}
+
+		const result: VcpHumanPluginsListResult = {
+			etag:
+				typeof payload.etag === "string"
+					? payload.etag
+					: res.etag,
+			generatedAt:
+				typeof payload.generatedAt === "string"
+					? payload.generatedAt
+					: null,
+			cached: false,
+			pluginCount,
+			commandCount: commands.length,
+			commands,
+		};
+		if (!options.includeDedicated) {
+			this.humanPluginsCache = {
+				etag: result.etag,
+				fetchedAt: nowMs,
+				result,
+				byRawName,
+			};
+		}
+		return result;
+	}
+
+	/** 经 HumanTool V2 调用任意 VCP 生态插件，执行路由回填、maid 补齐、分级超时与多模态防爆清洗。 */
+	async callHumanPlugin(
+		rawInput: unknown,
+		actor?: ActorContext,
+	): Promise<VcpPluginCallResult> {
+		const input = parseVcpPluginCallInput(rawInput);
+		const row = await this.requireConnection();
+		const token = await this.requireHumanToolToken(row);
+
+		// 尽量命中路由索引（冷启动或缓存过期时懒加载一次）
+		let route: VcpHumanPluginCommandInfo | undefined;
+		if (input.rawName) {
+			if (!this.humanPluginsCache) {
+				await this.listHumanPlugins({ refresh: true }).catch(() => null);
+			}
+			route = this.humanPluginsCache?.byRawName.get(input.rawName);
+		}
+		const pluginName = route?.pluginName ?? input.pluginName ?? input.rawName!;
+		const resolvedRawName = route?.rawName ?? input.rawName ?? pluginName;
+
+		const finalArgs: Record<string, unknown> = { ...(input.arguments ?? {}) };
+		if (
+			route?.invocation.injectCommand &&
+			route.invocation.routeKey &&
+			route.invocation.routeValue !== null &&
+			!(route.invocation.routeKey in finalArgs)
+		) {
+			finalArgs[route.invocation.routeKey] = route.invocation.routeValue;
+		}
+
+		// 若插件显式接受 maid 且调用方未传，尝试按 agentName 或 actorName 自动补齐
+		if (
+			route?.hasExplicitMaid &&
+			(typeof finalArgs.maid !== "string" || !finalArgs.maid.trim())
+		) {
+			const candidate = input.agentName || actor?.displayName;
+			if (candidate) {
+				const binding = await this.findEnabledBindingByCandidates([candidate]);
+				if (binding?.maid) {
+					finalArgs.maid = binding.maid;
+				} else if (input.agentName) {
+					finalArgs.maid = input.agentName;
+				}
+			}
+		}
+
+		const timeoutMs =
+			input.timeoutMs ??
+			(route?.category === "media"
+				? MEDIA_HUMAN_TOOL_TIMEOUT_MS
+				: DEFAULT_HUMAN_TOOL_TIMEOUT_MS);
+
+		const endpoint = `${row.humanToolUrl.replace(/\/+$/, "")}/v1/human/tool`;
+		const res = await this.fetchJson(
+			row,
+			endpoint,
+			{
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					Authorization: `Bearer ${token}`,
+					"X-VCP-Envelope": "normalized",
+				},
+				body: JSON.stringify({ name: pluginName, arguments: finalArgs }),
+			},
+			timeoutMs,
+		);
+
+		if (res.status === 403) {
+			throw vcpBridgeError(
+				VCP_BRIDGE_ERROR_CODES.UPSTREAM_FAILED,
+				`VCPToolBox HumanTool 拒绝执行 ${pluginName}（HTTP 403，请检查上游 allowlist 策略）`,
+				403,
+			);
+		}
+		if (!res.ok) {
+			throw vcpBridgeError(
+				VCP_BRIDGE_ERROR_CODES.UPSTREAM_FAILED,
+				`调用 VCP 生态插件 ${pluginName} 失败（HTTP ${res.status}）`,
+				502,
+			);
+		}
+
+		const envelope =
+			res.data && typeof res.data === "object"
+				? (res.data as Record<string, unknown>)
+				: null;
+		const norm =
+			envelope?.normalized && typeof envelope.normalized === "object"
+				? (envelope.normalized as Record<string, unknown>)
+				: null;
+
+		const rawMedia = Array.isArray(norm?.media) ? norm.media : [];
+		const media: VcpPluginMediaItem[] = [];
+		let omittedInlineMediaCount = 0;
+
+		for (const m of rawMedia) {
+			if (!m || typeof m !== "object") continue;
+			const item = m as Record<string, unknown>;
+			const url = typeof item.url === "string" ? item.url.trim() : "";
+			if (!url) continue;
+			const type = typeof item.type === "string" ? item.type : "file";
+			const mime = typeof item.mime === "string" ? item.mime : undefined;
+			const alt = typeof item.alt === "string" ? item.alt : undefined;
+
+			// 防上下文爆仓：拦截超过 4 KiB 的内联 base64 data URI
+			if (/^data:/i.test(url) && url.length > MAX_INLINE_DATA_URI_CHARS) {
+				omittedInlineMediaCount += 1;
+				const approxKiB = Math.max(1, Math.round((url.length * 0.75) / 1024));
+				media.push({
+					type,
+					url: `[inline ${mime || type} omitted, ~${approxKiB} KiB]`,
+					...(mime ? { mime } : {}),
+					...(alt ? { alt } : {}),
+				});
+				continue;
+			}
+			media.push({
+				type,
+				url,
+				...(mime ? { mime } : {}),
+				...(alt ? { alt } : {}),
+			});
+		}
+
+		const ok = norm ? norm.ok !== false : true;
+		const status: "succeeded" | "failed" | "rejected" =
+			norm?.status === "failed" || norm?.status === "rejected"
+				? norm.status
+				: ok
+					? "succeeded"
+					: "failed";
+		let text =
+			typeof norm?.text === "string"
+				? norm.text
+				: typeof res.data === "string"
+					? res.data
+					: JSON.stringify(envelope?.raw ?? res.data, null, 2);
+		// 若纯文本中夹带超大 base64 data URI，一并脱敏保护
+		text = text.replace(
+			/data:(?:image|audio|video)\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=\s]{4096,}/gi,
+			(match) => {
+				omittedInlineMediaCount += 1;
+				const approxKiB = Math.max(1, Math.round((match.length * 0.75) / 1024));
+				return `[inline media omitted, ~${approxKiB} KiB]`;
+			},
+		);
+
+		const metaObj =
+			norm?.meta && typeof norm.meta === "object"
+				? (norm.meta as Record<string, unknown>)
+				: undefined;
+
+		return {
+			ok,
+			status,
+			rawName: resolvedRawName,
+			pluginName,
+			text,
+			...(norm && "data" in norm ? { data: norm.data } : {}),
+			media,
+			omittedInlineMediaCount,
+			...(metaObj
+				? {
+						meta: {
+							tcrId: typeof metaObj.tcrId === "string" ? metaObj.tcrId : null,
+							maid: typeof metaObj.maid === "string" ? metaObj.maid : null,
+							timestamp:
+								typeof metaObj.timestamp === "string"
+									? metaObj.timestamp
+									: null,
+							errorCode:
+								typeof metaObj.errorCode === "string"
+									? metaObj.errorCode
+									: null,
+							errorMessage:
+								typeof metaObj.errorMessage === "string"
+									? metaObj.errorMessage
+									: null,
+						},
+					}
+				: {}),
+		};
+	}
+
+	/** 拉取 VCPToolBox SkillBridge 只读技能索引（支持 ETag 304 缓存，上游 404 优雅识别）。 */
+	async listSkills(
+		options: { refresh?: boolean } = {},
+	): Promise<VcpSkillsListResult> {
+		const nowMs = this.now().getTime();
+		if (
+			!options.refresh &&
+			this.skillsCatalogCache &&
+			nowMs - this.skillsCatalogCache.fetchedAt < SKILLS_CACHE_TTL_MS
+		) {
+			return { ...this.skillsCatalogCache.result, cached: true };
+		}
+
+		const row = await this.requireConnection();
+		const token = await this.requireHumanToolToken(row);
+		const endpoint = `${row.humanToolUrl.replace(/\/+$/, "")}/v1/human/skills`;
+		const headers: Record<string, string> = {
+			Authorization: `Bearer ${token}`,
+		};
+		if (this.skillsCatalogCache?.etag) {
+			headers["If-None-Match"] = this.skillsCatalogCache.etag;
+		}
+
+		const res = await this.fetchJson(
+			row,
+			endpoint,
+			{ method: "GET", headers },
+			10_000,
+		);
+		if (res.status === 304 && this.skillsCatalogCache) {
+			this.skillsCatalogCache.fetchedAt = nowMs;
+			return { ...this.skillsCatalogCache.result, cached: true };
+		}
+		if (res.status === 404) {
+			throw vcpBridgeError(
+				VCP_BRIDGE_ERROR_CODES.SKILLS_UNSUPPORTED,
+				"上游 VCPToolBox 尚未启用 /v1/human/skills 接口，请更新上游 localHumanTool.js",
+				501,
+			);
+		}
+		if (!res.ok || !res.data || typeof res.data !== "object") {
+			throw vcpBridgeError(
+				VCP_BRIDGE_ERROR_CODES.UPSTREAM_FAILED,
+				`拉取 VCP Skills 目录失败（HTTP ${res.status}）`,
+				502,
+			);
+		}
+
+		const payload = res.data as Record<string, unknown>;
+		const rawSkills = Array.isArray(payload.skills) ? payload.skills : [];
+		const skills: VcpSkillSummary[] = [];
+		for (const item of rawSkills) {
+			if (!item || typeof item !== "object") continue;
+			const s = item as Record<string, unknown>;
+			if (typeof s.name !== "string" || !s.name.trim()) continue;
+			skills.push({
+				name: s.name.trim(),
+				description:
+					typeof s.description === "string" ? s.description.trim() : "",
+				triggers: Array.isArray(s.triggers)
+					? s.triggers.filter((t): t is string => typeof t === "string")
+					: [],
+				category:
+					typeof s.category === "string" && s.category.trim()
+						? s.category.trim()
+						: "general",
+				threshold:
+					typeof s.threshold === "number" && Number.isFinite(s.threshold)
+						? s.threshold
+						: 0.35,
+				hasScripts: Boolean(s.hasScripts),
+				files: Array.isArray(s.files)
+					? s.files.filter((f): f is string => typeof f === "string")
+					: [],
+			});
+		}
+
+		const result: VcpSkillsListResult = {
+			version: typeof payload.version === "string" ? payload.version : "1.0",
+			etag: typeof payload.etag === "string" ? payload.etag : res.etag,
+			generatedAt:
+				typeof payload.generatedAt === "string" ? payload.generatedAt : null,
+			cached: false,
+			skills,
+		};
+		this.skillsCatalogCache = {
+			etag: result.etag,
+			fetchedAt: nowMs,
+			result,
+		};
+		return result;
+	}
+
+	/** 读取单个 VCP Skill 的完整 SKILL.md 与目录文件清单。 */
+	async getSkill(rawName: unknown): Promise<VcpSkillDetail> {
+		const name = parseVcpSkillName(rawName);
+		const row = await this.requireConnection();
+		const token = await this.requireHumanToolToken(row);
+		const endpoint = `${row.humanToolUrl.replace(/\/+$/, "")}/v1/human/skills/${encodeURIComponent(name)}`;
+		const res = await this.fetchJson(
+			row,
+			endpoint,
+			{ method: "GET", headers: { Authorization: `Bearer ${token}` } },
+			10_000,
+		);
+		if (res.status === 404) {
+			throw vcpBridgeError(
+				VCP_BRIDGE_ERROR_CODES.SKILL_NOT_FOUND,
+				`未找到 VCP Skill：${name}`,
+				404,
+			);
+		}
+		if (!res.ok || !res.data || typeof res.data !== "object") {
+			throw vcpBridgeError(
+				VCP_BRIDGE_ERROR_CODES.UPSTREAM_FAILED,
+				`读取 VCP Skill ${name} 失败（HTTP ${res.status}）`,
+				502,
+			);
+		}
+		const s = res.data as Record<string, unknown>;
+		return {
+			name: typeof s.name === "string" ? s.name : name,
+			description: typeof s.description === "string" ? s.description : "",
+			triggers: Array.isArray(s.triggers)
+				? s.triggers.filter((t): t is string => typeof t === "string")
+				: [],
+			category: typeof s.category === "string" ? s.category : "general",
+			threshold: typeof s.threshold === "number" ? s.threshold : 0.35,
+			hasScripts: Boolean(s.hasScripts),
+			files: Array.isArray(s.files)
+				? s.files.filter((f): f is string => typeof f === "string")
+				: [],
+			skillMd: typeof s.skillMd === "string" ? s.skillMd : "",
+			body: typeof s.body === "string" ? s.body : "",
+		};
+	}
+
+	/** 按需读取单个 VCP Skill 内的参考文档或模板文件（`references/`、`templates/` 等）。 */
+	async readSkillFile(
+		rawName: unknown,
+		rawRelPath: unknown,
+	): Promise<VcpSkillFileResult> {
+		const name = parseVcpSkillName(rawName);
+		const relPath = parseVcpSkillRelPath(rawRelPath);
+		const row = await this.requireConnection();
+		const token = await this.requireHumanToolToken(row);
+		const endpoint = `${row.humanToolUrl.replace(/\/+$/, "")}/v1/human/skills/${encodeURIComponent(name)}/file?path=${encodeURIComponent(relPath)}`;
+		const res = await this.fetchJson(
+			row,
+			endpoint,
+			{ method: "GET", headers: { Authorization: `Bearer ${token}` } },
+			10_000,
+		);
+		if (res.status === 404) {
+			throw vcpBridgeError(
+				VCP_BRIDGE_ERROR_CODES.SKILL_NOT_FOUND,
+				`未找到 VCP Skill 文件：${name}/${relPath}`,
+				404,
+			);
+		}
+		if (!res.ok || !res.data || typeof res.data !== "object") {
+			throw vcpBridgeError(
+				VCP_BRIDGE_ERROR_CODES.UPSTREAM_FAILED,
+				`读取 VCP Skill 文件 ${name}/${relPath} 失败（HTTP ${res.status}）`,
+				res.status === 400 || res.status === 403 || res.status === 413
+					? res.status
+					: 502,
+			);
+		}
+		const f = res.data as Record<string, unknown>;
+		return {
+			name: typeof f.name === "string" ? f.name : name,
+			path: typeof f.path === "string" ? f.path : relPath,
+			size: typeof f.size === "number" ? f.size : 0,
+			content: typeof f.content === "string" ? f.content : "",
+		};
 	}
 }

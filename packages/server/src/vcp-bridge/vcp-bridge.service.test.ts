@@ -571,4 +571,205 @@ describe("VcpBridgeService", () => {
 			code: VCP_BRIDGE_ERROR_CODES.KEY_UNAVAILABLE,
 		});
 	});
+
+	it("lists & calls VCP HumanTool plugins with ETag caching, route injection, maid fill, and inline base64 guard", async () => {
+		let catalogHits = 0;
+		const capturedToolCalls: Array<{
+			name: string;
+			arguments: Record<string, unknown>;
+			envelope: string | null;
+		}> = [];
+
+		const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			const headers = (init?.headers ?? {}) as Record<string, string>;
+			if (url.endsWith("/v1/human/catalog")) {
+				catalogHits += 1;
+				if (headers["If-None-Match"] === 'W/"cat-v1"') {
+					return new Response(null, { status: 304, headers: { etag: 'W/"cat-v1"' } });
+				}
+				return new Response(
+					JSON.stringify({
+						version: "2.0",
+						etag: 'W/"cat-v1"',
+						generatedAt: "2026-12-31T00:00:00.000Z",
+						tools: [
+							{
+								name: "DailyNote",
+								category: "memory",
+								commands: [{ id: "create", invocation: { injectCommand: true, routeKey: "command", routeValue: "create" }, parametersSchema: { type: "object", properties: {} } }],
+							},
+							{
+								name: "AnySearch",
+								displayName: "全网搜索",
+								category: "search",
+								shortDescription: "网页检索",
+								commands: [
+									{
+										id: "search",
+										invocation: { injectCommand: false, routeKey: null, routeValue: null },
+										hasExplicitMaid: false,
+										parametersSchema: { type: "object", required: ["query"], properties: { query: { type: "string" } } },
+									},
+								],
+							},
+							{
+								name: "NanoBananaGen2",
+								displayName: "香蕉生图",
+								category: "media",
+								commands: [
+									{
+										id: "generate",
+										invocation: { injectCommand: true, routeKey: "action", routeValue: "generate" },
+										hasExplicitMaid: true,
+										parametersSchema: { type: "object", required: ["prompt"], properties: { prompt: { type: "string" }, maid: { type: "string" } } },
+									},
+								],
+							},
+						],
+					}),
+					{ status: 200, headers: { "content-type": "application/json", etag: 'W/"cat-v1"' } },
+				);
+			}
+			if (url.endsWith("/v1/human/tool")) {
+				const body = JSON.parse(String(init?.body ?? "{}")) as {
+					name: string;
+					arguments: Record<string, unknown>;
+				};
+				capturedToolCalls.push({
+					name: body.name,
+					arguments: body.arguments,
+					envelope: headers["X-VCP-Envelope"] ?? null,
+				});
+				const bigBase64 = `data:image/png;base64,${"A".repeat(6000)}`;
+				return jsonResponse({
+					raw: { ok: true },
+					normalized: {
+						ok: true,
+						status: "succeeded",
+						text: "生图完成",
+						media: [
+							{ type: "image", url: "https://cdn.example.com/out.png" },
+							{ type: "image", url: bigBase64, mime: "image/png" },
+						],
+						meta: { tcrId: "tcr-1", maid: "Kerr" },
+					},
+				});
+			}
+			return jsonResponse({}, 404);
+		}) as unknown as typeof globalThis.fetch;
+
+		const service = createService({ fetcher, keyDirSuffix: "human-plugins" });
+		await service.updateConfig(
+			{ enabled: true, memoryToken: "tok-m", humanToolToken: "tok-h" },
+			ADMIN_ACTOR,
+		);
+		await service.createAgent({ name: "Kerr", maid: "KerrMaid", diaries: ["Kerr"] }, ADMIN_ACTOR);
+
+		const list1 = await service.listHumanPlugins({ refresh: true });
+		expect(list1.cached).toBe(false);
+		// DailyNote 应被自动跳过，仅保留 AnySearch 和 NanoBananaGen2__generate
+		expect(list1.commands.map((c) => c.rawName)).toEqual([
+			"AnySearch",
+			"NanoBananaGen2__generate",
+		]);
+
+		// 二次 refresh 应命中 ETag 304
+		const list2 = await service.listHumanPlugins({ refresh: true });
+		expect(list2.cached).toBe(true);
+		expect(catalogHits).toBe(2);
+
+		const callRes = await service.callHumanPlugin(
+			{
+				rawName: "NanoBananaGen2__generate",
+				arguments: { prompt: "silver moon" },
+				agentName: "Kerr",
+			},
+			OPERATOR_ACTOR,
+		);
+		expect(callRes.ok).toBe(true);
+		expect(callRes.pluginName).toBe("NanoBananaGen2");
+		expect(callRes.omittedInlineMediaCount).toBe(1);
+		expect(callRes.media[0]?.url).toBe("https://cdn.example.com/out.png");
+		expect(callRes.media[1]?.url).toContain("omitted");
+		expect(capturedToolCalls[0]).toMatchObject({
+			name: "NanoBananaGen2",
+			envelope: "normalized",
+			arguments: { prompt: "silver moon", action: "generate", maid: "KerrMaid" },
+		});
+	});
+
+	it("proxies /v1/human/skills* and degrades cleanly with SKILLS_UNSUPPORTED on upstream 404", async () => {
+		let skillsEnabled = false;
+		const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (!skillsEnabled && url.includes("/v1/human/skills")) {
+				return jsonResponse({ error: "Not found" }, 404);
+			}
+			if (url.endsWith("/v1/human/skills")) {
+				return new Response(
+					JSON.stringify({
+						version: "1.0",
+						etag: 'W/"sk-1"',
+						generatedAt: "2026-12-31T00:00:00.000Z",
+						skills: [
+							{
+								name: "shader-dev",
+								description: "GLSL shader guide",
+								triggers: ["shader", "glsl"],
+								category: "graphics",
+								threshold: 0.35,
+								hasScripts: false,
+								files: ["SKILL.md", "references/raymarch.md"],
+							},
+						],
+					}),
+					{ status: 200, headers: { "content-type": "application/json", etag: 'W/"sk-1"' } },
+				);
+			}
+			if (url.endsWith("/v1/human/skills/shader-dev")) {
+				return jsonResponse({
+					name: "shader-dev",
+					description: "GLSL shader guide",
+					triggers: ["shader", "glsl"],
+					category: "graphics",
+					threshold: 0.35,
+					hasScripts: false,
+					files: ["SKILL.md", "references/raymarch.md"],
+					skillMd: "---\nname: shader-dev\n---\n# Shader",
+					body: "# Shader",
+				});
+			}
+			if (url.includes("/v1/human/skills/shader-dev/file?path=")) {
+				return jsonResponse({
+					name: "shader-dev",
+					path: "references/raymarch.md",
+					size: 16,
+					content: "sphere SDF",
+				});
+			}
+			return jsonResponse({}, 404);
+		}) as unknown as typeof globalThis.fetch;
+
+		const service = createService({ fetcher, keyDirSuffix: "skills-proxy" });
+		await service.updateConfig(
+			{ enabled: true, memoryToken: "tok-m", humanToolToken: "tok-h" },
+			ADMIN_ACTOR,
+		);
+
+		await expect(service.listSkills({ refresh: true })).rejects.toMatchObject({
+			code: VCP_BRIDGE_ERROR_CODES.SKILLS_UNSUPPORTED,
+		});
+
+		skillsEnabled = true;
+		const list = await service.listSkills({ refresh: true });
+		expect(list.skills).toHaveLength(1);
+		expect(list.skills[0]?.name).toBe("shader-dev");
+
+		const detail = await service.getSkill("shader-dev");
+		expect(detail.body).toBe("# Shader");
+
+		const fileRes = await service.readSkillFile("shader-dev", "references/raymarch.md");
+		expect(fileRes.content).toBe("sphere SDF");
+	});
 });

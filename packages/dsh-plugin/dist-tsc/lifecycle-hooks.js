@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { collectRecentRecallKeys, formatRecallOutput, } from "@vcpdeck/shared";
-import { buildAgentContextBlock, buildHoronManualPointerNotice, buildHoronWakeupReminder, buildVcpPersonaPriorityNotice, clampText, drainNotifications, evaluateToolGuardsReadOnly, filterHoronLoginOutput, getTopicById, guardToolAsync, HoronEvaluator, isNodeSqliteAvailable, isTrivialShortInput, loadCachedAgents, loadSessionState, matchBinding, matchLocalHoronConceptHints, openRulesDatabase, parseSkippedHoronHintIds, popPendingNotifications, pushPendingNotifications, resolvePluginLocalClient, rulesDatabaseExists, runHoronCli, saveSessionState, senseAsync, sha256Short, summarizeForOneRing, summarizeTopicTitle, syncRulesIfNeeded, syncSession, upsertCachedAgent, upsertTopic, withTimeout, wrapHarnessMessage, writeHoronLoginCache, } from "@vcpdeck/studio-core";
+import { buildAgentContextBlock, buildHoronManualPointerNotice, buildHoronWakeupReminder, buildVcpPersonaPriorityNotice, clampText, drainNotifications, evaluateToolGuardsReadOnly, filterHoronLoginOutput, getTopicById, guardToolAsync, HoronEvaluator, isNodeSqliteAvailable, isTrivialShortInput, loadCachedAgents, loadSessionState, matchAndExpandVcpSkills, matchBinding, matchLocalHoronConceptHints, openRulesDatabase, parseSkippedHoronHintIds, popPendingNotifications, pushPendingNotifications, resolvePluginLocalClient, rulesDatabaseExists, runHoronCli, saveSessionState, senseAsync, sha256Short, summarizeForOneRing, summarizeTopicTitle, syncRulesIfNeeded, syncSession, upsertCachedAgent, upsertTopic, withTimeout, wrapHarnessMessage, writeHoronLoginCache, } from "@vcpdeck/studio-core";
 import { readVolatile, } from "./types.js";
 const SOURCE_KIND = "vcpdeck-studio";
 function bannerMessage(text, summary) {
@@ -298,36 +298,89 @@ export function registerDshLifecycleHooks(ctx, runtime, registry) {
                 db?.close();
             }
         }
-        // 2. VCP RiverMemo / MetaThinking 被动召回（透传 recall.data 并执行 5 轮滑窗去重）
-        if (activeAgentName && !isTrivialShortInput(userPrompt)) {
-            const state = loadSessionState(sid, runtime.dataDir);
-            const inputHash = sha256Short(`${activeAgentName}::${userPrompt}`);
-            if (state.lastRecalledInputHash !== inputHash) {
-                try {
-                    const { client } = await runtime.getClient();
-                    const recall = await withTimeout(4000, (signal) => client.vcpBridge.searchMemory({
-                        agentName: activeAgentName,
-                        query: clampText(userPrompt, 800),
-                    }, signal));
-                    const skipKeys = collectRecentRecallKeys(state.recentInjected, 5);
-                    const formatted = formatRecallOutput(activeAgentName, recall?.data, 6000, skipKeys);
-                    const nextRecent = formatted.injectedKeys.length > 0
-                        ? [
-                            ...state.recentInjected.slice(-4),
-                            { at: Date.now(), keys: formatted.injectedKeys },
-                        ]
-                        : state.recentInjected.slice(-5);
+        // 2. VCP RiverMemo / MetaThinking 被动召回 + VCP SkillBridge 按轮自动展开（并发执行，ADR-0088）
+        const settings = runtime.getSettings();
+        const state = loadSessionState(sid, runtime.dataDir);
+        const allowSkillsExpand = settings.vcpSkillsAutoExpand !== false &&
+            Boolean(userPrompt) &&
+            !userPrompt.startsWith("/") &&
+            !isTrivialShortInput(userPrompt);
+        const allowMemoryRecall = Boolean(activeAgentName) && !isTrivialShortInput(userPrompt);
+        if (allowMemoryRecall || allowSkillsExpand) {
+            try {
+                const { client, summary } = await runtime.getClient();
+                const jevConfig = allowSkillsExpand
+                    ? await runtime.resolveHoronJevEffective().catch(() => null)
+                    : null;
+                const inputHash = activeAgentName
+                    ? sha256Short(`${activeAgentName}::${userPrompt}`)
+                    : "";
+                const memoryPromise = (async () => {
+                    if (!allowMemoryRecall || state.lastRecalledInputHash === inputHash) {
+                        return null;
+                    }
+                    try {
+                        const recall = await withTimeout(4000, (signal) => client.vcpBridge.searchMemory({
+                            agentName: activeAgentName,
+                            query: clampText(userPrompt, 800),
+                        }, signal));
+                        const skipKeys = collectRecentRecallKeys(state.recentInjected, 5);
+                        return formatRecallOutput(activeAgentName, recall?.data, 6000, skipKeys);
+                    }
+                    catch {
+                        return null;
+                    }
+                })();
+                const skillsPromise = (async () => {
+                    if (!allowSkillsExpand)
+                        return null;
+                    try {
+                        const skipSkillNames = collectRecentRecallKeys(state.recentVcpSkills ?? [], 5);
+                        return await matchAndExpandVcpSkills({
+                            prompt: userPrompt,
+                            client,
+                            server: summary.server,
+                            dataDir: runtime.dataDir,
+                            skipNames: skipSkillNames,
+                            jevConfig,
+                            jevFetch: runtime.deps.horonFetch,
+                        });
+                    }
+                    catch {
+                        return null;
+                    }
+                })();
+                const [formatted, skillsRes] = await Promise.all([
+                    memoryPromise,
+                    skillsPromise,
+                ]);
+                const nextRecent = formatted && formatted.injectedKeys.length > 0
+                    ? [
+                        ...state.recentInjected.slice(-4),
+                        { at: Date.now(), keys: formatted.injectedKeys },
+                    ]
+                    : state.recentInjected.slice(-5);
+                const nextRecentSkills = skillsRes && skillsRes.expandedNames.length > 0
+                    ? [
+                        ...(state.recentVcpSkills ?? []).slice(-4),
+                        { at: Date.now(), keys: skillsRes.expandedNames },
+                    ]
+                    : (state.recentVcpSkills ?? []).slice(-5);
+                if (formatted || (skillsRes && skillsRes.expandedNames.length > 0)) {
                     saveSessionState(sid, {
                         ...state,
-                        lastRecalledInputHash: inputHash,
+                        ...(formatted ? { lastRecalledInputHash: inputHash } : {}),
                         recentInjected: nextRecent,
+                        recentVcpSkills: nextRecentSkills,
                     }, runtime.dataDir);
-                    if (formatted.text)
-                        chunks.push(formatted.text);
                 }
-                catch {
-                    /* 被动召回超时或离线时静默降级 */
-                }
+                if (skillsRes?.text)
+                    chunks.push(skillsRes.text);
+                if (formatted?.text)
+                    chunks.push(formatted.text);
+            }
+            catch {
+                /* 被动召回或技能展开超时/离线时静默降级 */
             }
         }
         return chunks.length > 0 ? chunks.join("\n\n") : null;

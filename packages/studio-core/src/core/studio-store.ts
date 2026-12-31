@@ -61,6 +61,10 @@ export interface StudioSettings {
 	lastConfigSyncServer?: string;
 	/** 是否在连接或刷新时自动从 Server 拉取新版配置（默认 true）。 */
 	autoSyncConfig?: boolean;
+	/** 是否在每轮用户发话时按语义自动展开匹配的 VCP SkillBridge 技能（默认 true，ADR-0088）。 */
+	vcpSkillsAutoExpand?: boolean;
+	/** 可选：自定义 AGY 本地 VCP Skills 同步目录。 */
+	vcpSkillsLocalSyncDir?: string;
 }
 
 /** 单条本地 VCP 话题台账。 */
@@ -91,6 +95,7 @@ export interface HookSessionState {
 	lastRecalledInputHash: string;
 	recentInjected: Array<{ at: number; keys: string[] }>;
 	recentHoronHints?: Array<{ at: number; keys: string[] }>;
+	recentVcpSkills?: Array<{ at: number; keys: string[] }>;
 	lastSyncedTurnHash: string;
 	lastSeenOneRingId: number;
 	horonLoginInjectedAt?: number;
@@ -171,6 +176,11 @@ export function loadSettings(dataDir?: string): StudioSettings {
 			? { lastConfigSyncServer: raw.lastConfigSyncServer }
 			: {}),
 		autoSyncConfig: raw.autoSyncConfig !== false,
+		vcpSkillsAutoExpand: raw.vcpSkillsAutoExpand !== false,
+		...(typeof raw.vcpSkillsLocalSyncDir === "string" &&
+		raw.vcpSkillsLocalSyncDir.trim()
+			? { vcpSkillsLocalSyncDir: raw.vcpSkillsLocalSyncDir.trim() }
+			: {}),
 	};
 }
 

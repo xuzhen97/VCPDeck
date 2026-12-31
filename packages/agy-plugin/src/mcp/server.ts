@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import * as readline from "node:readline";
 import type { VcpDeckClient } from "@vcpdeck/sdk";
-import type {
-	VcpAgentBindingInfo,
-	VcpBridgeHealthStatus,
-	VcpOneRingReadResult,
+import {
+	MCP_VCP_UPSTREAM_ID,
+	type VcpAgentBindingInfo,
+	type VcpBridgeHealthStatus,
+	type VcpOneRingReadResult,
 } from "@vcpdeck/shared";
 import {
 	callLocalProjectForgeMcpTool,
@@ -58,6 +60,7 @@ import {
 	listToolCallRecords,
 	listTopicsByAgent,
 	loadCachedAgents,
+	loadCachedVcpSkillsIndex,
 	loadSessionState,
 	loadSettings,
 	normalizeMcpGatewayProfile,
@@ -66,6 +69,7 @@ import {
 	saveCachedAgents,
 	saveSessionState,
 	saveSettings,
+	syncVcpSkillsToLocalDir,
 	updateTopic,
 	updateTopicsBatch,
 	upsertCachedAgent,
@@ -306,6 +310,34 @@ const TOOLS: McpToolDef[] = [
 		},
 	},
 	{
+		name: "vcp_skills_list",
+		description:
+			"列出 VCPToolBox SkillBridge 暴露的全部技能摘要（含名称、分类、触发词与是否含脚本），零上下文膨胀按需发现。",
+		inputSchema: {
+			type: "object",
+			properties: {
+				query: { type: "string", description: "可选：按名称、触发词或描述关键词过滤" },
+				category: { type: "string", description: "可选：按技能分类过滤" },
+				refresh: { type: "boolean", description: "可选：强制刷新上游技能目录缓存" },
+			},
+			additionalProperties: false,
+		},
+	},
+	{
+		name: "vcp_skill_read",
+		description:
+			"读取指定 VCP Skill 的完整 SKILL.md 指南与文件列表；传入 filePath 时按需深读 references/、templates/ 等附属文件。",
+		inputSchema: {
+			type: "object",
+			required: ["name"],
+			properties: {
+				name: { type: "string", description: "技能名称（如 shader-dev、nb3-sprite-game）" },
+				filePath: { type: "string", description: "可选：技能内相对路径（如 references/xxx.md）" },
+			},
+			additionalProperties: false,
+		},
+	},
+	{
 		name: "vcp_topics",
 		description:
 			"管理本地多角色话题台账（5 色分类、备注、防误删保护）并同步 Antigravity 左栏 `[AgentName]` 标题。",
@@ -420,7 +452,7 @@ const TOOLS: McpToolDef[] = [
 				},
 				mcpBridgeAction: {
 					type: "string",
-					enum: ["get", "save", "probe"],
+					enum: ["get", "save", "probe", "syncVcpPlugins", "syncVcpSkillsLocal"],
 				},
 				mcpBridgeConfig: {
 					type: "object",
@@ -428,6 +460,8 @@ const TOOLS: McpToolDef[] = [
 						mcpGatewayEnabled: { type: "boolean" },
 						mcpGatewayProfile: { type: "string" },
 						pfLocalEnabled: { type: "boolean" },
+						vcpSkillsAutoExpand: { type: "boolean" },
+						vcpSkillsLocalSyncDir: { type: "string" },
 					},
 					additionalProperties: false,
 				},
@@ -801,10 +835,16 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 			pfProbe = pfRes;
 		}
 
+		const cachedSkills = loadCachedVcpSkillsIndex(undefined, dataDir);
 		return {
 			mcpGatewayEnabled: settings.mcpGatewayEnabled,
 			mcpGatewayProfile: settings.mcpGatewayProfile,
 			pfLocalEnabled: settings.pfLocalEnabled,
+			vcpSkillsAutoExpand: settings.vcpSkillsAutoExpand !== false,
+			vcpSkillsLocalSyncDir:
+				settings.vcpSkillsLocalSyncDir ||
+				join(homedir(), ".gemini", "config", "plugins", "vcpdeck-studio", "skills"),
+			cachedVcpSkillsCount: cachedSkills?.skills.length ?? 0,
 			pfToolCount: listLocalProjectForgeMcpTools().length,
 			pfEndpoint: {
 				baseUrl: effPf.baseUrl ?? pfEndpoint.baseUrl,
@@ -835,6 +875,16 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 				typeof cfg.pfLocalEnabled === "boolean"
 					? cfg.pfLocalEnabled
 					: cur.pfLocalEnabled,
+			vcpSkillsAutoExpand:
+				typeof cfg.vcpSkillsAutoExpand === "boolean"
+					? cfg.vcpSkillsAutoExpand
+					: cur.vcpSkillsAutoExpand !== false,
+			...(typeof cfg.vcpSkillsLocalSyncDir === "string" &&
+			cfg.vcpSkillsLocalSyncDir.trim()
+				? { vcpSkillsLocalSyncDir: cfg.vcpSkillsLocalSyncDir.trim() }
+				: cur.vcpSkillsLocalSyncDir
+					? { vcpSkillsLocalSyncDir: cur.vcpSkillsLocalSyncDir }
+					: {}),
 		};
 		saveSettings(next, dataDir);
 		gatewayBridge.invalidate();
@@ -1881,6 +1931,88 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 			};
 		}
 
+		if (name === "vcp_skills_list") {
+			const { client } = await getClient();
+			const res = await client.vcpBridge.listSkills({
+				refresh: args.refresh === true,
+			});
+			const q =
+				typeof args.query === "string" && args.query.trim()
+					? args.query.trim().toLowerCase()
+					: "";
+			const cat =
+				typeof args.category === "string" && args.category.trim()
+					? args.category.trim().toLowerCase()
+					: "";
+			const filtered = res.skills.filter((s) => {
+				if (cat && s.category.toLowerCase() !== cat) return false;
+				if (!q) return true;
+				return (
+					s.name.toLowerCase().includes(q) ||
+					s.description.toLowerCase().includes(q) ||
+					s.triggers.some((t) => t.toLowerCase().includes(q))
+				);
+			});
+			const payload = {
+				total: filtered.length,
+				cached: res.cached,
+				skills: filtered.map((s) => ({
+					name: s.name,
+					category: s.category,
+					description: s.description,
+					triggers: s.triggers,
+					hasScripts: s.hasScripts,
+				})),
+			};
+			recordAuditCall({
+				toolName: name,
+				agentName: loadSettings(dataDir).activeAgent || "(global)",
+				command: "list",
+				summary: `total=${filtered.length}`,
+				args,
+				startedAt,
+				status: "success",
+				resultPreview: JSON.stringify(payload).slice(0, 400),
+			});
+			return {
+				content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+				structuredContent: payload as unknown as Record<string, unknown>,
+			};
+		}
+
+		if (name === "vcp_skill_read") {
+			const skillName =
+				typeof args.name === "string" ? args.name.trim() : "";
+			if (!skillName) {
+				return {
+					isError: true,
+					content: [{ type: "text", text: "name 不能为空" }],
+				};
+			}
+			const filePath =
+				typeof args.filePath === "string" && args.filePath.trim()
+					? args.filePath.trim()
+					: "";
+			const { client } = await getClient();
+			const payload = filePath
+				? await client.vcpBridge.readSkillFile(skillName, filePath)
+				: await client.vcpBridge.getSkill(skillName);
+			recordAuditCall({
+				toolName: name,
+				agentName: loadSettings(dataDir).activeAgent || "(global)",
+				command: filePath ? "read_file" : "read",
+				summary: filePath ? `${skillName}/${filePath}` : skillName,
+				args,
+				startedAt,
+				status: "success",
+				resultPreview: JSON.stringify(payload).slice(0, 400),
+			});
+			return {
+				content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+				structuredContent: payload as unknown as Record<string, unknown>,
+			};
+		}
+
 		if (name === "vcp_topics") {
 			return await handleTopicsTool(args);
 		}
@@ -1947,6 +2079,51 @@ export function createStudioMcpHandler(deps: StudioServerDeps = {}) {
 						? (args.mcpBridgeConfig as Record<string, unknown>)
 						: {};
 				return await applyMcpBridgeConfigPatch(cfg);
+			}
+			if (mcpBridgeAction === "syncVcpPlugins") {
+				const { client } = await getClient();
+				const syncRes = await client.mcp.upstreams.sync(MCP_VCP_UPSTREAM_ID);
+				gatewayBridge.invalidate();
+				notifyToolsListChanged();
+				const snap = await buildMcpBridgeSnapshot(false);
+				return {
+					content: [
+						{
+							type: "text",
+							text: `已同步 VCP 生态插件目录：共 ${syncRes.toolCount} 个命令（新增 ${syncRes.added}，更新 ${syncRes.updated}，移除 ${syncRes.removed}）`,
+						},
+					],
+					structuredContent: {
+						...snap,
+						vcpPluginsSync: syncRes,
+					} as unknown as Record<string, unknown>,
+				};
+			}
+			if (mcpBridgeAction === "syncVcpSkillsLocal") {
+				const { client, summary } = await getClient();
+				const cur = loadSettings(dataDir);
+				const targetDir =
+					cur.vcpSkillsLocalSyncDir ||
+					join(homedir(), ".gemini", "config", "plugins", "vcpdeck-studio", "skills");
+				const syncRes = await syncVcpSkillsToLocalDir({
+					client,
+					targetDir,
+					server: summary.server,
+					dataDir,
+				});
+				const snap = await buildMcpBridgeSnapshot(false);
+				return {
+					content: [
+						{
+							type: "text",
+							text: `已同步 ${syncRes.syncedCount} 个 VCP Skills 至本地目录 ${syncRes.targetDir}（清理过期 ${syncRes.removedCount} 个）`,
+						},
+					],
+					structuredContent: {
+						...snap,
+						vcpSkillsSync: syncRes,
+					} as unknown as Record<string, unknown>,
+				};
 			}
 			const configAction =
 				typeof args.configAction === "string" ? args.configAction.trim() : "";

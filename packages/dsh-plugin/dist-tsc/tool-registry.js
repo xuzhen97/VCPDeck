@@ -556,6 +556,100 @@ export class DshStudioToolRegistry {
             },
         });
         registerCore({
+            name: "vcp_skills_list",
+            description: "列出 VCPToolBox SkillBridge 暴露的全部技能摘要（含名称、分类、触发词与是否含脚本），零上下文膨胀按需发现。",
+            parameters: {
+                type: "object",
+                properties: {
+                    query: { type: "string", description: "可选：按名称、触发词或描述关键词过滤" },
+                    category: { type: "string", description: "可选：按技能分类过滤" },
+                    refresh: { type: "boolean", description: "可选：强制刷新上游技能目录缓存" },
+                },
+                additionalProperties: false,
+            },
+            output: TEXT_OUTPUT,
+            execute: async (args, exec) => {
+                const startedAt = Date.now();
+                const sid = sessionIdOf(exec);
+                const { client } = await rt.getClient();
+                const res = await withTimeout(6000, (signal) => client.vcpBridge.listSkills({ refresh: args.refresh === true }, signal));
+                const q = typeof args.query === "string" ? args.query.trim().toLowerCase() : "";
+                const cat = typeof args.category === "string"
+                    ? args.category.trim().toLowerCase()
+                    : "";
+                const filtered = res.skills.filter((s) => {
+                    if (cat && s.category.toLowerCase() !== cat)
+                        return false;
+                    if (!q)
+                        return true;
+                    return (s.name.toLowerCase().includes(q) ||
+                        s.description.toLowerCase().includes(q) ||
+                        s.triggers.some((t) => t.toLowerCase().includes(q)));
+                });
+                const payload = {
+                    total: filtered.length,
+                    cached: res.cached,
+                    skills: filtered.map((s) => ({
+                        name: s.name,
+                        category: s.category,
+                        description: s.description,
+                        triggers: s.triggers,
+                        hasScripts: s.hasScripts,
+                    })),
+                };
+                const text = JSON.stringify(payload, null, 2);
+                rt.recordAudit({
+                    toolName: "vcp_skills_list",
+                    agentName: rt.getEffectiveAgentName(sid) || "(global)",
+                    command: "list",
+                    summary: `total=${filtered.length}`,
+                    args,
+                    startedAt,
+                    status: "success",
+                    resultPreview: clampText(text, 600),
+                });
+                return text;
+            },
+        });
+        registerCore({
+            name: "vcp_skill_read",
+            description: "读取指定 VCP Skill 的完整 SKILL.md 指南与文件列表；传入 filePath 时按需深读 references/、templates/ 等附属文件。",
+            parameters: {
+                type: "object",
+                required: ["name"],
+                properties: {
+                    name: { type: "string", description: "技能名称" },
+                    filePath: { type: "string", description: "可选：技能内相对路径" },
+                },
+                additionalProperties: false,
+            },
+            output: TEXT_OUTPUT,
+            execute: async (args, exec) => {
+                const startedAt = Date.now();
+                const sid = sessionIdOf(exec);
+                const skillName = typeof args.name === "string" ? args.name.trim() : "";
+                if (!skillName)
+                    throw new Error("name 不能为空。");
+                const filePath = typeof args.filePath === "string" ? args.filePath.trim() : "";
+                const { client } = await rt.getClient();
+                const payload = filePath
+                    ? await withTimeout(6000, (signal) => client.vcpBridge.readSkillFile(skillName, filePath, signal))
+                    : await withTimeout(6000, (signal) => client.vcpBridge.getSkill(skillName, signal));
+                const text = JSON.stringify(payload, null, 2);
+                rt.recordAudit({
+                    toolName: "vcp_skill_read",
+                    agentName: rt.getEffectiveAgentName(sid) || "(global)",
+                    command: filePath ? "read_file" : "read",
+                    summary: filePath ? `${skillName}/${filePath}` : skillName,
+                    args,
+                    startedAt,
+                    status: "success",
+                    resultPreview: clampText(text, 600),
+                });
+                return text;
+            },
+        });
+        registerCore({
             name: "vcp_topics",
             description: "管理当前 VCP 角色的本地 5 色话题路标台账（list / upsert / update / delete）。",
             parameters: {

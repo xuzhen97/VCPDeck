@@ -392,7 +392,23 @@ VCPDeck 将原单机运行在 Electron / VCPChat 中的 ProjectForge（V 工程�
 
 ---
 
-## 7. 关联文档
+## 7. VCP 生态插件与 SkillBridge 技能桥接（ADR-0088）
+
+1. **受管虚拟 MCP 上游 `vcp`（`transport: "vcp-human"`）**：
+   - 控制面启动时幂等注册 `mcp-upstream-vcp`（slug `vcp`）并自动绑定到 `default` Profile，对接 VCPToolBox `GET /v1/human/catalog`（ETag 304 缓存）与 `POST /v1/human/tool`（`X-VCP-Envelope: normalized`）；
+   - 自动跳过已由 `builtin://vcpdeck` 专管封装的 `DailyNote` / `OneRingBridge`；多命令插件按 `PluginName__cmdId` 展开并自动回填 `routeKey` 与 `maid`；媒体类插件超时放宽至 `240_000` ms，且拦截超过 `4 KiB` 的内联 base64 `data:` URI 防止上下文溢出；
+   - AGY（`mcp_search_tools` / `mcp_call_tool`）、DSH（`vd_mcp_*`）、CLI（`vcpdeck vcp plugins list|call`）与外部 MCP 客户端均通过 `lazy-meta` 按需发现与调用，零常驻 Token 膨胀。
+2. **SkillBridge 只读技能消费与按轮自动展开**：
+   - 代理上游 `/v1/human/skills*` 只读接口（老版上游 404 时识别为 `VCP_SKILLS_UNSUPPORTED` 优雅降级），暴露 `/api/vcp-bridge/skills*` REST/SDK、`vcpdeck vcp skills list|read` CLI 及 `vcp_skills_list` / `vcp_skill_read` 只读工具；
+   - **DSH（`@vcpdeck/dsh-studio`）**：注册动态异步 `skills-provider`（`vcpdeck-vcp-skills`）实现零落盘原生技能发现；
+   - **AGY（`@vcpdeck/agy-plugin`）**：支持通过 `vcp_skill_read` 即时按需读取，并在侧栏「MCP 集成」页签一键增量同步至本地 `skills/vcp-*` 目录（`.vcpdeck-managed.json` 隔离托管，绝不误删用户自定义技能）；
+   - **按轮语义自动展开**：`@vcpdeck/studio-core` 的 `matchAndExpandVcpSkills()` 并发挂入 AGY `PreInvocation` 与 DSH `agent/pre-step`，执行本地初筛（`< 2ms`）+ 可选复用 Horon JEV 并发复筛 + 5 轮滑窗去重（显式点名豁免）+ `4,500` 字符预算截断，由 `StudioSettings.vcpSkillsAutoExpand` 独立开关控制。
+
+---
+
+## 8. 关联文档
+
+- VCP 生态插件与 SkillBridge 桥接决策：[ADR-0088：VCP 生态插件与 SkillBridge 技能控制面桥接](../adr/0088-vcp-plugins-and-skills-bridge.md)
 
 - 分布式 V 工程决策：[ADR-0076：分布式 ProjectForge 托管与控制面总控路由](../adr/0076-distributed-projectforge-control-plane.md)
 - 本机感知决策：[ADR-0078：全链路本机 Client 感知](../adr/0078-local-client-awareness.md)

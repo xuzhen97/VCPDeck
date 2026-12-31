@@ -2,6 +2,7 @@ import {
 	parseMcpServersJson,
 	type McpAuditLogInfo,
 	type McpAuditStatus,
+	isManagedMcpTransport,
 	type McpExposureMode,
 	type McpExternalTransport,
 	type McpProfileBindingInput,
@@ -778,7 +779,9 @@ function UpstreamsSection() {
 								<p className="text-xs text-muted-foreground">
 									{u.transport === "stdio"
 										? `cmd: ${[u.command, ...(u.args ?? [])].filter(Boolean).join(" ")}${u.cwd ? ` (cwd: ${u.cwd})` : ""}`
-										: (u.url ?? "builtin://vcpdeck")}{" "}
+										: u.transport === "vcp-human"
+											? "vcp-human://vcp-bridge"
+											: (u.url ?? "builtin://vcpdeck")}{" "}
 									· 工具数 {u.toolCount}
 									{u.hasSecrets
 										? u.transport === "stdio"
@@ -804,7 +807,7 @@ function UpstreamsSection() {
 								<Button size="sm" variant="outline" onClick={() => setEditing(u)}>
 									编辑
 								</Button>
-								{u.transport !== "builtin" && (
+								{!isManagedMcpTransport(u.transport) && (
 									<Button
 										size="sm"
 										variant="destructive"
@@ -877,13 +880,13 @@ function UpstreamEditorDialog({
 }) {
 	const sdk = useSdk();
 	const { identity } = useAuth();
-	const isBuiltin = initial?.transport === "builtin";
+	const isBuiltin = Boolean(initial && isManagedMcpTransport(initial.transport));
 	const [slug, setSlug] = useState(initial?.slug ?? "");
 	const [name, setName] = useState(initial?.name ?? "");
 	const [description, setDescription] = useState(initial?.description ?? "");
 	const [transport, setTransport] = useState<McpExternalTransport>(
-		initial && initial.transport !== "builtin"
-			? initial.transport
+		initial && !isManagedMcpTransport(initial.transport)
+			? (initial.transport as McpExternalTransport)
 			: "streamable-http",
 	);
 	const [url, setUrl] = useState(initial?.url ?? "");

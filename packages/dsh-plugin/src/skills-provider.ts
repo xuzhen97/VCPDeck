@@ -3,11 +3,18 @@ import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PROJECTFORGE_DEVELOPMENT_PROMPT } from "@vcpdeck/shared/projectforge-local";
+import {
+	fetchVcpSkillDetailCached,
+	fetchVcpSkillsIndexCached,
+} from "@vcpdeck/studio-core";
+import type { DshStudioRuntime } from "./studio-runtime.js";
 import type { DshContextLike, DshSkillsServiceLike } from "./types.js";
 import { getOptionalService } from "./types.js";
 
 const PROVIDER_NAME = "vcpdeck-dsh-studio";
+const VCP_SKILLS_PROVIDER_NAME = "vcpdeck-vcp-skills";
 const SKILL_RANK = 610;
+const VCP_SKILL_RANK = 590;
 
 interface BundledSkillDescriptor {
 	name: string;
@@ -48,7 +55,11 @@ function parseFrontmatter(raw: string): {
  */
 export function registerDshStudioSkills(
 	ctx: DshContextLike,
-	options?: { skillsRoot?: string; vcpdeckCliPath?: string },
+	options?: {
+		skillsRoot?: string;
+		vcpdeckCliPath?: string;
+		runtime?: DshStudioRuntime;
+	},
 ): () => void {
 	const skills = getOptionalService<DshSkillsServiceLike>(ctx, "skills");
 	if (!skills || typeof skills.registerProvider !== "function") {
@@ -106,11 +117,13 @@ export function registerDshStudioSkills(
 		return out;
 	};
 
+	const runtime = options?.runtime;
 	const provider = {
 		name: PROVIDER_NAME,
 		async list(opts?: { signal?: AbortSignal }) {
 			const list = buildDescriptors();
 			const candidates = [];
+			const seenNames = new Set<string>();
 			for (const item of list) {
 				let desc = item.description;
 				if (item.filePath) {
@@ -125,6 +138,7 @@ export function registerDshStudioSkills(
 						/* fallback to default description */
 					}
 				}
+				seenNames.add(item.name);
 				candidates.push({
 					name: item.name,
 					description: desc,
@@ -139,16 +153,88 @@ export function registerDshStudioSkills(
 					locator: item.name,
 				});
 			}
+
+			// 动态合并 VCPToolBox SkillBridge 远端技能（ADR-0088，失败静默不阻断内置技能）
+			if (runtime) {
+				try {
+					const { client, summary } = await runtime.getClient();
+					const indexRes = await fetchVcpSkillsIndexCached({
+						client,
+						server: summary.server,
+						dataDir: runtime.dataDir,
+						timeoutMs: 2500,
+					});
+					for (const s of indexRes.skills) {
+						if (seenNames.has(s.name)) continue;
+						seenNames.add(s.name);
+						candidates.push({
+							name: s.name,
+							description: s.description || `VCP Skill (${s.category})`,
+							invocation: { modelInvocable: true, userInvocable: true },
+							source: "remote",
+							provider: VCP_SKILLS_PROVIDER_NAME,
+							path: `vcp-skill://${s.name}/SKILL.md`,
+							rank: VCP_SKILL_RANK,
+							locator: `vcp:${s.name}`,
+						});
+					}
+				} catch {
+					/* 远端不可用时仅返回内置技能 */
+				}
+			}
+
 			return candidates;
 		},
 		async get(
 			candidate: { locator?: string; name?: string },
 			opts?: { signal?: AbortSignal },
 		) {
-			const key = candidate?.locator ?? candidate?.name ?? "";
-			const item = buildDescriptors().find((d) => d.name === key);
+			const rawKey = candidate?.locator ?? candidate?.name ?? "";
+			if (rawKey.startsWith("vcp:") && runtime) {
+				const skillName = rawKey.slice(4);
+				const { client, summary } = await runtime.getClient();
+				const detail = await fetchVcpSkillDetailCached({
+					client,
+					server: summary.server,
+					name: skillName,
+					dataDir: runtime.dataDir,
+					timeoutMs: 3000,
+				});
+				if (!detail) {
+					throw new Error(`vcpdeck-vcp-skills: 无法读取技能 ${skillName}`);
+				}
+				const extraLines: string[] = [];
+				const refs = detail.files.filter(
+					(f) => f.startsWith("references/") || f.startsWith("templates/"),
+				);
+				if (refs.length > 0) {
+					extraLines.push(
+						`> 如需查阅附属文件（${refs.slice(0, 8).join(", ")}${refs.length > 8 ? "…" : ""}），请调用 \`vcp_skill_read(name="${detail.name}", filePath="...")\`。`,
+					);
+				}
+				if (detail.hasScripts) {
+					extraLines.push(
+						`> 该技能含脚本：图像/媒体通道优先通过 \`vd_mcp_search_tools(upstream="vcp", ...)\` 调用 VCP 生态插件，重环境脚本可经 VCPDeck 受控机远程执行。`,
+					);
+				}
+				const content =
+					extraLines.length > 0
+						? `${extraLines.join("\n")}\n\n${detail.body || detail.skillMd}`
+						: detail.body || detail.skillMd;
+				return {
+					name: detail.name,
+					description: detail.description || detail.name,
+					invocation: { modelInvocable: true, userInvocable: true },
+					source: "remote",
+					provider: VCP_SKILLS_PROVIDER_NAME,
+					path: `vcp-skill://${detail.name}/SKILL.md`,
+					content,
+				};
+			}
+
+			const item = buildDescriptors().find((d) => d.name === rawKey);
 			if (!item) {
-				throw new Error(`vcpdeck-dsh-studio: 未知技能 ${key}`);
+				throw new Error(`vcpdeck-dsh-studio: 未知技能 ${rawKey}`);
 			}
 			let body = item.inlineContent ?? "";
 			let desc = item.description;

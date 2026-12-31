@@ -21,3 +21,6 @@ export * from "./horon/starter-circuits.js";
 
 // ── VCPDeck MCP 网关 Streamable HTTP 桥接 ──
 export * from "./mcp/gateway-bridge.js";
+
+// ── VCP SkillBridge 缓存、两阶段语义自动展开与本地同步（ADR-0088） ──
+export * from "./vcp/vcp-skills.js";

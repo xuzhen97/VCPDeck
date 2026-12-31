@@ -77,10 +77,11 @@ export function createDshStudioPlugin(
 			);
 		});
 
-	// 挂载 4 项内置技能（vcpdeck / horon-memory / horon-reflex / projectforge-local）
+	// 挂载 4 项内置技能 + 动态远程 VCP SkillBridge 技能（ADR-0088）
 	const offSkills = registerDshStudioSkills(ctx, {
 		skillsRoot: deps.skillsRoot,
 		vcpdeckCliPath: deps.vcpdeckCliPath,
+		runtime,
 	});
 
 	// 挂载 HTTP API 供右侧栏 React 面板调用

@@ -8,11 +8,17 @@ import type {
 	VcpBridgeHealthStatus,
 	VcpDiaryWriteInput,
 	VcpDiaryWriteResult,
+	VcpHumanPluginsListResult,
 	VcpMemorySearchInput,
 	VcpMemorySearchResult,
 	VcpOneRingReadResult,
 	VcpOneRingSyncInput,
 	VcpOneRingSyncResult,
+	VcpPluginCallInput,
+	VcpPluginCallResult,
+	VcpSkillDetail,
+	VcpSkillFileResult,
+	VcpSkillsListResult,
 } from "@vcpdeck/shared";
 import type { VcpDeckClient } from "./client.js";
 
@@ -138,5 +144,56 @@ export function createVcpBridgeApi(client: Pick<VcpDeckClient, "request">) {
 				input,
 				signal,
 			),
+		listPlugins: (
+			options: { refresh?: boolean } = {},
+			signal?: AbortSignal,
+		) => {
+			const params = new URLSearchParams();
+			if (options.refresh) params.set("refresh", "true");
+			const qs = params.toString();
+			return client.request<VcpHumanPluginsListResult>(
+				"GET",
+				`/api/vcp-bridge/plugins${qs ? `?${qs}` : ""}`,
+				undefined,
+				signal,
+			);
+		},
+		callPlugin: (input: VcpPluginCallInput, signal?: AbortSignal) =>
+			client.request<VcpPluginCallResult>(
+				"POST",
+				"/api/vcp-bridge/plugins/call",
+				input,
+				signal,
+			),
+		listSkills: (
+			options: { refresh?: boolean } = {},
+			signal?: AbortSignal,
+		) => {
+			const params = new URLSearchParams();
+			if (options.refresh) params.set("refresh", "true");
+			const qs = params.toString();
+			return client.request<VcpSkillsListResult>(
+				"GET",
+				`/api/vcp-bridge/skills${qs ? `?${qs}` : ""}`,
+				undefined,
+				signal,
+			);
+		},
+		getSkill: (name: string, signal?: AbortSignal) =>
+			client.request<VcpSkillDetail>(
+				"GET",
+				`/api/vcp-bridge/skills/${encodeURIComponent(name)}`,
+				undefined,
+				signal,
+			),
+		readSkillFile: (name: string, path: string, signal?: AbortSignal) => {
+			const params = new URLSearchParams({ path });
+			return client.request<VcpSkillFileResult>(
+				"GET",
+				`/api/vcp-bridge/skills/${encodeURIComponent(name)}/file?${params.toString()}`,
+				undefined,
+				signal,
+			);
+		},
 	};
 }

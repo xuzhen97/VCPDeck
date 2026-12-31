@@ -20,6 +20,9 @@
   | **靠自觉记不住的规矩、二次重犯的毛病、高危操作刹车、跨会话阶段依赖** | **Horon 电路**（`sensor`/`logic`/`guard`） | 凡想说“下次注意”或同错犯第 2 次，**当场升级为膝跳反射电路** |
 - **VCP 被动与主动检索**：每轮实质提问由 `PreInvocation` 自动调用 VCPDeck `/api/vcp-bridge/memory/search` 注入 `[vcp-memory-recall]`（命中 `metaFormula` 时附 `[meta]` 推理链），无关时直接忽略；需要换词或精确查证时主动调用 `vcp_memory_search(agentName="<当前Agent>", ...)`，无记录明说暂无，严禁脑补。
 - **跨机工程与 OneRing 流水**：本插件已内嵌 VCPDeck MCP 网关（`mcp_*`）与本机 ProjectForge（`pf_*`）工具（默认开启，可在侧栏「MCP 集成」页签独立开关并检测全局重复配置），自动复用本机 VCPDeck 环境凭据；常规回合由 `Stop` 钩子自动脱水同步 OneRing，仅定制摘要时手调 `vcp_onering_sync`，**严禁灌入大段原始源码或长日志**。
+- **VCP 生态插件与 SkillBridge 技能（ADR-0088）**：
+  - VCPToolBox 生态插件统一挂载于 VCPDeck MCP 网关受管上游 `vcp`：按需使用 `mcp_search_tools(query="...", upstream="vcp")` 检索并经 `mcp_call_tool` 调用；
+  - VCP SkillBridge 技能可通过 `vcp_skills_list` 发现、通过 `vcp_skill_read(name, filePath?)` 读取 `SKILL.md` 及 `references/` / `templates/`；当上下文出现 `[vcp-skill-auto-expanded]` 块时，直接遵循其中展开的专业指南，涉及图像/媒体脚本通道优先改调 `vcp__*` 生态插件。
 
 ## 3. VCP 主动写日记规范（叙事与里程碑收口）
 通过 `vcp_diary_write(agentName="<当前Agent>", ...)` 落盘阶段性长期日记（遵循 VCPDeck `autoDiaryEnabled` 门禁）：

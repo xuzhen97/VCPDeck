@@ -40,10 +40,11 @@ export function createDshStudioPlugin(ctx, config = {}, deps = {}) {
         .catch((err) => {
         ctx.logger?.warn?.(`vcpdeck-studio: 初始化动态工具失败：${err instanceof Error ? err.message : String(err)}`);
     });
-    // 挂载 4 项内置技能（vcpdeck / horon-memory / horon-reflex / projectforge-local）
+    // 挂载 4 项内置技能 + 动态远程 VCP SkillBridge 技能（ADR-0088）
     const offSkills = registerDshStudioSkills(ctx, {
         skillsRoot: deps.skillsRoot,
         vcpdeckCliPath: deps.vcpdeckCliPath,
+        runtime,
     });
     // 挂载 HTTP API 供右侧栏 React 面板调用
     const offHttp = registerDshStudioHttpApi(ctx, runtime, registry);

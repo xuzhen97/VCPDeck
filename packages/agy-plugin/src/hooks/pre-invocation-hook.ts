@@ -16,6 +16,7 @@ import {
 	loadSessionState,
 	loadSettings,
 	markFailure,
+	matchAndExpandVcpSkills,
 	saveSessionState,
 	upsertCachedAgent,
 } from "../core/studio-store.js";
@@ -317,14 +318,19 @@ export async function runPreInvocation(
 	};
 
 	if (!rawLastInput) return await wrapResult([]);
-	if (!ownerAgentName) return await wrapResult([]);
 
 	if (!prompt || prompt.startsWith("/") || isOpeningTemplateText(prompt)) {
 		return await wrapResult([]);
 	}
 
+	const settings = loadSettings(dataDir);
+	const allowSkillsExpand = settings.vcpSkillsAutoExpand !== false;
+	if (!ownerAgentName && !allowSkillsExpand) {
+		return await wrapResult([]);
+	}
+
 	const sessionState = loadSessionState(convId, dataDir);
-	const inputHash = sha256Short(`${ownerAgentName}::${prompt}`);
+	const inputHash = sha256Short(`${ownerAgentName || "(neutral)"}::${prompt}`);
 	if (sessionState.lastRecalledInputHash === inputHash) {
 		return await wrapResult([]);
 	}
@@ -342,32 +348,35 @@ export async function runPreInvocation(
 	}
 
 	const { client, server } = resolvedClient;
-	let agent: VcpAgentBindingInfo | null = findCachedAgent(
-		ownerAgentName,
-		server,
-		dataDir,
-	);
-	if (!agent) {
-		try {
-			agent = await withTimeout(2000, (signal) =>
-				client.vcpBridge.getAgent(ownerAgentName, signal),
-			);
-			if (agent && agent.enabled) {
-				upsertCachedAgent(agent, server, dataDir);
+	let agent: VcpAgentBindingInfo | null = null;
+	if (ownerAgentName) {
+		agent = findCachedAgent(ownerAgentName, server, dataDir);
+		if (!agent) {
+			try {
+				agent = await withTimeout(2000, (signal) =>
+					client.vcpBridge.getAgent(ownerAgentName, signal),
+				);
+				if (agent && agent.enabled) {
+					upsertCachedAgent(agent, server, dataDir);
+				}
+			} catch {
+				agent = null;
 			}
-		} catch {
-			agent = null;
+		}
+		if (agent && !agent.enabled) {
+			if (!allowSkillsExpand) return await wrapResult([]);
 		}
 	}
-	if (agent && !agent.enabled) return await wrapResult([]);
 
-	const resolvedName = agent?.name ?? ownerAgentName;
-	const settings = loadSettings(dataDir);
-	const history = readConversationTail(
-		transcriptPath,
-		DEFAULT_HISTORY_MESSAGES,
-		DEFAULT_MESSAGE_CHARS,
-	);
+	const vcpActive = Boolean(ownerAgentName && (!agent || agent.enabled));
+	const resolvedName = agent?.name ?? ownerAgentName ?? "";
+	const history = vcpActive
+		? readConversationTail(
+				transcriptPath,
+				DEFAULT_HISTORY_MESSAGES,
+				DEFAULT_MESSAGE_CHARS,
+			)
+		: [];
 	while (
 		history.length > 0 &&
 		history[history.length - 1].role === "user" &&
@@ -389,6 +398,7 @@ export async function runPreInvocation(
 		text: string;
 		injectedKeys: string[];
 	}> => {
+		if (!vcpActive) return { text: "", injectedKeys: [] };
 		if (isTrivialShortInput(prompt)) return { text: "", injectedKeys: [] };
 		if (agent && agent.diaries.length === 0) {
 			return { text: "", injectedKeys: [] };
@@ -430,6 +440,9 @@ export async function runPreInvocation(
 		text: string;
 		nextSeenId: number;
 	}> => {
+		if (!vcpActive) {
+			return { text: "", nextSeenId: sessionState.lastSeenOneRingId };
+		}
 		if (agent && !agent.oneRingEnabled) {
 			return { text: "", nextSeenId: sessionState.lastSeenOneRingId };
 		}
@@ -504,7 +517,42 @@ export async function runPreInvocation(
 		}
 	};
 
-	const [memRes, ringRes] = await Promise.all([memoryTask(), oneRingTask()]);
+	const vcpSkillsTask = async (): Promise<{
+		text: string;
+		expandedNames: string[];
+	}> => {
+		if (settings.vcpSkillsAutoExpand === false) {
+			return { text: "", expandedNames: [] };
+		}
+		if (isTrivialShortInput(prompt)) {
+			return { text: "", expandedNames: [] };
+		}
+		try {
+			const skipSkillNames = collectRecentRecallKeys(
+				sessionState.recentVcpSkills ?? [],
+				RECENT_INJECT_WINDOW_TURNS,
+			);
+			const jevConfig = resolveHoronJevConfig({ processEnv: env, dataDir });
+			const res = await matchAndExpandVcpSkills({
+				prompt,
+				client,
+				server,
+				dataDir,
+				skipNames: skipSkillNames,
+				jevConfig,
+				jevFetch: deps.jevFetch,
+			});
+			return { text: res.text, expandedNames: res.expandedNames };
+		} catch {
+			return { text: "", expandedNames: [] };
+		}
+	};
+
+	const [memRes, ringRes, skillsRes] = await Promise.all([
+		memoryTask(),
+		oneRingTask(),
+		vcpSkillsTask(),
+	]);
 
 	const nextRecent =
 		memRes.injectedKeys.length > 0
@@ -516,12 +564,23 @@ export async function runPreInvocation(
 				]
 			: sessionState.recentInjected.slice(-RECENT_INJECT_WINDOW_TURNS);
 
+	const nextRecentSkills =
+		skillsRes.expandedNames.length > 0
+			? [
+					...(sessionState.recentVcpSkills ?? []).slice(
+						-(RECENT_INJECT_WINDOW_TURNS - 1),
+					),
+					{ at: Date.now(), keys: skillsRes.expandedNames },
+				]
+			: (sessionState.recentVcpSkills ?? []).slice(-RECENT_INJECT_WINDOW_TURNS);
+
 	saveSessionState(
 		convId,
 		{
 			...sessionState,
 			lastRecalledInputHash: inputHash,
 			recentInjected: nextRecent,
+			recentVcpSkills: nextRecentSkills,
 			lastSeenOneRingId: Math.max(
 				sessionState.lastSeenOneRingId,
 				ringRes.nextSeenId,
@@ -530,7 +589,7 @@ export async function runPreInvocation(
 		dataDir,
 	);
 
-	return await wrapResult([ringRes.text, memRes.text]);
+	return await wrapResult([ringRes.text, skillsRes.text, memRes.text]);
 }
 
 if (!process.env.VITEST) {

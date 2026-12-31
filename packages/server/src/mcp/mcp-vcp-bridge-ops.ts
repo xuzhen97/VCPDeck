@@ -166,5 +166,80 @@ export function buildVcpBridgeBuiltinSpecs(
 				return vcp.recordOneRing(args, actor);
 			},
 		},
+		{
+			rawName: "vcp_skills_list",
+			riskLevel: "read",
+			description:
+				"列出 VCPToolBox SkillBridge 暴露的全部技能摘要（含名称、分类、触发词与是否含脚本），零上下文膨胀按需发现。",
+			inputSchema: {
+				type: "object",
+				properties: {
+					query: {
+						type: "string",
+						description: "可选：按名称、触发词或描述关键词过滤",
+					},
+					category: {
+						type: "string",
+						description: "可选：按技能分类过滤",
+					},
+					refresh: {
+						type: "boolean",
+						description: "可选：强制刷新上游技能目录缓存",
+					},
+				},
+			},
+			handler: async (args) => {
+				const vcp = requireService(ctx.vcpBridge, "VcpBridgeService");
+				const res = await vcp.listSkills({ refresh: args.refresh === true });
+				const q = asOptionalString(args.query)?.toLowerCase();
+				const cat = asOptionalString(args.category)?.toLowerCase();
+				const filtered = res.skills.filter((s) => {
+					if (cat && s.category.toLowerCase() !== cat) return false;
+					if (!q) return true;
+					return (
+						s.name.toLowerCase().includes(q) ||
+						s.description.toLowerCase().includes(q) ||
+						s.triggers.some((t) => t.toLowerCase().includes(q))
+					);
+				});
+				return {
+					total: filtered.length,
+					cached: res.cached,
+					skills: filtered.map((s) => ({
+						name: s.name,
+						category: s.category,
+						description: s.description,
+						triggers: s.triggers,
+						hasScripts: s.hasScripts,
+					})),
+				};
+			},
+		},
+		{
+			rawName: "vcp_skill_read",
+			riskLevel: "read",
+			description:
+				"读取指定 VCP Skill 的完整 SKILL.md 指南与文件列表；传入 filePath 时按需深读 references/、templates/ 等附属文件。",
+			inputSchema: {
+				type: "object",
+				required: ["name"],
+				properties: {
+					name: { type: "string", description: "技能名称（如 shader-dev、nb3-sprite-game）" },
+					filePath: {
+						type: "string",
+						description: "可选：技能内相对路径（如 references/xxx.md）",
+					},
+				},
+			},
+			handler: async (args) => {
+				const vcp = requireService(ctx.vcpBridge, "VcpBridgeService");
+				const name = asOptionalString(args.name) ?? "";
+				const filePath = asOptionalString(args.filePath);
+				if (filePath) {
+					return vcp.readSkillFile(name, filePath);
+				}
+				return vcp.getSkill(name);
+			},
+		},
 	];
 }

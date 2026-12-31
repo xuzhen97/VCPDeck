@@ -37,6 +37,9 @@ export const VCP_BRIDGE_ERROR_CODES = {
 	AGENT_NOT_FOUND: "VCP_AGENT_NOT_FOUND",
 	AGENT_CONFLICT: "VCP_AGENT_CONFLICT",
 	AUTO_DIARY_DISABLED: "VCP_AUTO_DIARY_DISABLED",
+	PLUGIN_NOT_FOUND: "VCP_PLUGIN_NOT_FOUND",
+	SKILL_NOT_FOUND: "VCP_SKILL_NOT_FOUND",
+	SKILLS_UNSUPPORTED: "VCP_SKILLS_UNSUPPORTED",
 	UPSTREAM_FAILED: "VCP_UPSTREAM_FAILED",
 } as const;
 
@@ -59,6 +62,8 @@ export interface VcpBridgeHealthStatus {
 	memoryError?: string;
 	humanToolError?: string;
 	oneRingError?: string;
+	pluginCatalogCount?: number;
+	skillsSupported?: boolean;
 }
 
 export interface VcpBridgeConfigInfo {
@@ -233,6 +238,111 @@ export interface VcpOneRingSyncResult {
 	raw: unknown;
 }
 
+// ── VCPToolBox 生态插件与 SkillBridge 技能桥接契约（ADR-0088） ──
+
+/** VCPToolBox HumanTool V2 单命令路由元数据。 */
+export interface VcpHumanCommandInvocation {
+	injectCommand: boolean;
+	routeKey: string | null;
+	routeValue: string | null;
+}
+
+/** 经控制面编译后的单条可调用 VCP 生态插件命令。 */
+export interface VcpHumanPluginCommandInfo {
+	/** 控制面内部唯一键（如 `AnySearch` 或 `NanoBananaGen2__generate`）。 */
+	rawName: string;
+	pluginName: string;
+	displayName: string;
+	commandId: string;
+	label: string;
+	category: string;
+	source: "local" | "distributed";
+	description: string;
+	invocation: VcpHumanCommandInvocation;
+	hasExplicitMaid: boolean;
+	parametersSchema: Record<string, unknown>;
+}
+
+/** VCP 生态插件目录查询结果。 */
+export interface VcpHumanPluginsListResult {
+	etag: string | null;
+	generatedAt: string | null;
+	cached: boolean;
+	pluginCount: number;
+	commandCount: number;
+	commands: VcpHumanPluginCommandInfo[];
+}
+
+/** 调用 VCP 生态插件入参（支持传 `rawName` 或 `pluginName`）。 */
+export interface VcpPluginCallInput {
+	rawName?: string;
+	pluginName?: string;
+	arguments?: Record<string, unknown>;
+	agentName?: string;
+	timeoutMs?: number;
+}
+
+/** 归一化后的 VCP 生态插件媒体条目。 */
+export interface VcpPluginMediaItem {
+	type: string;
+	url: string;
+	mime?: string;
+	alt?: string;
+}
+
+/** 调用 VCP 生态插件归一化结果。 */
+export interface VcpPluginCallResult {
+	ok: boolean;
+	status: "succeeded" | "failed" | "rejected";
+	rawName: string;
+	pluginName: string;
+	text: string;
+	data?: unknown;
+	media: VcpPluginMediaItem[];
+	omittedInlineMediaCount: number;
+	meta?: {
+		tcrId?: string | null;
+		maid?: string | null;
+		timestamp?: string | null;
+		errorCode?: string | null;
+		errorMessage?: string | null;
+	};
+}
+
+/** SkillBridge 单条技能摘要。 */
+export interface VcpSkillSummary {
+	name: string;
+	description: string;
+	triggers: string[];
+	category: string;
+	threshold: number;
+	hasScripts: boolean;
+	files: string[];
+}
+
+/** SkillBridge 技能目录查询结果。 */
+export interface VcpSkillsListResult {
+	version: string;
+	etag: string | null;
+	generatedAt: string | null;
+	cached: boolean;
+	skills: VcpSkillSummary[];
+}
+
+/** SkillBridge 单条技能完整详情（含 `SKILL.md` 正文与目录文件清单）。 */
+export interface VcpSkillDetail extends VcpSkillSummary {
+	skillMd: string;
+	body: string;
+}
+
+/** SkillBridge 附属文件读取结果。 */
+export interface VcpSkillFileResult {
+	name: string;
+	path: string;
+	size: number;
+	content: string;
+}
+
 function asPlainObject(value: unknown, label: string): Record<string, unknown> {
 	if (typeof value !== "object" || value === null || Array.isArray(value)) {
 		throw new VcpBridgeProtocolError(`${label} 必须是 JSON 对象`);
@@ -374,7 +484,11 @@ export function cleanVcpPersonaText(rawText: string): string {
 /** 校验并规范化 VCPToolBox 端点 URL（默认仅放行 HTTPS 与回环 HTTP）。 */
 export function validateVcpBridgeUrl(
 	rawUrl: unknown,
-	options: { allowPrivateHttp?: boolean; field?: string } = {},
+	options: {
+		allowPrivateHttp?: boolean;
+		field?: string;
+		preserveQuery?: boolean;
+	} = {},
 ): string {
 	const field = options.field ?? "url";
 	if (typeof rawUrl !== "string" || !rawUrl.trim()) {
@@ -405,7 +519,8 @@ export function validateVcpBridgeUrl(
 		);
 	}
 	const pathname = parsed.pathname.replace(/\/+$/, "");
-	return `${parsed.origin}${pathname === "/" ? "" : pathname}`;
+	const search = options.preserveQuery ? parsed.search : "";
+	return `${parsed.origin}${pathname === "/" ? "" : pathname}${search}`;
 }
 
 /** 解析并校验 `VcpBridgeConfigUpsertInput`。 */
@@ -886,6 +1001,85 @@ export function parseVcpOneRingSyncInput(raw: unknown): VcpOneRingSyncInput {
 	}
 	if (obj.maxRecords !== undefined) {
 		out.maxRecords = asBoundedInt(obj.maxRecords, "maxRecords", 10, 1000);
+	}
+	return out;
+}
+
+const SAFE_VCP_SKILL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+
+/** 校验 SkillBridge 技能名。 */
+export function parseVcpSkillName(raw: unknown): string {
+	if (typeof raw !== "string" || !SAFE_VCP_SKILL_NAME_RE.test(raw.trim())) {
+		throw new VcpBridgeProtocolError(
+			"skill name 非法（仅允许字母、数字、点、下划线与短横线，最长 100 字符）",
+		);
+	}
+	return raw.trim();
+}
+
+/** 校验 SkillBridge 技能内相对文件路径（严格防越界与隐藏文件）。 */
+export function parseVcpSkillRelPath(raw: unknown): string {
+	if (typeof raw !== "string" || !raw.trim()) {
+		throw new VcpBridgeProtocolError("skill file path 不能为空");
+	}
+	const normalized = raw.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+	if (!normalized || normalized.length > 240 || normalized.includes("\0")) {
+		throw new VcpBridgeProtocolError("skill file path 非法");
+	}
+	const segments = normalized.split("/");
+	for (const seg of segments) {
+		if (!seg || seg === "." || seg === ".." || seg.startsWith(".")) {
+			throw new VcpBridgeProtocolError("skill file path 禁止包含路径穿越或隐藏目录");
+		}
+	}
+	return segments.join("/");
+}
+
+/** 校验调用 VCP 生态插件的请求载荷。 */
+export function parseVcpPluginCallInput(raw: unknown): VcpPluginCallInput {
+	const obj = asPlainObject(raw, "VcpPluginCallInput");
+	const rawName =
+		typeof obj.rawName === "string" && obj.rawName.trim()
+			? obj.rawName.trim()
+			: undefined;
+	const pluginName =
+		typeof obj.pluginName === "string" && obj.pluginName.trim()
+			? obj.pluginName.trim()
+			: undefined;
+	if (!rawName && !pluginName) {
+		throw new VcpBridgeProtocolError("rawName 与 pluginName 至少需提供一项");
+	}
+	if (rawName && (rawName.length > 160 || /[\r\n\0]/.test(rawName))) {
+		throw new VcpBridgeProtocolError("rawName 格式非法");
+	}
+	if (pluginName && !/^[A-Za-z][A-Za-z0-9_-]{0,99}$/.test(pluginName)) {
+		throw new VcpBridgeProtocolError("pluginName 格式非法");
+	}
+	let args: Record<string, unknown> = {};
+	if (obj.arguments !== undefined && obj.arguments !== null) {
+		args = asPlainObject(obj.arguments, "arguments");
+	}
+	const out: VcpPluginCallInput = {
+		...(rawName ? { rawName } : {}),
+		...(pluginName ? { pluginName } : {}),
+		arguments: args,
+	};
+	if (
+		obj.agentName !== undefined &&
+		obj.agentName !== null &&
+		obj.agentName !== ""
+	) {
+		if (typeof obj.agentName !== "string") {
+			throw new VcpBridgeProtocolError("agentName 必须是字符串");
+		}
+		out.agentName = sanitizeSegment(
+			obj.agentName,
+			"agentName",
+			VCP_BRIDGE_LIMITS.maxNameLength,
+		);
+	}
+	if (obj.timeoutMs !== undefined) {
+		out.timeoutMs = asBoundedInt(obj.timeoutMs, "timeoutMs", 1000, 300_000);
 	}
 	return out;
 }
