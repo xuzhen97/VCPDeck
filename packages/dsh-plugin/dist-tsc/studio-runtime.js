@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { listLocalProjectForgeMcpTools, probeLocalProjectForge, resolveLocalAuthToken, resolveLocalEndpointUrl, } from "@vcpdeck/shared/projectforge-local";
-import { appendAuditRow, appendToolCallRecord, buildAgentContextBlock, buildHoronManualPointerNotice, buildVcpPersonaPriorityNotice, clampText, compileConcept, DEFAULT_TOPIC_CATEGORIES, deleteTopic, deleteTopicsBatch, detectDshConflicts, filterHoronLoginOutput, formatCompileResult, formatLocalCircuitOverlay, getToolCallRecordById, getTopicById, HoronEvaluator, installHoronStarterCircuits, isNodeSqliteAvailable, listToolCallRecords, listTopicsByAgent, loadCachedAgents, loadSettings, markHoronLoginCacheStale, matchBinding, normalizeMcpGatewayProfile, openRulesDatabase, parseCompileCliArgs, pullStudioConfigFromServer, pushStudioConfigToServer, readHoronLoginCache, readLocalRulesVersion, refreshHoronRules, resolveDeckAuthContext, resolveDeckClient, resolveHoronJevConfig, resolveHoronRemote, resolvePluginLocalClient, rulesDatabaseExists, runHoronCli, saveCachedAgents, saveDeckCliConnection, saveHoronCredentials, savePluginSelfClientBinding, saveSettings, summarizeHoronCredentials, syncRulesIfNeeded, syncSession, updateTopic, updateTopicsBatch, upsertCachedAgent, upsertTopic, VcpDeckGatewayBridge, withTimeout, writeHoronLoginCache, } from "@vcpdeck/studio-core";
+import { appendAuditRow, appendToolCallRecord, buildAgentContextBlock, buildHoronManualPointerNotice, buildVcpPersonaPriorityNotice, clampText, compileConcept, DEFAULT_TOPIC_CATEGORIES, deleteTopic, deleteTopicsBatch, detectDshConflicts, filterHoronLoginOutput, formatCompileResult, formatLocalCircuitOverlay, getToolCallRecordById, getTopicById, HoronEvaluator, installHoronStarterCircuits, isNodeSqliteAvailable, listToolCallRecords, listTopicsByAgent, loadCachedAgents, loadCachedVcpSkillsIndex, loadSettings, markHoronLoginCacheStale, matchBinding, normalizeMcpGatewayProfile, openRulesDatabase, parseCompileCliArgs, pullStudioConfigFromServer, pushStudioConfigToServer, readHoronLoginCache, readLocalRulesVersion, refreshHoronRules, resolveDeckAuthContext, resolveDeckClient, resolveHoronJevConfig, resolveHoronRemote, resolvePluginLocalClient, rulesDatabaseExists, runHoronCli, saveCachedAgents, saveDeckCliConnection, saveHoronCredentials, savePluginSelfClientBinding, saveSettings, summarizeHoronCredentials, syncRulesIfNeeded, syncSession, updateTopic, updateTopicsBatch, upsertCachedAgent, upsertTopic, VcpDeckGatewayBridge, withTimeout, writeHoronLoginCache, } from "@vcpdeck/studio-core";
 import { getOptionalService, readVolatile, } from "./types.js";
 /** 解析 DSH Studio 独立数据目录（默认 `~/.vcpdeck/dsh-studio`）。 */
 export function resolveDshStudioDataDir(config, deps) {
@@ -606,10 +606,13 @@ export class DshStudioRuntime {
             gatewayProbe = gwRes;
             pfProbe = pfRes;
         }
+        const cachedSkills = loadCachedVcpSkillsIndex(undefined, this.dataDir);
         return {
             mcpGatewayEnabled: settings.mcpGatewayEnabled,
             mcpGatewayProfile: settings.mcpGatewayProfile,
             pfLocalEnabled: settings.pfLocalEnabled,
+            vcpSkillsAutoExpand: settings.vcpSkillsAutoExpand !== false,
+            cachedVcpSkillsCount: cachedSkills?.skills.length ?? 0,
             pfToolCount: listLocalProjectForgeMcpTools().length,
             pfEndpoint: {
                 baseUrl: effPf.baseUrl ?? pfEndpoint.baseUrl,
@@ -635,6 +638,9 @@ export class DshStudioRuntime {
             pfLocalEnabled: typeof cfg.pfLocalEnabled === "boolean"
                 ? cfg.pfLocalEnabled
                 : cur.pfLocalEnabled,
+            vcpSkillsAutoExpand: typeof cfg.vcpSkillsAutoExpand === "boolean"
+                ? cfg.vcpSkillsAutoExpand
+                : cur.vcpSkillsAutoExpand !== false,
         };
         saveSettings(next, this.dataDir);
         this.gatewayBridge.invalidate();

@@ -358,6 +358,75 @@ window.__ModuleLoader__.load({
 				}
 			};
 
+			const handleSyncVcpPlugins = async () => {
+				setBusy(true);
+				try {
+					const res = await apiFetch("/vcp-plugins/sync", {
+						method: "POST",
+						body: "{}",
+					});
+					if (res?.mcpBridge) {
+						setState((prev) =>
+							prev
+								? {
+										...prev,
+										mcpBridge: res.mcpBridge,
+										registeredTools:
+											res.mcpBridge.registeredTools || prev.registeredTools,
+									}
+								: prev,
+						);
+					}
+					const count = res?.toolCount ?? 0;
+					const added = res?.added ?? 0;
+					const updated = res?.updated ?? 0;
+					notify(
+						`已刷新 VCP 生态插件目录：共 ${count} 个命令（新增 ${added}，更新 ${updated}）`,
+						"ok",
+					);
+				} catch (err) {
+					notify(`刷新 VCP 生态插件目录失败：${err.message}`, "err");
+				} finally {
+					setBusy(false);
+				}
+			};
+
+			const handleRefreshVcpSkills = async () => {
+				setBusy(true);
+				try {
+					const res = await apiFetch("/vcp-skills/refresh", {
+						method: "POST",
+						body: "{}",
+					});
+					setState((prev) => {
+						if (!prev) return prev;
+						if (res?.mcpBridge) {
+							return {
+								...prev,
+								mcpBridge: res.mcpBridge,
+								registeredTools:
+									res.mcpBridge.registeredTools || prev.registeredTools,
+							};
+						}
+						return {
+							...prev,
+							mcpBridge: prev.mcpBridge
+								? {
+										...prev.mcpBridge,
+										cachedVcpSkillsCount:
+											res?.count ?? prev.mcpBridge.cachedVcpSkillsCount ?? 0,
+									}
+								: prev.mcpBridge,
+						};
+					});
+					notify(`已刷新 VCP Skills 缓存（共 ${res?.count ?? 0} 个技能）`, "ok");
+				} catch (err) {
+					notify(`刷新 VCP Skills 缓存失败：${err.message}`, "err");
+				} finally {
+					setBusy(false);
+				}
+			};
+
 			const handleSaveHoron = async (extra = {}) => {
 				setBusy(true);
 				try {
@@ -1513,6 +1582,62 @@ window.__ModuleLoader__.load({
 						d.pfProbe && !d.pfProbe.ok && d.pfLocalEnabled
 							? h("div", { className: "vds-tag err" }, d.pfProbe.error)
 							: null,
+					),
+					h(
+						"div",
+						{ className: "vds-card" },
+						h(
+							"div",
+							{ className: "vds-row" },
+							h("span", { className: "vds-card-title" }, "🧩 VCP 生态插件 & SkillBridge 技能"),
+							h(
+								"span",
+								{ className: "vds-tag" },
+								`${d.cachedVcpSkillsCount ?? 0} 缓存技能`,
+							),
+						),
+						h(
+							"div",
+							{ className: "vds-switch-row" },
+							h(
+								"label",
+								null,
+								h("input", {
+									type: "checkbox",
+									checked: d.vcpSkillsAutoExpand !== false,
+									disabled: busy,
+									onChange: (e) =>
+										void handleSaveMcpBridge({
+											vcpSkillsAutoExpand: e.target.checked,
+										}),
+								}),
+								"每轮按语义自动展开匹配的 VCP Skill（本地初筛 + 可选 JEV 复筛）",
+							),
+						),
+						h(
+							"div",
+							{ className: "vds-row" },
+							h(
+								"button",
+								{
+									type: "button",
+									className: "vds-btn",
+									disabled: busy,
+									onClick: handleSyncVcpPlugins,
+								},
+								"刷新 VCP 生态插件目录",
+							),
+							h(
+								"button",
+								{
+									type: "button",
+									className: "vds-btn",
+									disabled: busy,
+									onClick: handleRefreshVcpSkills,
+								},
+								"刷新 VCP Skills 缓存",
+							),
+						),
 					),
 				);
 			};

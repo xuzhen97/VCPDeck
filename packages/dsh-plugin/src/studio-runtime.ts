@@ -40,6 +40,7 @@ import {
 	listToolCallRecords,
 	listTopicsByAgent,
 	loadCachedAgents,
+	loadCachedVcpSkillsIndex,
 	loadSettings,
 	markHoronLoginCacheStale,
 	matchBinding,
@@ -807,10 +808,13 @@ export class DshStudioRuntime {
 			pfProbe = pfRes;
 		}
 
+		const cachedSkills = loadCachedVcpSkillsIndex(undefined, this.dataDir);
 		return {
 			mcpGatewayEnabled: settings.mcpGatewayEnabled,
 			mcpGatewayProfile: settings.mcpGatewayProfile,
 			pfLocalEnabled: settings.pfLocalEnabled,
+			vcpSkillsAutoExpand: settings.vcpSkillsAutoExpand !== false,
+			cachedVcpSkillsCount: cachedSkills?.skills.length ?? 0,
 			pfToolCount: listLocalProjectForgeMcpTools().length,
 			pfEndpoint: {
 				baseUrl: effPf.baseUrl ?? pfEndpoint.baseUrl,
@@ -828,6 +832,7 @@ export class DshStudioRuntime {
 		mcpGatewayEnabled?: boolean;
 		mcpGatewayProfile?: string;
 		pfLocalEnabled?: boolean;
+		vcpSkillsAutoExpand?: boolean;
 	}) {
 		const cur = this.getSettings();
 		const next: StudioSettings = {
@@ -844,6 +849,10 @@ export class DshStudioRuntime {
 				typeof cfg.pfLocalEnabled === "boolean"
 					? cfg.pfLocalEnabled
 					: cur.pfLocalEnabled,
+			vcpSkillsAutoExpand:
+				typeof cfg.vcpSkillsAutoExpand === "boolean"
+					? cfg.vcpSkillsAutoExpand
+					: cur.vcpSkillsAutoExpand !== false,
 		};
 		saveSettings(next, this.dataDir);
 		this.gatewayBridge.invalidate();

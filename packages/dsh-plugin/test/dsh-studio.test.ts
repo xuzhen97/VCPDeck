@@ -1476,4 +1476,112 @@ describe("@vcpdeck/dsh-studio 全功能 DSH 原生插件", () => {
 
 		plugin.dispose();
 	});
+
+	it("HTTP API 支持 VCP 生态插件 & SkillBridge 技能开关、刷新与缓存计数", async () => {
+		const mock = createMockDshContext();
+		const syncUpstreams = vi.fn(async () => ({
+			toolCount: 12,
+			added: 2,
+			updated: 1,
+			removed: 0,
+		}));
+		const mockClient = {
+			mcp: {
+				upstreams: {
+					sync: syncUpstreams,
+				},
+			},
+			vcpBridge: {
+				listSkills: vi.fn(async () => ({
+					version: "1.0",
+					etag: 'W/"dsh-sk-2"',
+					generatedAt: "2026-12-31T00:00:00.000Z",
+					cached: false,
+					skills: [
+						{
+							name: "android-native-dev",
+							description: "Android native app guide",
+							triggers: ["android"],
+							category: "dev",
+							threshold: 0.35,
+							hasScripts: true,
+							files: ["SKILL.md"],
+						},
+						{
+							name: "frontend-dev",
+							description: "Frontend design guide",
+							triggers: ["frontend"],
+							category: "dev",
+							threshold: 0.35,
+							hasScripts: false,
+							files: ["SKILL.md"],
+						},
+					],
+				})),
+			},
+		} as any;
+
+		const plugin = createDshStudioPlugin(
+			mock.ctx,
+			{ hooks: false },
+			{
+				dataDir,
+				fallbackDataDirs: [fallbackDir],
+				resolveClient: async () => ({
+					client: mockClient,
+					summary: {
+						name: "test",
+						server: "https://deck.example.test",
+						authType: "bearer",
+						maskedCredential: "****",
+						source: "test",
+					},
+				}),
+			},
+		);
+		await plugin.mountReady;
+
+		const handler = createDshStudioApiHandler(plugin.runtime, plugin.registry);
+
+		const initRes = await invokeHttp(
+			handler,
+			"GET",
+			"/plugins/vcpdeck-studio/api/mcp-bridge",
+		);
+		expect(initRes.status).toBe(200);
+		expect(initRes.json.data.vcpSkillsAutoExpand).toBe(true);
+		expect(initRes.json.data.cachedVcpSkillsCount).toBe(0);
+
+		const toggleOff = await invokeHttp(
+			handler,
+			"POST",
+			"/plugins/vcpdeck-studio/api/mcp-bridge/config",
+			{ vcpSkillsAutoExpand: false },
+		);
+		expect(toggleOff.status).toBe(200);
+		expect(toggleOff.json.data.vcpSkillsAutoExpand).toBe(false);
+
+		const refreshSkills = await invokeHttp(
+			handler,
+			"POST",
+			"/plugins/vcpdeck-studio/api/vcp-skills/refresh",
+			{},
+		);
+		expect(refreshSkills.status).toBe(200);
+		expect(refreshSkills.json.data.count).toBe(2);
+		expect(refreshSkills.json.data.mcpBridge.cachedVcpSkillsCount).toBe(2);
+
+		const syncPlugins = await invokeHttp(
+			handler,
+			"POST",
+			"/plugins/vcpdeck-studio/api/vcp-plugins/sync",
+			{},
+		);
+		expect(syncPlugins.status).toBe(200);
+		expect(syncUpstreams).toHaveBeenCalledWith("mcp-upstream-vcp", expect.anything());
+		expect(syncPlugins.json.data.toolCount).toBe(12);
+		expect(syncPlugins.json.data.mcpBridge.cachedVcpSkillsCount).toBe(2);
+
+		plugin.dispose();
+	});
 });

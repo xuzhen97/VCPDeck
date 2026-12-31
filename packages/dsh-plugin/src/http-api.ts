@@ -116,8 +116,19 @@ export function createDshStudioApiHandler(
 				const syncRes = await withTimeout(15_000, (signal) =>
 					client.mcp.upstreams.sync(MCP_VCP_UPSTREAM_ID, signal),
 				);
+				runtime.gatewayBridge.invalidate();
 				await registry.syncDynamicTools().catch(() => {});
-				sendJson(res, 200, { ok: true, data: syncRes });
+				const snap = await runtime.buildMcpBridgeSnapshot(false);
+				sendJson(res, 200, {
+					ok: true,
+					data: {
+						...syncRes,
+						mcpBridge: {
+							...snap,
+							registeredTools: registry.getRegisteredCounts(),
+						},
+					},
+				});
 				return;
 			}
 
@@ -130,6 +141,7 @@ export function createDshStudioApiHandler(
 					forceRefresh: true,
 					timeoutMs: 8000,
 				});
+				const snap = await runtime.buildMcpBridgeSnapshot(false);
 				sendJson(res, 200, {
 					ok: true,
 					data: {
@@ -141,6 +153,10 @@ export function createDshStudioApiHandler(
 							description: s.description,
 							hasScripts: s.hasScripts,
 						})),
+						mcpBridge: {
+							...snap,
+							registeredTools: registry.getRegisteredCounts(),
+						},
 					},
 				});
 				return;
@@ -376,6 +392,9 @@ export function createDshStudioApiHandler(
 						: {}),
 					...(typeof body.pfLocalEnabled === "boolean"
 						? { pfLocalEnabled: body.pfLocalEnabled }
+						: {}),
+					...(typeof body.vcpSkillsAutoExpand === "boolean"
+						? { vcpSkillsAutoExpand: body.vcpSkillsAutoExpand }
 						: {}),
 				});
 				sendJson(res, 200, {

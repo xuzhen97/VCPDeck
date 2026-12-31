@@ -87,8 +87,19 @@ export function createDshStudioApiHandler(runtime, registry) {
             if (method === "POST" && route === "vcp-plugins/sync") {
                 const { client } = await runtime.getClient();
                 const syncRes = await withTimeout(15_000, (signal) => client.mcp.upstreams.sync(MCP_VCP_UPSTREAM_ID, signal));
+                runtime.gatewayBridge.invalidate();
                 await registry.syncDynamicTools().catch(() => { });
-                sendJson(res, 200, { ok: true, data: syncRes });
+                const snap = await runtime.buildMcpBridgeSnapshot(false);
+                sendJson(res, 200, {
+                    ok: true,
+                    data: {
+                        ...syncRes,
+                        mcpBridge: {
+                            ...snap,
+                            registeredTools: registry.getRegisteredCounts(),
+                        },
+                    },
+                });
                 return;
             }
             if (method === "POST" && route === "vcp-skills/refresh") {
@@ -100,6 +111,7 @@ export function createDshStudioApiHandler(runtime, registry) {
                     forceRefresh: true,
                     timeoutMs: 8000,
                 });
+                const snap = await runtime.buildMcpBridgeSnapshot(false);
                 sendJson(res, 200, {
                     ok: true,
                     data: {
@@ -111,6 +123,10 @@ export function createDshStudioApiHandler(runtime, registry) {
                             description: s.description,
                             hasScripts: s.hasScripts,
                         })),
+                        mcpBridge: {
+                            ...snap,
+                            registeredTools: registry.getRegisteredCounts(),
+                        },
                     },
                 });
                 return;
@@ -314,6 +330,9 @@ export function createDshStudioApiHandler(runtime, registry) {
                         : {}),
                     ...(typeof body.pfLocalEnabled === "boolean"
                         ? { pfLocalEnabled: body.pfLocalEnabled }
+                        : {}),
+                    ...(typeof body.vcpSkillsAutoExpand === "boolean"
+                        ? { vcpSkillsAutoExpand: body.vcpSkillsAutoExpand }
                         : {}),
                 });
                 sendJson(res, 200, {
