@@ -18,6 +18,17 @@ export type LlmModelTier = (typeof LLM_MODEL_TIERS)[number];
 export const LLM_PROTOCOLS = ["openai-compatible", "anthropic"] as const;
 export type LlmProtocol = (typeof LLM_PROTOCOLS)[number];
 
+/** 支持的推理思考级别（可选；留空沿用上游默认）。 */
+export const LLM_REASONING_EFFORTS = [
+	"none",
+	"minimal",
+	"low",
+	"medium",
+	"high",
+	"xhigh",
+] as const;
+export type LlmReasoningEffort = (typeof LLM_REASONING_EFFORTS)[number];
+
 /** 模型分级池稳定错误码。 */
 export const LLM_PROVIDER_ERROR_CODES = {
 	INVALID_INPUT: "LLM_PROVIDER_INVALID_INPUT",
@@ -74,6 +85,7 @@ export interface LlmModelProfileInfo {
 	timeoutMs: number;
 	maxOutputTokens: number;
 	temperature: number | null;
+	reasoningEffort: LlmReasoningEffort | null;
 	enabled: boolean;
 	lastTestedAt: string | null;
 	lastTestOk: boolean | null;
@@ -95,6 +107,7 @@ export interface LlmModelProfileCreateInput {
 	timeoutMs?: number;
 	maxOutputTokens?: number;
 	temperature?: number | null;
+	reasoningEffort?: LlmReasoningEffort | null;
 	enabled?: boolean;
 }
 
@@ -111,6 +124,7 @@ export interface LlmModelProfileUpdateInput {
 	timeoutMs?: number;
 	maxOutputTokens?: number;
 	temperature?: number | null;
+	reasoningEffort?: LlmReasoningEffort | null;
 	enabled?: boolean;
 }
 
@@ -284,6 +298,19 @@ function parseTemperature(raw: unknown): number | null {
 	return raw;
 }
 
+function parseReasoningEffort(raw: unknown): LlmReasoningEffort | null {
+	if (raw === null) return null;
+	if (
+		typeof raw !== "string" ||
+		!(LLM_REASONING_EFFORTS as readonly string[]).includes(raw)
+	) {
+		throw new LlmProviderProtocolError(
+			`reasoningEffort 必须是 ${LLM_REASONING_EFFORTS.join(" / ")} 或 null`,
+		);
+	}
+	return raw as LlmReasoningEffort;
+}
+
 const CREATE_ALLOWED = [
 	"slug",
 	"name",
@@ -296,6 +323,7 @@ const CREATE_ALLOWED = [
 	"timeoutMs",
 	"maxOutputTokens",
 	"temperature",
+	"reasoningEffort",
 	"enabled",
 ] as const;
 
@@ -310,6 +338,7 @@ const UPDATE_ALLOWED = [
 	"timeoutMs",
 	"maxOutputTokens",
 	"temperature",
+	"reasoningEffort",
 	"enabled",
 ] as const;
 
@@ -354,6 +383,9 @@ export function parseLlmModelProfileCreateInput(
 	}
 	if (raw.temperature !== undefined) {
 		result.temperature = parseTemperature(raw.temperature);
+	}
+	if (raw.reasoningEffort !== undefined) {
+		result.reasoningEffort = parseReasoningEffort(raw.reasoningEffort);
 	}
 	if (raw.enabled !== undefined) {
 		if (typeof raw.enabled !== "boolean") {
@@ -411,6 +443,9 @@ export function parseLlmModelProfileUpdateInput(
 	}
 	if (raw.temperature !== undefined) {
 		result.temperature = parseTemperature(raw.temperature);
+	}
+	if (raw.reasoningEffort !== undefined) {
+		result.reasoningEffort = parseReasoningEffort(raw.reasoningEffort);
 	}
 	if (raw.enabled !== undefined) {
 		if (typeof raw.enabled !== "boolean") {

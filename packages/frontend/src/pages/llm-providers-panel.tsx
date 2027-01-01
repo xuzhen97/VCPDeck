@@ -1,15 +1,17 @@
 import {
 	LLM_MODEL_TIERS,
 	LLM_PROTOCOLS,
+	LLM_REASONING_EFFORTS,
 	type LlmModelProfileInfo,
 	type LlmModelTier,
 	type LlmProtocol,
+	type LlmReasoningEffort,
 } from "@vcpdeck/shared";
-import { useCallback, useState, type FormEvent } from "react";
-import { useAuth } from "@/auth-context";
+import { type FormEvent, useCallback, useState } from "react";
 import { useSdk } from "@/api/context";
 import { apiErrorMessage } from "@/api/error-message";
 import { useResource } from "@/api/hooks/use-resource";
+import { useAuth } from "@/auth-context";
 import { ErrorState, LoadingState } from "@/components/async-state";
 import { StatusChip } from "@/components/status-chip";
 import { Button } from "@/components/ui/button";
@@ -141,6 +143,12 @@ export function LlmProvidersPanel() {
 												label={item.enabled ? "已启用" : "已停用"}
 											/>
 											<StatusChip tone="neutral" label={item.tier} />
+											{item.reasoningEffort && (
+												<StatusChip
+													tone="neutral"
+													label={`思考: ${item.reasoningEffort}`}
+												/>
+											)}
 											{item.lastTestOk !== null && (
 												<StatusChip
 													tone={item.lastTestOk ? "success" : "danger"}
@@ -222,6 +230,9 @@ function LlmModelEditDialog({
 	const [model, setModel] = useState(initial?.model ?? "");
 	const [apiKey, setApiKey] = useState("");
 	const [proxyId, setProxyId] = useState(initial?.proxyId ?? "");
+	const [reasoningEffort, setReasoningEffort] = useState<string>(
+		initial?.reasoningEffort ?? "",
+	);
 	const [enabled, setEnabled] = useState(initial?.enabled ?? true);
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string | null>(null);
@@ -243,6 +254,9 @@ function LlmModelEditDialog({
 					model: model.trim(),
 					...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
 					...(proxyId.trim() ? { proxyId: proxyId.trim() } : {}),
+					...(reasoningEffort
+						? { reasoningEffort: reasoningEffort as LlmReasoningEffort }
+						: {}),
 					enabled,
 				});
 			} else if (initial) {
@@ -254,6 +268,9 @@ function LlmModelEditDialog({
 					model: model.trim(),
 					...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
 					proxyId: proxyId.trim() ? proxyId.trim() : null,
+					reasoningEffort: reasoningEffort
+						? (reasoningEffort as LlmReasoningEffort)
+						: null,
 					enabled,
 				});
 			}
@@ -370,6 +387,22 @@ function LlmModelEditDialog({
 							onChange={(e) => setProxyId(e.target.value)}
 							placeholder="留空直连"
 						/>
+					</div>
+					<div className="space-y-1">
+						<Label htmlFor="llm-reasoning">思考级别（可选）</Label>
+						<select
+							id="llm-reasoning"
+							value={reasoningEffort}
+							onChange={(e) => setReasoningEffort(e.target.value)}
+							className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
+						>
+							<option value="">默认（不传）</option>
+							{LLM_REASONING_EFFORTS.map((effort) => (
+								<option key={effort} value={effort}>
+									{effort === "none" ? "none（关闭思考）" : effort}
+								</option>
+							))}
+						</select>
 					</div>
 					<label className="flex items-center gap-2 text-sm">
 						<input

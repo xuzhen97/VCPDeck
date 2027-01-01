@@ -53,4 +53,20 @@ describe("llm-provider contracts", () => {
 			LlmProviderProtocolError,
 		);
 	});
+
+	it("支持合法 reasoningEffort 并拒绝非法值", () => {
+		const created = parseLlmModelProfileCreateInput({
+			slug: "qwen4",
+			name: "Qwen4",
+			baseUrl: "http://127.0.0.1:8080/v1",
+			model: "qwen4-35b-a3b",
+			reasoningEffort: "low",
+		});
+		expect(created.reasoningEffort).toBe("low");
+		const cleared = parseLlmModelProfileUpdateInput({ reasoningEffort: null });
+		expect(cleared.reasoningEffort).toBeNull();
+		expect(() =>
+			parseLlmModelProfileUpdateInput({ reasoningEffort: "ultra" }),
+		).toThrow(LlmProviderProtocolError);
+	});
 });

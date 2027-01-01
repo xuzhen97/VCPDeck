@@ -1281,6 +1281,7 @@ model LlmModelProfile {
   timeoutMs        Int            @default(60000)
   maxOutputTokens  Int            @default(4096)
   temperature      Float?
+  reasoningEffort  String?
   enabled          Boolean        @default(true)
   lastTestedAt     DateTime?
   lastTestOk       Boolean?

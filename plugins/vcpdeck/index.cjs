@@ -8880,7 +8880,7 @@ var require_llm_provider = __commonJS({
   "../shared/dist/llm-provider.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
-    exports2.LlmProviderProtocolError = exports2.LLM_PROVIDER_LIMITS = exports2.LLM_PROVIDER_ERROR_CODES = exports2.LLM_PROTOCOLS = exports2.LLM_MODEL_TIERS = void 0;
+    exports2.LlmProviderProtocolError = exports2.LLM_PROVIDER_LIMITS = exports2.LLM_PROVIDER_ERROR_CODES = exports2.LLM_REASONING_EFFORTS = exports2.LLM_PROTOCOLS = exports2.LLM_MODEL_TIERS = void 0;
     exports2.parseLlmModelProfileCreateInput = parseLlmModelProfileCreateInput;
     exports2.parseLlmModelProfileUpdateInput = parseLlmModelProfileUpdateInput;
     exports2.LLM_MODEL_TIERS = [
@@ -8890,6 +8890,14 @@ var require_llm_provider = __commonJS({
       "local"
     ];
     exports2.LLM_PROTOCOLS = ["openai-compatible", "anthropic"];
+    exports2.LLM_REASONING_EFFORTS = [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+    ];
     exports2.LLM_PROVIDER_ERROR_CODES = {
       INVALID_INPUT: "LLM_PROVIDER_INVALID_INPUT",
       NOT_FOUND: "LLM_PROVIDER_NOT_FOUND",
@@ -9031,6 +9039,14 @@ var require_llm_provider = __commonJS({
       }
       return raw;
     }
+    function parseReasoningEffort(raw) {
+      if (raw === null)
+        return null;
+      if (typeof raw !== "string" || !exports2.LLM_REASONING_EFFORTS.includes(raw)) {
+        throw new LlmProviderProtocolError(`reasoningEffort \u5FC5\u987B\u662F ${exports2.LLM_REASONING_EFFORTS.join(" / ")} \u6216 null`);
+      }
+      return raw;
+    }
     var CREATE_ALLOWED = [
       "slug",
       "name",
@@ -9043,6 +9059,7 @@ var require_llm_provider = __commonJS({
       "timeoutMs",
       "maxOutputTokens",
       "temperature",
+      "reasoningEffort",
       "enabled"
     ];
     var UPDATE_ALLOWED = [
@@ -9056,6 +9073,7 @@ var require_llm_provider = __commonJS({
       "timeoutMs",
       "maxOutputTokens",
       "temperature",
+      "reasoningEffort",
       "enabled"
     ];
     function parseLlmModelProfileCreateInput(raw) {
@@ -9085,6 +9103,9 @@ var require_llm_provider = __commonJS({
       }
       if (raw.temperature !== void 0) {
         result.temperature = parseTemperature(raw.temperature);
+      }
+      if (raw.reasoningEffort !== void 0) {
+        result.reasoningEffort = parseReasoningEffort(raw.reasoningEffort);
       }
       if (raw.enabled !== void 0) {
         if (typeof raw.enabled !== "boolean") {
@@ -9129,6 +9150,9 @@ var require_llm_provider = __commonJS({
       }
       if (raw.temperature !== void 0) {
         result.temperature = parseTemperature(raw.temperature);
+      }
+      if (raw.reasoningEffort !== void 0) {
+        result.reasoningEffort = parseReasoningEffort(raw.reasoningEffort);
       }
       if (raw.enabled !== void 0) {
         if (typeof raw.enabled !== "boolean") {

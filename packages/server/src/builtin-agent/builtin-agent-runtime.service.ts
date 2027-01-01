@@ -7,19 +7,20 @@
  *   中途纠偏（Steer）、input-required 暂停与恢复、AbortSignal 取消与 EventBus/通知联动；
  * - 自动注入所属特化 Agent 已审批转正的固化脚本（`script__<slug>`）作为快路径工具。
  */
-import { Inject, Injectable, Optional } from "@nestjs/common";
+
 import { createHash, randomUUID } from "node:crypto";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
+	type ActorContext,
 	BUILTIN_AGENT_ERROR_CODES,
 	BUILTIN_AGENT_LIMITS,
-	JobStatus,
-	JobType,
-	type ActorContext,
 	type BuiltinAgentBudget,
 	type BuiltinAgentEscalationPolicy,
 	type BuiltinAgentProgressSnapshot,
 	type BuiltinAgentSpecInfo,
 	type BuiltinAgentToolPolicy,
+	JobStatus,
+	JobType,
 	type ResolvedAgentPlacement,
 } from "@vcpdeck/shared";
 import { EventBusService } from "../event-bus/event-bus.service.js";
@@ -37,8 +38,8 @@ import { McpGatewayService } from "../mcp/mcp-gateway.service.js";
 import { NotificationService } from "../notification/notification.service.js";
 import { PrismaService } from "../prisma/prisma.service.js";
 import { SolidifiedScriptService } from "../solidified-script/solidified-script.service.js";
-import { TaskAuditService } from "../task/task-audit.service.js";
 import { TaskService } from "../task/task.service.js";
+import { TaskAuditService } from "../task/task-audit.service.js";
 import { BuiltinAgentService } from "./builtin-agent.service.js";
 
 const TERMINAL_JOB_STATUSES = new Set<string>([
@@ -355,6 +356,7 @@ export class BuiltinAgentRuntimeService {
 					tools: toolDefs,
 					maxOutputTokens: currentModel.maxOutputTokens,
 					temperature: currentModel.temperature,
+					reasoningEffort: currentModel.reasoningEffort,
 					timeoutMs: Math.min(
 						currentModel.timeoutMs,
 						Math.max(5000, deadline - Date.now()),

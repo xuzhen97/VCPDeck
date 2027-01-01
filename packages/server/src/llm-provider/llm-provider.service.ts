@@ -5,25 +5,27 @@
  * API Key 使用独立受管根密钥（`data/llm-provider/root.key`）AES-256-GCM 加密落盘，
  * 支持可选绑定受管出站代理（ProxyService）并做连通性探活。
  */
-import { Inject, Injectable, Optional } from "@nestjs/common";
+
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import {
+	type ActorContext,
 	LLM_PROVIDER_ERROR_CODES,
 	LLM_PROVIDER_LIMITS,
-	parseLlmModelProfileCreateInput,
-	parseLlmModelProfileUpdateInput,
-	type ActorContext,
 	type LlmModelProfileInfo,
 	type LlmModelTestResult,
 	type LlmModelTier,
 	type LlmProtocol,
+	type LlmReasoningEffort,
 	type PaginatedResult,
+	parseLlmModelProfileCreateInput,
+	parseLlmModelProfileUpdateInput,
 } from "@vcpdeck/shared";
 import {
+	type McpSecretCipher,
 	mcpCipherFromKey,
 	mcpServiceError,
-	type McpSecretCipher,
 } from "../mcp/mcp-crypto.js";
 import {
 	createMcpRootKey,
@@ -50,6 +52,7 @@ export interface LlmModelProfileRow {
 	timeoutMs: number;
 	maxOutputTokens: number;
 	temperature: number | null;
+	reasoningEffort: string | null;
 	enabled: boolean;
 	lastTestedAt: Date | null;
 	lastTestOk: boolean | null;
@@ -70,6 +73,7 @@ export interface ResolvedLlmModelRuntime {
 	timeoutMs: number;
 	maxOutputTokens: number;
 	temperature: number | null;
+	reasoningEffort: LlmReasoningEffort | null;
 	fetcher: typeof globalThis.fetch;
 }
 
@@ -117,6 +121,7 @@ function toInfo(row: LlmModelProfileRow): LlmModelProfileInfo {
 		timeoutMs: row.timeoutMs,
 		maxOutputTokens: row.maxOutputTokens,
 		temperature: row.temperature,
+		reasoningEffort: (row.reasoningEffort as LlmReasoningEffort | null) ?? null,
 		enabled: row.enabled,
 		lastTestedAt: row.lastTestedAt ? row.lastTestedAt.toISOString() : null,
 		lastTestOk: row.lastTestOk,
@@ -332,6 +337,7 @@ export class LlmProviderService {
 				maxOutputTokens:
 					input.maxOutputTokens ?? LLM_PROVIDER_LIMITS.defaultMaxOutputTokens,
 				temperature: input.temperature ?? null,
+				reasoningEffort: input.reasoningEffort ?? null,
 				enabled: input.enabled ?? true,
 			},
 		});
@@ -365,6 +371,9 @@ export class LlmProviderService {
 			data.maxOutputTokens = input.maxOutputTokens;
 		}
 		if (input.temperature !== undefined) data.temperature = input.temperature;
+		if (input.reasoningEffort !== undefined) {
+			data.reasoningEffort = input.reasoningEffort;
+		}
 		if (input.enabled !== undefined) data.enabled = input.enabled;
 		if (input.apiKey !== undefined) {
 			const enc = await this.encryptApiKey(input.apiKey);
@@ -431,6 +440,7 @@ export class LlmProviderService {
 			timeoutMs: row.timeoutMs,
 			maxOutputTokens: row.maxOutputTokens,
 			temperature: row.temperature,
+			reasoningEffort: (row.reasoningEffort as LlmReasoningEffort | null) ?? null,
 			fetcher,
 		};
 	}
@@ -462,6 +472,7 @@ export class LlmProviderService {
 				messages: [{ role: "user", content: "Reply with OK only." }],
 				maxOutputTokens: 32,
 				temperature: 0,
+				reasoningEffort: (row.reasoningEffort as LlmReasoningEffort | null) ?? null,
 				timeoutMs: Math.min(row.timeoutMs, 20_000),
 				fetcher,
 			});

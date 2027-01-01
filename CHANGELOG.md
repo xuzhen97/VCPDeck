@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## [0.47.1] - 2027-01-01
+
+### Added
+
+- `@vcpdeck/shared`、`@vcpdeck/server`、`@vcpdeck/sdk`、`@vcpdeck/frontend`（[`llm-provider.ts`](packages/shared/src/llm-provider.ts)、[`llm-client.ts`](packages/server/src/llm-provider/llm-client.ts)、[`llm-providers-panel.tsx`](packages/frontend/src/pages/llm-providers-panel.tsx)）：模型分级池新增可选思考级别 `reasoningEffort`（`none / minimal / low / medium / high / xhigh`），OpenAI 兼容接口透传 `reasoning_effort`，Anthropic 接口映射为 `thinking`，内置特化子 Agent 推理与在线探活均自动继承，并在「设置 → 模型分级池」支持配置与展示。
+
 ## [0.47.0] - 2027-01-01
 
 ### Added

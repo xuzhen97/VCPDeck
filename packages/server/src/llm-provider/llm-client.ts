@@ -4,7 +4,7 @@
  * 零第三方 SDK 依赖，直接基于 Node.js fetch 调用 OpenAI Chat Completions
  * 与 Anthropic Messages 协议，支持 Tool Calling、AbortSignal 取消与错误处理。
  */
-import type { LlmProtocol } from "@vcpdeck/shared";
+import type { LlmProtocol, LlmReasoningEffort } from "@vcpdeck/shared";
 
 export interface LlmToolDefinition {
 	name: string;
@@ -45,6 +45,7 @@ export interface LlmChatRequest {
 	tools?: LlmToolDefinition[];
 	maxOutputTokens: number;
 	temperature?: number | null;
+	reasoningEffort?: LlmReasoningEffort | null;
 	timeoutMs: number;
 	signal?: AbortSignal;
 	fetcher?: typeof globalThis.fetch;
@@ -155,6 +156,9 @@ async function callOpenAiCompatible(
 	};
 	if (req.temperature !== undefined && req.temperature !== null) {
 		body.temperature = req.temperature;
+	}
+	if (req.reasoningEffort) {
+		body.reasoning_effort = req.reasoningEffort;
 	}
 	if (req.tools && req.tools.length > 0) {
 		body.tools = req.tools.map((tool) => ({
@@ -282,6 +286,22 @@ async function callAnthropic(
 	}
 	if (req.temperature !== undefined && req.temperature !== null) {
 		body.temperature = req.temperature;
+	}
+	if (req.reasoningEffort === "none") {
+		body.thinking = { type: "disabled" };
+	} else if (req.reasoningEffort) {
+		const budgetByEffort: Record<Exclude<LlmReasoningEffort, "none">, number> = {
+			minimal: 1024,
+			low: 2048,
+			medium: 8192,
+			high: 16384,
+			xhigh: 32768,
+		};
+		const budget = Math.min(
+			budgetByEffort[req.reasoningEffort],
+			Math.max(1024, req.maxOutputTokens - 256),
+		);
+		body.thinking = { type: "enabled", budget_tokens: budget };
 	}
 	if (req.tools && req.tools.length > 0) {
 		body.tools = req.tools.map((tool) => ({
