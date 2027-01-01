@@ -1,4 +1,4 @@
-import { Inject, Module, Optional, type OnModuleInit } from "@nestjs/common";
+import { Inject, Module, Optional, forwardRef, type OnModuleInit } from "@nestjs/common";
 import { A2aModule } from "../a2a/a2a.module.js";
 import { AuthModule } from "../auth/auth.module.js";
 import { AgentRegistryModule } from "../agent-registry/agent-registry.module.js";
@@ -15,6 +15,9 @@ import { ProjectForgeModule } from "../projectforge/projectforge.module.js";
 import { VcpBridgeModule } from "../vcp-bridge/vcp-bridge.module.js";
 import { EventBusModule } from "../event-bus/event-bus.module.js";
 import { NotificationModule } from "../notification/notification.module.js";
+import { LlmProviderModule } from "../llm-provider/llm-provider.module.js";
+import { BuiltinAgentModule } from "../builtin-agent/builtin-agent.module.js";
+import { SolidifiedScriptModule } from "../solidified-script/solidified-script.module.js";
 import { ReleaseModule } from "../release/release.module.js";
 import { StorageModule } from "../storage/storage.module.js";
 import { TailnetModule } from "../tailnet/tailnet.module.js";
@@ -55,6 +58,9 @@ import { McpOAuthService } from "./oauth/mcp-oauth.service.js";
 		VcpBridgeModule,
 		EventBusModule,
 		NotificationModule,
+		LlmProviderModule,
+		SolidifiedScriptModule,
+		forwardRef(() => BuiltinAgentModule),
 	],
 	controllers: [
 		McpProtocolController,

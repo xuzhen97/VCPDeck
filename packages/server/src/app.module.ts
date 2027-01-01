@@ -20,6 +20,9 @@ import { VcpBridgeModule } from "./vcp-bridge/vcp-bridge.module.js";
 import { EventBusModule } from "./event-bus/event-bus.module.js";
 import { NotificationModule } from "./notification/notification.module.js";
 import { StudioConfigModule } from "./studio-config/studio-config.module.js";
+import { LlmProviderModule } from "./llm-provider/llm-provider.module.js";
+import { SolidifiedScriptModule } from "./solidified-script/solidified-script.module.js";
+import { BuiltinAgentModule } from "./builtin-agent/builtin-agent.module.js";
 @Module({
 	imports: [
 		PrismaModule,
@@ -43,6 +46,9 @@ import { StudioConfigModule } from "./studio-config/studio-config.module.js";
 		EventBusModule,
 		NotificationModule,
 		StudioConfigModule,
+		LlmProviderModule,
+		SolidifiedScriptModule,
+		BuiltinAgentModule,
 	],
 })
 export class AppModule {}

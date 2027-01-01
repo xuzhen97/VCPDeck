@@ -2,6 +2,7 @@ import { Inject, Injectable, Optional } from "@nestjs/common";
 import { createHash, randomUUID } from "node:crypto";
 import {
 	type AcpPermissionOutcome,
+	type ResolvedAgentPlacement,
 	type TaskClientCommand,
 	type TaskClientEvent,
 	type TaskCommandResult,
@@ -58,12 +59,24 @@ function dispatchError(code: TaskDispatchErrorCode, message: string): Error {
 	return new TaskDispatchError(code, message);
 }
 
-/** 任务派发：Task → placement → Client socket；只传受控命令，不传任意 shell。 */
+export interface BuiltinTaskRuntimeHooks {
+	startTask: (
+		taskId: string,
+		placement: ResolvedAgentPlacement,
+		prompt: string,
+	) => Promise<void>;
+	steerOrContinue: (taskId: string, message: string) => Promise<void>;
+	cancelTask: (taskId: string) => Promise<void>;
+}
+
+/** 任务派发：Task → placement → Client socket / Builtin runtime；只传受控命令，不传任意 shell。 */
 @Injectable()
 export class TaskDispatchService {
 	private deps: TaskDispatchDeps | null = null;
 	private readonly runtimes = new Map<string, Runtime>();
+	private readonly builtinTaskIds = new Set<string>();
 	private send: ((socketId: string, command: TaskClientCommand) => void) | null = null;
+	private builtinRuntime: BuiltinTaskRuntimeHooks | null = null;
 
 	constructor(
 		@Inject(PrismaService) prisma: PrismaService,
@@ -96,6 +109,11 @@ export class TaskDispatchService {
 
 	bindEmitter(fn: (socketId: string, command: TaskClientCommand) => void): void {
 		this.send = fn;
+	}
+
+	/** 绑定内置特化子 Agent 运行时钩子（由 BuiltinAgentModule 初始化时注册，避免循环依赖）。 */
+	bindBuiltinRuntime(hooks: BuiltinTaskRuntimeHooks): void {
+		this.builtinRuntime = hooks;
 	}
 
 	private requireDeps(): TaskDispatchDeps {
@@ -150,17 +168,43 @@ export class TaskDispatchService {
 			throw dispatchError("TASK_COMMAND_FAILED", "Task has no agent placement");
 		}
 		const placement = await deps.registry.resolveById(task.agentPlacementId);
+		if (placement.adapter === "builtin") {
+			if (!this.builtinRuntime) {
+				await deps.tasks
+					.transition(taskId, "failed", {
+						errorCode: "TASK_ADAPTER_UNSUPPORTED",
+						errorMessage: "Builtin agent runtime is not registered",
+					})
+					.catch(() => undefined);
+				throw dispatchError(
+					"TASK_ADAPTER_UNSUPPORTED",
+					"Builtin agent runtime is not registered",
+				);
+			}
+			this.builtinTaskIds.add(taskId);
+			await this.builtinRuntime.startTask(taskId, placement, prompt);
+			return;
+		}
 		if (placement.adapter !== "acp") {
 			await deps.tasks
 				.transition(taskId, "failed", {
 					errorCode: "TASK_ADAPTER_UNSUPPORTED",
-					errorMessage: "Only ACP adapter is currently executable",
+					errorMessage: "Only ACP or Builtin adapter is currently executable",
 				})
 				.catch(() => undefined);
 			throw dispatchError(
 				"TASK_ADAPTER_UNSUPPORTED",
-				"Only ACP adapter is currently executable",
+				"Only ACP or Builtin adapter is currently executable",
 			);
+		}
+		if (!placement.clientId) {
+			await deps.tasks
+				.transition(taskId, "failed", {
+					errorCode: "TASK_CLIENT_OFFLINE",
+					errorMessage: "ACP placement has no clientId",
+				})
+				.catch(() => undefined);
+			throw dispatchError("TASK_CLIENT_OFFLINE", "ACP placement has no clientId");
 		}
 		const client = await deps.prisma.client.findUnique({
 			where: { id: placement.clientId },
@@ -230,8 +274,12 @@ export class TaskDispatchService {
 		void this.promptAndSettle(taskId, prompt);
 	}
 
-	/** 追加一轮 prompt 并等待本轮结算。 */
+	/** 追加一轮 prompt（ACP）或向内置子 Agent 注入纠偏/答复（Builtin）。 */
 	async prompt(taskId: string, text: string): Promise<void> {
+		if (this.builtinTaskIds.has(taskId) && this.builtinRuntime) {
+			await this.builtinRuntime.steerOrContinue(taskId, text);
+			return;
+		}
 		const runtime = this.runtimes.get(taskId);
 		if (!runtime) {
 			throw dispatchError("TASK_RUNTIME_NOT_FOUND", "Task runtime not found");
@@ -261,6 +309,11 @@ export class TaskDispatchService {
 
 	/** 取消当前 attempt；不把取消信号当成终态。 */
 	async cancel(taskId: string): Promise<void> {
+		if (this.builtinTaskIds.has(taskId) && this.builtinRuntime) {
+			this.builtinTaskIds.delete(taskId);
+			await this.builtinRuntime.cancelTask(taskId);
+			return;
+		}
 		const runtime = this.runtimes.get(taskId);
 		if (!runtime) return;
 		const command = this.command(runtime, "cancel");

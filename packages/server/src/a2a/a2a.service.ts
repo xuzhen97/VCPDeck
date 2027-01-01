@@ -220,10 +220,15 @@ export class A2aService {
 				return toA2aTask(await this.tasks.getTask(message.taskId));
 			}
 			if (existing.state === "input-required") {
-				throw new A2aProtocolError(
-					"Task 正在等待 permission 回答，不能直接追加 prompt",
-					-32000,
-				);
+				const placement = existing.agentPlacementId
+					? await this.agents.resolveById(existing.agentPlacementId).catch(() => null)
+					: null;
+				if (placement?.adapter !== "builtin") {
+					throw new A2aProtocolError(
+						"Task 正在等待 permission 回答，不能直接追加 prompt",
+						-32000,
+					);
+				}
 			}
 			await this.tasks.appendUserTurn(message.taskId, message, actor);
 			await this.audit?.record({

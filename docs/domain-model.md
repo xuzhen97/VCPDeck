@@ -34,9 +34,13 @@ TODO、工作流、聊天和 VCPToolBox 桥接目前没有落地数据模型，�
 | AgentPlacement | `id` | SQLite | 逻辑 agent 到目标 Client 的受控启动配置；`agentId` 不是 Client 主机名 |
 | Task | `id` / `taskId` | SQLite | A2A 任务的生命周期、意图、验收标准、约束和终态；不等于 Job |
 | TaskTurn | `id` / `seq` | SQLite | 任务轮次归约：200 字符摘要 + SHA-256；不保存完整 prompt/reply |
-| TaskAttempt | `id` | SQLite | 单次执行尝试（当前 ACP）及终态；Task 可有多次尝试 |
+| TaskAttempt | `id` | SQLite | 单次执行尝试（ACP / Builtin）及终态；Task 可有多次尝试 |
 | TaskEvent | `id`（即 `seq`） | SQLite | 只追加任务证据链；数据上限 8 KiB，超限降级为截断标记 |
 | TaskArtifact | `id` | SQLite + 外部 URI | 任务产物引用；正文不在 Task 表 |
+| LlmModelProfile | `id` | SQLite | 模型分级池配置（API Key 独立根密钥 AES-256-GCM 密文存储，ADR-0089） |
+| BuiltinAgentSpec | `id` | SQLite | 内置特化子 Agent 规格、预算、白名单与 Cron 定时策略（ADR-0089） |
+| BuiltinAgentState | `(agentSpecId, key)` | SQLite | 特化子 Agent 轻量持久化游标/状态 KV（ADR-0089） |
+| SolidifiedScript / Version | `id` | SQLite；脚本正文同步落盘 Client | 纠错脚本固化主表与不可变版本快照（SHA-256、验证证据、审批状态，ADR-0089） |
 | File | `id` | SQLite；正文在 Storage | 文件元数据和生命周期 |
 | StorageShare | `id` / `tokenHash` | SQLite；正文仍在 Storage | 长期公开只读分享、撤销审计和 File 保留关系；只保存 Token 哈希 |
 | StorageBackendConfig | 单行配置 | SQLite | 当前 Storage Provider 及配置 JSON |

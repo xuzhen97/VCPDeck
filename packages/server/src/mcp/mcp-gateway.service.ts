@@ -574,4 +574,30 @@ export class McpGatewayService {
 	): McpToolInfo | undefined {
 		return resolved.tools.find((t) => t.exposedName === name);
 	}
+
+	/** 内部读取指定 Profile 的授权工具目录（供内置特化子 Agent 白名单筛选）。 */
+	async resolveCatalogTools(profileSlug = "default"): Promise<McpToolInfo[]> {
+		const resolved = await this.catalog.resolveProfile(profileSlug);
+		return resolved.tools;
+	}
+
+	/** 内部直接调用 MCP 网关工具（零 HTTP 环回，保留审计与参数校验）。 */
+	async invokeToolInternal(
+		profileSlug: string,
+		toolName: string,
+		args: Record<string, unknown>,
+		actor: ActorContext,
+		signal?: AbortSignal,
+		localClientId?: string,
+	): Promise<McpCallToolResult> {
+		const resolved = await this.catalog.resolveProfile(profileSlug);
+		return this.executeConcreteTool(
+			resolved,
+			toolName,
+			args,
+			actor,
+			signal,
+			localClientId,
+		);
+	}
 }

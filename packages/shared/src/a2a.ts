@@ -739,13 +739,13 @@ export function parseA2aJsonRpcRequest(value: unknown): A2aJsonRpcRequest {
 // 这是操作者维护的 placement 契约；A2A 对外只投影 Agent Card，不暴露
 // clientId/command/args/cwd。
 
-export const AGENT_ADAPTERS = ["acp", "cli"] as const;
+export const AGENT_ADAPTERS = ["acp", "cli", "builtin"] as const;
 export type AgentAdapter = (typeof AGENT_ADAPTERS)[number];
 
 export interface AgentPlacementInput {
 	agentId: string;
 	name: string;
-	adapter: AgentAdapter;
+	adapter: "acp" | "cli";
 	clientId: string;
 	command: string;
 	args: string[];
@@ -760,7 +760,8 @@ export interface AgentPlacementInfo {
 	agentId: string;
 	name: string;
 	adapter: AgentAdapter;
-	clientId: string;
+	clientId: string | null;
+	builtinSpecId?: string | null;
 	workspaceRoots: string[];
 	skills: string[];
 	enabled: boolean;
@@ -772,7 +773,8 @@ export interface ResolvedAgentPlacement {
 	id: string;
 	agentId: string;
 	adapter: AgentAdapter;
-	clientId: string;
+	clientId: string | null;
+	builtinSpecId?: string | null;
 	command: string;
 	args: string[];
 	cwd: string;
@@ -794,7 +796,7 @@ function parseAgentSkills(value: unknown): string[] {
 	return parseStringArray(value, "skills", 32, 128);
 }
 
-function parseAgentAdapter(value: unknown): AgentAdapter {
+function parseAgentAdapter(value: unknown): "acp" | "cli" {
 	if (value !== "acp" && value !== "cli") {
 		throw new A2aProtocolError("adapter 必须是 acp 或 cli");
 	}

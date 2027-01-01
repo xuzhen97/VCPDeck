@@ -1341,3 +1341,8 @@ export * from "./event-bus.js";
 
 // ── 统一消息通知系统契约（ADR-0081） ──
 export * from "./notification.js";
+
+// ── 内置特化子 Agent 与脚本固化沉淀契约（ADR-0089） ──
+export * from "./llm-provider.js";
+export * from "./builtin-agent.js";
+export * from "./solidified-script.js";

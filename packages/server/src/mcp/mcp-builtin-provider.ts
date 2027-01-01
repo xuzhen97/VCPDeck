@@ -5,7 +5,7 @@
  * 收敛为高内聚的 MCP Tools（不走 HTTP 环回，不越过既有能力与校验边界）。
  */
 import { AsyncLocalStorage } from "node:async_hooks";
-import { Inject, Injectable, Optional } from "@nestjs/common";
+import { Inject, Injectable, Optional, forwardRef } from "@nestjs/common";
 import {
 	JobStatus,
 	JobType,
@@ -41,6 +41,10 @@ import { ProjectForgeService } from "../projectforge/projectforge.service.js";
 import { VcpBridgeService } from "../vcp-bridge/vcp-bridge.service.js";
 import { EventBusService } from "../event-bus/event-bus.service.js";
 import { NotificationService } from "../notification/notification.service.js";
+import { LlmProviderService } from "../llm-provider/llm-provider.service.js";
+import { BuiltinAgentService } from "../builtin-agent/builtin-agent.service.js";
+import { BuiltinAgentRuntimeService } from "../builtin-agent/builtin-agent-runtime.service.js";
+import { SolidifiedScriptService } from "../solidified-script/solidified-script.service.js";
 import { buildExtendedBuiltinSpecs } from "./mcp-builtin-ops.js";
 import {
 	asOptionalInt,
@@ -148,6 +152,18 @@ export class McpBuiltinProvider {
 		@Optional()
 		@Inject(NotificationService)
 		private readonly notifications?: NotificationService,
+		@Optional()
+		@Inject(LlmProviderService)
+		private readonly llmProviders?: LlmProviderService,
+		@Optional()
+		@Inject(BuiltinAgentService)
+		private readonly builtinAgents?: BuiltinAgentService,
+		@Optional()
+		@Inject(forwardRef(() => BuiltinAgentRuntimeService))
+		private readonly builtinRuntime?: BuiltinAgentRuntimeService,
+		@Optional()
+		@Inject(SolidifiedScriptService)
+		private readonly solidifiedScripts?: SolidifiedScriptService,
 	) {
 		this.specs = this.buildSpecs();
 		for (const spec of this.specs) {
@@ -885,6 +901,10 @@ export class McpBuiltinProvider {
 				vcpBridge: this.vcpBridge,
 				eventBus: this.eventBus,
 				notifications: this.notifications,
+				llmProviders: this.llmProviders,
+				builtinAgents: this.builtinAgents,
+				builtinRuntime: this.builtinRuntime,
+				solidifiedScripts: this.solidifiedScripts,
 				getMcpAdmin: () => this.mcpAdmin,
 			}),
 		];

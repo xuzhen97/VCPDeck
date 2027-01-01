@@ -21,6 +21,9 @@ import { createVcpBridgeApi } from "./vcp-bridge.js";
 import { createEventBusApi } from "./event-bus.js";
 import { createNotificationsApi } from "./notifications.js";
 import { createStudioConfigApi } from "./studio-config.js";
+import { createLlmProvidersApi } from "./llm-providers.js";
+import { createBuiltinAgentsApi } from "./builtin-agents.js";
+import { createSolidifiedScriptsApi } from "./solidified-scripts.js";
 
 /** SDK 认证模式；显式 cookie 仅用于不会自动维护 Cookie 的 Node.js 调用方。 */
 export type AuthMode =
@@ -102,6 +105,12 @@ export class VcpDeckClient {
 	readonly notifications;
 	/** 跨宿主 Agent Studio 插件统一配置中心（ADR-0087）。 */
 	readonly studioConfig;
+	/** LLM 模型分级池（ADR-0089）。 */
+	readonly llmProviders;
+	/** 内置特化子 Agent（ADR-0089）。 */
+	readonly builtinAgents;
+	/** 纠错脚本固化沉淀（ADR-0089）。 */
+	readonly solidifiedScripts;
 	/** Remote Dev Session（ADR-0058）。 */
 	readonly health = {
 		get: (signal?: AbortSignal) =>
@@ -135,6 +144,9 @@ export class VcpDeckClient {
 		this.eventBus = createEventBusApi(this);
 		this.notifications = createNotificationsApi(this);
 		this.studioConfig = createStudioConfigApi(this);
+		this.llmProviders = createLlmProvidersApi(this);
+		this.builtinAgents = createBuiltinAgentsApi(this);
+		this.solidifiedScripts = createSolidifiedScriptsApi(this);
 	}
 
 	/** 当前客户端绑定的 VCPDeck Server Origin（规范化无尾斜杠）。 */

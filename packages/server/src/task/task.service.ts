@@ -419,7 +419,7 @@ export class TaskService {
 	/** 创建一次执行尝试。 */
 	async createAttempt(
 		taskIdValue: string,
-		adapter: "acp" | "cli",
+		adapter: "acp" | "cli" | "builtin",
 	): Promise<{ attemptId: string }> {
 		await this.row(taskIdValue);
 		const id = attemptId();

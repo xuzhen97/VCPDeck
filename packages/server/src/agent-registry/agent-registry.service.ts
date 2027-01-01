@@ -41,7 +41,8 @@ interface AgentPlacementRow {
 	agentId: string;
 	name: string;
 	adapter: string;
-	clientId: string;
+	clientId: string | null;
+	builtinSpecId: string | null;
 	command: string;
 	args: string;
 	cwd: string;
@@ -50,6 +51,12 @@ interface AgentPlacementRow {
 	enabled: boolean;
 	createdAt: Date;
 	updatedAt: Date;
+}
+
+function normalizeAdapter(raw: string): "acp" | "cli" | "builtin" {
+	if (raw === "cli") return "cli";
+	if (raw === "builtin") return "builtin";
+	return "acp";
 }
 
 function parseJsonStringArray(value: string): string[] {
@@ -67,8 +74,9 @@ function toInfo(row: AgentPlacementRow): AgentPlacementInfo {
 		id: row.id,
 		agentId: row.agentId,
 		name: row.name,
-		adapter: row.adapter === "cli" ? "cli" : "acp",
+		adapter: normalizeAdapter(row.adapter),
 		clientId: row.clientId,
+		builtinSpecId: row.builtinSpecId ?? null,
 		workspaceRoots: parseJsonStringArray(row.workspaceRoots),
 		skills: parseJsonStringArray(row.skills),
 		enabled: row.enabled,
@@ -209,8 +217,9 @@ export class AgentRegistryService {
 		return {
 			id: row.id,
 			agentId: row.agentId,
-			adapter: row.adapter === "cli" ? "cli" : "acp",
+			adapter: normalizeAdapter(row.adapter),
 			clientId: row.clientId,
+			builtinSpecId: row.builtinSpecId ?? null,
 			command: row.command,
 			args: parseJsonStringArray(row.args),
 			cwd: row.cwd,
@@ -242,8 +251,9 @@ export class AgentRegistryService {
 		return {
 			id: row.id,
 			agentId: row.agentId,
-			adapter: row.adapter === "cli" ? "cli" : "acp",
+			adapter: normalizeAdapter(row.adapter),
 			clientId: row.clientId,
+			builtinSpecId: row.builtinSpecId ?? null,
 			command: row.command,
 			args: parseJsonStringArray(row.args),
 			cwd: row.cwd,

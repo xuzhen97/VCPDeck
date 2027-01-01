@@ -14,6 +14,8 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Drawer } from "@/components/ui/drawer";
 import { Input } from "@/components/ui/input";
+import { BuiltinAgentsTab } from "@/pages/builtin-agents-tab";
+import { SolidifiedScriptsTab } from "@/pages/solidified-scripts-tab";
 
 /** A2A 状态 → 中文标签与色调。 */
 const STATE_LABELS: Record<A2aTaskState, { label: string; tone: "success" | "warning" | "danger" | "neutral" }> = {
@@ -46,9 +48,12 @@ function messageText(task: A2aTask) {
 	return task.status.message?.parts.map((part) => part.text).join(" ").trim() ?? "";
 }
 
-/** Agent 任务（A2A Task）只读视图：列表 + 详情（对话回放、产物、事件）。 */
+/** Agent 任务（A2A Task）、内置特化子 Agent 与固化沉淀脚本统一视图。 */
 export function AgentTasksPage() {
 	const sdk = useSdk();
+	const [activeTab, setActiveTab] = useState<"tasks" | "builtin" | "scripts">(
+		"tasks",
+	);
 	const [page, setPage] = useState(1);
 	const [state, setState] = useState<A2aTaskState | "">("");
 	const [query, setQuery] = useState("");
@@ -93,9 +98,44 @@ export function AgentTasksPage() {
 		<div className="space-y-4">
 			<PageHeading
 				title="Agent 任务"
-				description="agent 之间的委托记录（A2A Task）：谁派给哪个 agent、执行到哪一步、回了什么。与「任务」页的 Typed Job 不是同一套模型。"
+				description="agent 之间的委托记录（A2A Task）、内置特化子 Agent（含小模型定时盯盘）及纠错固化沉淀脚本。"
 			/>
-			<div className="flex flex-col gap-3 sm:flex-row">
+			<div className="flex flex-wrap gap-2 border-b border-border/70 pb-2">
+				<Button
+					size="sm"
+					variant={activeTab === "tasks" ? "default" : "outline"}
+					onClick={() => setActiveTab("tasks")}
+				>
+					任务与巡查
+				</Button>
+				<Button
+					size="sm"
+					variant={activeTab === "builtin" ? "default" : "outline"}
+					onClick={() => setActiveTab("builtin")}
+				>
+					特化子 Agent
+				</Button>
+				<Button
+					size="sm"
+					variant={activeTab === "scripts" ? "default" : "outline"}
+					onClick={() => setActiveTab("scripts")}
+				>
+					脚本沉淀
+				</Button>
+			</div>
+			{activeTab === "builtin" ? (
+				<BuiltinAgentsTab
+					onTriggerCreated={(taskId) => {
+						setActiveTab("tasks");
+						setDetailId(taskId);
+						resource.reload();
+					}}
+				/>
+			) : activeTab === "scripts" ? (
+				<SolidifiedScriptsTab />
+			) : (
+				<>
+					<div className="flex flex-col gap-3 sm:flex-row">
 				<Input
 					aria-label="筛选 Agent 任务"
 					placeholder="筛选当前页的任务号、agent 或指令"
@@ -216,6 +256,8 @@ export function AgentTasksPage() {
 					/>
 				)}
 			</Drawer>
+				</>
+			)}
 		</div>
 	);
 }
@@ -234,6 +276,9 @@ function AgentTaskDetail({
 	const [confirming, setConfirming] = useState(false);
 	const [cancelling, setCancelling] = useState(false);
 	const [cancelError, setCancelError] = useState<string>();
+	const [steerText, setSteerText] = useState("");
+	const [steering, setSteering] = useState(false);
+	const [steerStatus, setSteerStatus] = useState<string | null>(null);
 	const load = useCallback(
 		(signal: AbortSignal) => sdk.tasks.get(taskId, DETAIL_HISTORY_LENGTH, signal),
 		[sdk, taskId],
@@ -264,6 +309,23 @@ function AgentTaskDetail({
 			setCancelError(apiErrorMessage(reason, "取消失败，请稍后重试"));
 		} finally {
 			setCancelling(false);
+		}
+	}
+	async function sendSteer() {
+		const msg = steerText.trim();
+		if (!msg) return;
+		setSteering(true);
+		setSteerStatus(null);
+		try {
+			await sdk.builtinAgents.steerTask(task.id, { message: msg });
+			setSteerText("");
+			setSteerStatus("已注入纠偏/回复指令");
+			resource.reload();
+			events.reload();
+		} catch (reason) {
+			setSteerStatus(apiErrorMessage(reason, "发送指令失败"));
+		} finally {
+			setSteering(false);
 		}
 	}
 	return (
@@ -314,6 +376,31 @@ function AgentTaskDetail({
 				<p className="rounded-lg border border-red-500/30 bg-red-500/10 p-2 text-xs text-red-400">
 					{cancelError}
 				</p>
+			)}
+			{cancellable && (
+				<div className="space-y-2 rounded-lg border border-border/80 bg-secondary/20 p-3">
+					<p className="text-xs font-medium text-muted-foreground">
+						向运行中的内置特化子 Agent 发送中途纠偏或答复：
+					</p>
+					<div className="flex gap-2">
+						<Input
+							aria-label="中途纠偏指令"
+							placeholder="输入纠偏指令或确认回复…"
+							value={steerText}
+							onChange={(e) => setSteerText(e.target.value)}
+						/>
+						<Button
+							size="sm"
+							disabled={steering || !steerText.trim()}
+							onClick={() => void sendSteer()}
+						>
+							{steering ? "发送中…" : "发送"}
+						</Button>
+					</div>
+					{steerStatus && (
+						<p className="text-xs text-muted-foreground">{steerStatus}</p>
+					)}
+				</div>
 			)}
 			<dl className="grid gap-3 text-sm sm:grid-cols-2">
 				<div>

@@ -630,9 +630,10 @@ model AgentPlacement {
   id             String   @id
   agentId        String
   name           String
-  adapter        String   // acp | cli
-  clientId       String
-  client         Client   @relation(fields: [clientId], references: [id])
+  adapter        String   // acp | cli | builtin
+  clientId       String?
+  client         Client?  @relation(fields: [clientId], references: [id])
+  builtinSpecId  String?  @unique
   command        String
   args           String   @default("[]")
   cwd            String
@@ -872,9 +873,10 @@ model OutboundProxy {
   lastTestError      String?
   createdAt          DateTime         @default(now())
   updatedAt          DateTime         @updatedAt
-  mcpUpstreams       McpUpstream[]
-  mcpOAuthConfigs    McpOAuthConfig[]
+  mcpUpstreams         McpUpstream[]
+  mcpOAuthConfigs      McpOAuthConfig[]
   notificationChannels NotificationChannel[]
+  llmModelProfiles     LlmModelProfile[]
 }
 
 /// MCP 网关 OAuth 2.1 / DCR 与可选 Google 登录全局配置（ADR-0075）。
@@ -1261,4 +1263,118 @@ model NotificationLog {
 
   @@index([createdAt])
   @@index([channelId, createdAt])
+}
+
+/// LLM 模型分级池（ADR-0089）：支持 small/balanced/strong/local 档位与 AES-256-GCM 密钥托管。
+model LlmModelProfile {
+  id               String         @id
+  slug             String         @unique
+  name             String
+  tier             String         @default("small") // small | balanced | strong | local
+  protocol         String         @default("openai-compatible") // openai-compatible | anthropic
+  baseUrl          String
+  model            String
+  apiKeyCiphertext String?
+  apiKeyVersion    Int?
+  proxyId          String?
+  proxy            OutboundProxy? @relation(fields: [proxyId], references: [id], onDelete: Restrict)
+  timeoutMs        Int            @default(60000)
+  maxOutputTokens  Int            @default(4096)
+  temperature      Float?
+  enabled          Boolean        @default(true)
+  lastTestedAt     DateTime?
+  lastTestOk       Boolean?
+  lastTestError    String?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  @@index([tier, enabled])
+}
+
+/// 内置特化子 Agent 规格（ADR-0089）：双作用域 + 分级模型 + Cron 盯盘 + 预算护栏。
+model BuiltinAgentSpec {
+  id                     String   @id
+  slug                   String   @unique
+  name                   String
+  description            String   @default("")
+  scope                  String   @default("machine") // machine | global
+  targetClientId         String?
+  scriptRunnerClientId   String?
+  modelProfileId         String
+  fallbackModelProfileId String?
+  systemPrompt           String   @default("")
+  toolPolicyJson         String   @default("{}")
+  budgetJson             String   @default("{}")
+  escalationPolicyJson   String   @default("{}")
+  scheduleCron           String?
+  scheduleEnabled        Boolean  @default(false)
+  lastScheduledAt        DateTime?
+  lastRunTaskId          String?
+  enabled                Boolean  @default(true)
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  states  BuiltinAgentState[]
+  scripts SolidifiedScript[]
+
+  @@index([enabled, scheduleEnabled])
+}
+
+/// 特化子 Agent 轻量持久化状态 KV（游标 / 去重 / 动态偏好，ADR-0089）。
+model BuiltinAgentState {
+  agentSpecId String
+  agentSpec   BuiltinAgentSpec @relation(fields: [agentSpecId], references: [id], onDelete: Cascade)
+  key         String
+  valueJson   String
+  updatedAt   DateTime         @updatedAt
+
+  @@id([agentSpecId, key])
+}
+
+/// 固化脚本主表（ADR-0089）：归属特化子 Agent，严格在指定执行机 Client 上运行。
+model SolidifiedScript {
+  id             String           @id
+  agentSpecId    String
+  agentSpec      BuiltinAgentSpec @relation(fields: [agentSpecId], references: [id], onDelete: Cascade)
+  slug           String
+  name           String
+  summary        String           @default("")
+  runnerClientId String
+  runtime        String           // python3 | node | bash | powershell
+  status         String           @default("draft") // draft | active | deprecated
+  activeVersion  Int?
+  latestVersion  Int              @default(1)
+  featureId      String?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  versions SolidifiedScriptVersion[]
+
+  @@unique([agentSpecId, slug])
+  @@index([status, agentSpecId])
+  @@index([runnerClientId])
+}
+
+/// 固化脚本不可变版本快照（含回放验证证据与审批人，ADR-0089）。
+model SolidifiedScriptVersion {
+  id              String           @id
+  scriptId        String
+  script          SolidifiedScript @relation(fields: [scriptId], references: [id], onDelete: Cascade)
+  version         Int
+  sourceCode      String
+  sha256          String
+  inputSchemaJson String           @default("{}")
+  outputHint      String           @default("")
+  verifyArgsJson  String           @default("{}")
+  sourceTaskId    String?
+  verifyStatus    String           @default("unverified") // unverified | passed | failed
+  verifyEvidence  String?
+  verifiedAt      DateTime?
+  approvedByName  String?
+  approvedAt      DateTime?
+  changeNote      String           @default("")
+  createdAt       DateTime         @default(now())
+
+  @@unique([scriptId, version])
+  @@index([scriptId, verifyStatus])
 }

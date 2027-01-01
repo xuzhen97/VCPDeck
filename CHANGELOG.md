@@ -4,6 +4,16 @@
 
 ## [Unreleased]
 
+## [0.47.0] - 2027-01-01
+
+### Added
+
+- `@vcpdeck/shared`、`@vcpdeck/server`、`@vcpdeck/sdk`、`@vcpdeck/frontend`（[ADR-0089](docs/adr/0089-builtin-specialized-agents-and-script-solidification.md)）：
+  - **LLM 模型分级池（`LlmProviderModule`）**：支持 `small / balanced / strong / local` 四档位与 `openai-compatible / anthropic` 协议，API Key 使用独立受管根密钥（`data/llm-provider/root.key`）AES-256-GCM 加密托管并支持绑定 `OutboundProxy` 与在线探活；
+  - **内置特化子 Agent（`BuiltinAgentModule`）**：接入既有 A2A Task 体系（`adapter: "builtin"`），支持 `machine`（绑定目标机）与 `global`（无机器绑定，配便宜小模型 + 5 段 Cron 定时防重入盯盘 + `BuiltinAgentState` 持久化游标 KV）双作用域；Server 侧轻量 ReAct 循环具备全局并发上限、步数/耗时/连错熔断、失败升档切换、结构化进度快照与中途纠偏（Steer）及 `EventBus` / 通知联动；
+  - **纠错脚本固化沉淀闭环（`SolidifiedScriptModule`）**：严格遵守「Server 不跑业务脚本」红线，固化脚本通过受控 `JobType.EXEC (mode="script", shell=false)` 落地到指定执行机 Client 受管目录并强制 SHA-256 校验、JSON stdin 传参；遵守 `draft → verify → approve → active` 审批门禁（1A），转正时自动同步目标机 `Feature` 目录并注入特化子 Agent 快路径工具（`script__<slug>`），支持不可变历史版本回滚；
+  - **全端入口**：`builtin://vcpdeck` MCP 上游新增 14 个模型池/特化子 Agent/固化脚本管理与执行工具（内建总数 `87` → `101`）；SDK 新增 `llmProviders`、`builtinAgents`、`solidifiedScripts`；驾驶台新增「设置 → 模型分级池」及「Agent 任务」页「特化子 Agent」「脚本沉淀」页签与中途纠偏输入。
+
 ## [0.46.4] - 2026-12-31
 
 ### Added

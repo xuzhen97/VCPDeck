@@ -21,3 +21,6 @@ export * from "./proxies.js";
 export * from "./vcp-bridge.js";
 export * from "./event-bus.js";
 export * from "./notifications.js";
+export * from "./llm-providers.js";
+export * from "./builtin-agents.js";
+export * from "./solidified-scripts.js";

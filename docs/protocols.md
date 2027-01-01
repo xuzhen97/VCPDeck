@@ -58,6 +58,9 @@
 | `/api/agents` | 逻辑 agent 到 Client 的受控 placement |
 | `/api/a2a` | A2A v1.0 JSON-RPC 入口与 Agent Card |
 | `/api/tasks` | Task 审计事件链与偏差检查（只读） |
+| `/api/llm-providers` | LLM 模型分级池配置与连通性测试（admin 写，ADR-0089） |
+| `/api/builtin-agents` | 内置特化子 Agent 规格、持久化状态 KV、触发与中途 Steer（ADR-0089） |
+| `/api/solidified-scripts` | 固化脚本草案、回放验证、审批转正、回滚与执行（ADR-0089） |
 | `/api/releases` | 发布上传、列表和构件下载 |
 | `/api/health`、`/api/status` | 浅健康与版本/发布状态 |
 

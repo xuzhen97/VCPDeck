@@ -4778,7 +4778,7 @@ var require_a2a = __commonJS({
           throw new A2aProtocolError(`\u672A\u77E5 method ${String(value2.method)}`, -32601);
       }
     }
-    exports2.AGENT_ADAPTERS = ["acp", "cli"];
+    exports2.AGENT_ADAPTERS = ["acp", "cli", "builtin"];
     var AGENT_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
     function parseAgentArgs(value2) {
       return parseStringArray(value2, "args", 64, 1024);
@@ -8883,6 +8883,1025 @@ var require_event_bus = __commonJS({
   }
 });
 
+// ../shared/dist/llm-provider.js
+var require_llm_provider = __commonJS({
+  "../shared/dist/llm-provider.js"(exports2) {
+    "use strict";
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.LlmProviderProtocolError = exports2.LLM_PROVIDER_LIMITS = exports2.LLM_PROVIDER_ERROR_CODES = exports2.LLM_PROTOCOLS = exports2.LLM_MODEL_TIERS = void 0;
+    exports2.parseLlmModelProfileCreateInput = parseLlmModelProfileCreateInput;
+    exports2.parseLlmModelProfileUpdateInput = parseLlmModelProfileUpdateInput;
+    exports2.LLM_MODEL_TIERS = [
+      "small",
+      "balanced",
+      "strong",
+      "local"
+    ];
+    exports2.LLM_PROTOCOLS = ["openai-compatible", "anthropic"];
+    exports2.LLM_PROVIDER_ERROR_CODES = {
+      INVALID_INPUT: "LLM_PROVIDER_INVALID_INPUT",
+      NOT_FOUND: "LLM_PROVIDER_NOT_FOUND",
+      SLUG_CONFLICT: "LLM_PROVIDER_SLUG_CONFLICT",
+      IN_USE: "LLM_PROVIDER_IN_USE",
+      DISABLED: "LLM_PROVIDER_DISABLED",
+      KEY_UNAVAILABLE: "LLM_PROVIDER_KEY_UNAVAILABLE",
+      PROXY_INVALID: "LLM_PROVIDER_PROXY_INVALID",
+      TEST_FAILED: "LLM_PROVIDER_TEST_FAILED",
+      ADMIN_REQUIRED: "LLM_PROVIDER_ADMIN_REQUIRED"
+    };
+    exports2.LLM_PROVIDER_LIMITS = {
+      slugPattern: /^[a-z][a-z0-9_-]{0,31}$/,
+      maxSlugLength: 32,
+      maxNameLength: 80,
+      maxModelLength: 160,
+      maxBaseUrlLength: 2048,
+      maxApiKeyLength: 1024,
+      minTimeoutMs: 1e3,
+      maxTimeoutMs: 3e5,
+      defaultTimeoutMs: 6e4,
+      minOutputTokens: 64,
+      maxOutputTokens: 128e3,
+      defaultMaxOutputTokens: 4096
+    };
+    var LlmProviderProtocolError = class extends Error {
+      code = exports2.LLM_PROVIDER_ERROR_CODES.INVALID_INPUT;
+      constructor(message) {
+        super(message);
+        this.name = "LlmProviderProtocolError";
+      }
+    };
+    exports2.LlmProviderProtocolError = LlmProviderProtocolError;
+    function isPlainObject(value2) {
+      return typeof value2 === "object" && value2 !== null && !Array.isArray(value2);
+    }
+    function rejectUnknownKeys(value2, allowed, context) {
+      for (const key of Object.keys(value2)) {
+        if (!allowed.includes(key)) {
+          throw new LlmProviderProtocolError(`${context} \u542B\u672A\u77E5\u5B57\u6BB5 ${key}`);
+        }
+      }
+    }
+    function hasControlChars(value2) {
+      for (const ch of value2) {
+        const code = ch.codePointAt(0) ?? 0;
+        if (code <= 31 || code === 127)
+          return true;
+      }
+      return false;
+    }
+    function parseRequiredString(raw, field, maxLen) {
+      if (typeof raw !== "string") {
+        throw new LlmProviderProtocolError(`${field} \u5FC5\u987B\u662F\u5B57\u7B26\u4E32`);
+      }
+      const trimmed = raw.trim();
+      if (!trimmed) {
+        throw new LlmProviderProtocolError(`${field} \u4E0D\u80FD\u4E3A\u7A7A`);
+      }
+      if (trimmed.length > maxLen) {
+        throw new LlmProviderProtocolError(`${field} \u4E0D\u80FD\u8D85\u8FC7 ${maxLen} \u5B57\u7B26`);
+      }
+      if (hasControlChars(trimmed)) {
+        throw new LlmProviderProtocolError(`${field} \u4E0D\u80FD\u5305\u542B\u63A7\u5236\u5B57\u7B26`);
+      }
+      return trimmed;
+    }
+    function parseSlug(raw) {
+      const slug = parseRequiredString(raw, "slug", exports2.LLM_PROVIDER_LIMITS.maxSlugLength);
+      if (!exports2.LLM_PROVIDER_LIMITS.slugPattern.test(slug) || slug.includes("__")) {
+        throw new LlmProviderProtocolError("slug \u5FC5\u987B\u4EE5\u5C0F\u5199\u5B57\u6BCD\u5F00\u5934\uFF0C\u4EC5\u542B\u5C0F\u5199\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u4E0B\u5212\u7EBF\u548C\u77ED\u6A2A\u7EBF\uFF0C\u4E14\u4E0D\u80FD\u5305\u542B '__'");
+      }
+      return slug;
+    }
+    function parseTier(raw) {
+      if (typeof raw !== "string" || !exports2.LLM_MODEL_TIERS.includes(raw)) {
+        throw new LlmProviderProtocolError(`tier \u5FC5\u987B\u662F ${exports2.LLM_MODEL_TIERS.join(" / ")} \u4E4B\u4E00`);
+      }
+      return raw;
+    }
+    function parseProtocol(raw) {
+      if (typeof raw !== "string" || !exports2.LLM_PROTOCOLS.includes(raw)) {
+        throw new LlmProviderProtocolError(`protocol \u5FC5\u987B\u662F ${exports2.LLM_PROTOCOLS.join(" / ")} \u4E4B\u4E00`);
+      }
+      return raw;
+    }
+    function parseBaseUrl(raw) {
+      const urlStr = parseRequiredString(raw, "baseUrl", exports2.LLM_PROVIDER_LIMITS.maxBaseUrlLength);
+      let parsed;
+      try {
+        parsed = new URL(urlStr);
+      } catch {
+        throw new LlmProviderProtocolError("baseUrl \u4E0D\u662F\u5408\u6CD5 URL");
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        throw new LlmProviderProtocolError("baseUrl \u4EC5\u652F\u6301 http/https");
+      }
+      if (parsed.username !== "" || parsed.password !== "") {
+        throw new LlmProviderProtocolError("baseUrl \u4E0D\u5F97\u5305\u542B userinfo");
+      }
+      return urlStr.replace(/\/+$/, "");
+    }
+    function parseOptionalNullableString(raw, field, maxLen) {
+      if (raw === void 0)
+        return void 0;
+      if (raw === null)
+        return null;
+      if (typeof raw !== "string") {
+        throw new LlmProviderProtocolError(`${field} \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6216 null`);
+      }
+      const trimmed = raw.trim();
+      if (!trimmed)
+        return null;
+      if (trimmed.length > maxLen) {
+        throw new LlmProviderProtocolError(`${field} \u4E0D\u80FD\u8D85\u8FC7 ${maxLen} \u5B57\u7B26`);
+      }
+      if (hasControlChars(trimmed)) {
+        throw new LlmProviderProtocolError(`${field} \u4E0D\u80FD\u5305\u542B\u63A7\u5236\u5B57\u7B26`);
+      }
+      return trimmed;
+    }
+    function parseTimeoutMs(raw) {
+      if (typeof raw !== "number" || !Number.isInteger(raw) || raw < exports2.LLM_PROVIDER_LIMITS.minTimeoutMs || raw > exports2.LLM_PROVIDER_LIMITS.maxTimeoutMs) {
+        throw new LlmProviderProtocolError(`timeoutMs \u5FC5\u987B\u662F ${exports2.LLM_PROVIDER_LIMITS.minTimeoutMs}-${exports2.LLM_PROVIDER_LIMITS.maxTimeoutMs} \u7684\u6574\u6570`);
+      }
+      return raw;
+    }
+    function parseMaxOutputTokens(raw) {
+      if (typeof raw !== "number" || !Number.isInteger(raw) || raw < exports2.LLM_PROVIDER_LIMITS.minOutputTokens || raw > exports2.LLM_PROVIDER_LIMITS.maxOutputTokens) {
+        throw new LlmProviderProtocolError(`maxOutputTokens \u5FC5\u987B\u662F ${exports2.LLM_PROVIDER_LIMITS.minOutputTokens}-${exports2.LLM_PROVIDER_LIMITS.maxOutputTokens} \u7684\u6574\u6570`);
+      }
+      return raw;
+    }
+    function parseTemperature(raw) {
+      if (raw === null)
+        return null;
+      if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0 || raw > 2) {
+        throw new LlmProviderProtocolError("temperature \u5FC5\u987B\u662F 0\u20132 \u4E4B\u95F4\u7684\u6570\u503C\u6216 null");
+      }
+      return raw;
+    }
+    var CREATE_ALLOWED = [
+      "slug",
+      "name",
+      "tier",
+      "protocol",
+      "baseUrl",
+      "model",
+      "apiKey",
+      "proxyId",
+      "timeoutMs",
+      "maxOutputTokens",
+      "temperature",
+      "enabled"
+    ];
+    var UPDATE_ALLOWED = [
+      "name",
+      "tier",
+      "protocol",
+      "baseUrl",
+      "model",
+      "apiKey",
+      "proxyId",
+      "timeoutMs",
+      "maxOutputTokens",
+      "temperature",
+      "enabled"
+    ];
+    function parseLlmModelProfileCreateInput(raw) {
+      if (!isPlainObject(raw)) {
+        throw new LlmProviderProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61");
+      }
+      rejectUnknownKeys(raw, CREATE_ALLOWED, "llmProvider.create");
+      const result = {
+        slug: parseSlug(raw.slug),
+        name: parseRequiredString(raw.name, "name", exports2.LLM_PROVIDER_LIMITS.maxNameLength),
+        tier: raw.tier === void 0 ? "small" : parseTier(raw.tier),
+        protocol: raw.protocol === void 0 ? "openai-compatible" : parseProtocol(raw.protocol),
+        baseUrl: parseBaseUrl(raw.baseUrl),
+        model: parseRequiredString(raw.model, "model", exports2.LLM_PROVIDER_LIMITS.maxModelLength)
+      };
+      if (raw.apiKey !== void 0) {
+        result.apiKey = parseOptionalNullableString(raw.apiKey, "apiKey", exports2.LLM_PROVIDER_LIMITS.maxApiKeyLength);
+      }
+      if (raw.proxyId !== void 0) {
+        result.proxyId = parseOptionalNullableString(raw.proxyId, "proxyId", 128);
+      }
+      if (raw.timeoutMs !== void 0) {
+        result.timeoutMs = parseTimeoutMs(raw.timeoutMs);
+      }
+      if (raw.maxOutputTokens !== void 0) {
+        result.maxOutputTokens = parseMaxOutputTokens(raw.maxOutputTokens);
+      }
+      if (raw.temperature !== void 0) {
+        result.temperature = parseTemperature(raw.temperature);
+      }
+      if (raw.enabled !== void 0) {
+        if (typeof raw.enabled !== "boolean") {
+          throw new LlmProviderProtocolError("enabled \u5FC5\u987B\u662F\u5E03\u5C14\u503C");
+        }
+        result.enabled = raw.enabled;
+      }
+      return result;
+    }
+    function parseLlmModelProfileUpdateInput(raw) {
+      if (!isPlainObject(raw)) {
+        throw new LlmProviderProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61");
+      }
+      rejectUnknownKeys(raw, UPDATE_ALLOWED, "llmProvider.update");
+      if (Object.keys(raw).length === 0) {
+        throw new LlmProviderProtocolError("\u66F4\u65B0\u5B57\u6BB5\u4E0D\u80FD\u4E3A\u7A7A");
+      }
+      const result = {};
+      if (raw.name !== void 0) {
+        result.name = parseRequiredString(raw.name, "name", exports2.LLM_PROVIDER_LIMITS.maxNameLength);
+      }
+      if (raw.tier !== void 0)
+        result.tier = parseTier(raw.tier);
+      if (raw.protocol !== void 0)
+        result.protocol = parseProtocol(raw.protocol);
+      if (raw.baseUrl !== void 0)
+        result.baseUrl = parseBaseUrl(raw.baseUrl);
+      if (raw.model !== void 0) {
+        result.model = parseRequiredString(raw.model, "model", exports2.LLM_PROVIDER_LIMITS.maxModelLength);
+      }
+      if (raw.apiKey !== void 0) {
+        result.apiKey = parseOptionalNullableString(raw.apiKey, "apiKey", exports2.LLM_PROVIDER_LIMITS.maxApiKeyLength);
+      }
+      if (raw.proxyId !== void 0) {
+        result.proxyId = parseOptionalNullableString(raw.proxyId, "proxyId", 128);
+      }
+      if (raw.timeoutMs !== void 0) {
+        result.timeoutMs = parseTimeoutMs(raw.timeoutMs);
+      }
+      if (raw.maxOutputTokens !== void 0) {
+        result.maxOutputTokens = parseMaxOutputTokens(raw.maxOutputTokens);
+      }
+      if (raw.temperature !== void 0) {
+        result.temperature = parseTemperature(raw.temperature);
+      }
+      if (raw.enabled !== void 0) {
+        if (typeof raw.enabled !== "boolean") {
+          throw new LlmProviderProtocolError("enabled \u5FC5\u987B\u662F\u5E03\u5C14\u503C");
+        }
+        result.enabled = raw.enabled;
+      }
+      return result;
+    }
+  }
+});
+
+// ../shared/dist/builtin-agent.js
+var require_builtin_agent = __commonJS({
+  "../shared/dist/builtin-agent.js"(exports2) {
+    "use strict";
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.DEFAULT_BUILTIN_AGENT_ESCALATION_POLICY = exports2.DEFAULT_BUILTIN_AGENT_BUDGET = exports2.DEFAULT_BUILTIN_AGENT_TOOL_POLICY = exports2.BuiltinAgentProtocolError = exports2.BUILTIN_AGENT_LIMITS = exports2.BUILTIN_AGENT_ERROR_CODES = exports2.BUILTIN_AGENT_SCOPES = void 0;
+    exports2.validateCronExpression = validateCronExpression;
+    exports2.parseBuiltinAgentToolPolicy = parseBuiltinAgentToolPolicy;
+    exports2.parseBuiltinAgentBudget = parseBuiltinAgentBudget;
+    exports2.parseBuiltinAgentEscalationPolicy = parseBuiltinAgentEscalationPolicy;
+    exports2.parseBuiltinAgentSpecCreateInput = parseBuiltinAgentSpecCreateInput;
+    exports2.parseBuiltinAgentSpecUpdateInput = parseBuiltinAgentSpecUpdateInput;
+    exports2.parseBuiltinAgentStateSetInput = parseBuiltinAgentStateSetInput;
+    exports2.parseBuiltinAgentTriggerInput = parseBuiltinAgentTriggerInput;
+    exports2.parseBuiltinAgentSteerInput = parseBuiltinAgentSteerInput;
+    exports2.BUILTIN_AGENT_SCOPES = ["machine", "global"];
+    exports2.BUILTIN_AGENT_ERROR_CODES = {
+      INVALID_INPUT: "BUILTIN_AGENT_INVALID_INPUT",
+      NOT_FOUND: "BUILTIN_AGENT_NOT_FOUND",
+      SLUG_CONFLICT: "BUILTIN_AGENT_SLUG_CONFLICT",
+      MODEL_NOT_FOUND: "BUILTIN_AGENT_MODEL_NOT_FOUND",
+      CLIENT_UNKNOWN: "BUILTIN_AGENT_CLIENT_UNKNOWN",
+      IN_USE: "BUILTIN_AGENT_IN_USE",
+      STATE_LIMIT_EXCEEDED: "BUILTIN_AGENT_STATE_LIMIT_EXCEEDED",
+      CONCURRENCY_EXCEEDED: "BUILTIN_AGENT_CONCURRENCY_EXCEEDED"
+    };
+    exports2.BUILTIN_AGENT_LIMITS = {
+      slugPattern: /^[a-z][a-z0-9_-]{0,47}$/,
+      maxSlugLength: 48,
+      maxNameLength: 80,
+      maxDescriptionLength: 500,
+      maxSystemPromptLength: 32e3,
+      maxMcpToolPatterns: 64,
+      maxMcpToolPatternLength: 96,
+      maxStateKeys: 64,
+      maxStateKeyLength: 64,
+      stateKeyPattern: /^[a-zA-Z0-9._:-]{1,64}$/,
+      maxStateValueBytes: 16 * 1024,
+      defaultMaxSteps: 15,
+      minMaxSteps: 1,
+      maxMaxSteps: 50,
+      defaultMaxDurationSec: 300,
+      minMaxDurationSec: 10,
+      maxMaxDurationSec: 3600,
+      defaultMaxToolOutputBytes: 8192,
+      minMaxToolOutputBytes: 512,
+      maxMaxToolOutputBytes: 65536,
+      defaultMaxConsecutiveErrors: 3,
+      minMaxConsecutiveErrors: 1,
+      maxMaxConsecutiveErrors: 10,
+      defaultGlobalConcurrency: 4
+    };
+    var BuiltinAgentProtocolError = class extends Error {
+      code = exports2.BUILTIN_AGENT_ERROR_CODES.INVALID_INPUT;
+      constructor(message) {
+        super(message);
+        this.name = "BuiltinAgentProtocolError";
+      }
+    };
+    exports2.BuiltinAgentProtocolError = BuiltinAgentProtocolError;
+    exports2.DEFAULT_BUILTIN_AGENT_TOOL_POLICY = {
+      allowExec: false,
+      allowFiles: false,
+      allowFeatures: true,
+      allowNotify: false,
+      allowProposeScript: true,
+      mcpTools: []
+    };
+    exports2.DEFAULT_BUILTIN_AGENT_BUDGET = {
+      maxSteps: exports2.BUILTIN_AGENT_LIMITS.defaultMaxSteps,
+      maxDurationSec: exports2.BUILTIN_AGENT_LIMITS.defaultMaxDurationSec,
+      maxToolOutputBytes: exports2.BUILTIN_AGENT_LIMITS.defaultMaxToolOutputBytes,
+      maxConsecutiveErrors: exports2.BUILTIN_AGENT_LIMITS.defaultMaxConsecutiveErrors
+    };
+    exports2.DEFAULT_BUILTIN_AGENT_ESCALATION_POLICY = {
+      emitEventBus: true,
+      notifyChannelSlug: null,
+      escalateOnFailure: true,
+      escalateOnInputRequired: true
+    };
+    function isPlainObject(value2) {
+      return typeof value2 === "object" && value2 !== null && !Array.isArray(value2);
+    }
+    function rejectUnknownKeys(value2, allowed, context) {
+      for (const key of Object.keys(value2)) {
+        if (!allowed.includes(key)) {
+          throw new BuiltinAgentProtocolError(`${context} \u542B\u672A\u77E5\u5B57\u6BB5 ${key}`);
+        }
+      }
+    }
+    function parseRequiredString(raw, field, maxLen) {
+      if (typeof raw !== "string") {
+        throw new BuiltinAgentProtocolError(`${field} \u5FC5\u987B\u662F\u5B57\u7B26\u4E32`);
+      }
+      const trimmed = raw.trim();
+      if (!trimmed) {
+        throw new BuiltinAgentProtocolError(`${field} \u4E0D\u80FD\u4E3A\u7A7A`);
+      }
+      if (trimmed.length > maxLen) {
+        throw new BuiltinAgentProtocolError(`${field} \u4E0D\u80FD\u8D85\u8FC7 ${maxLen} \u5B57\u7B26`);
+      }
+      return trimmed;
+    }
+    function parseOptionalString(raw, field, maxLen) {
+      if (typeof raw !== "string") {
+        throw new BuiltinAgentProtocolError(`${field} \u5FC5\u987B\u662F\u5B57\u7B26\u4E32`);
+      }
+      const trimmed = raw.trim();
+      if (trimmed.length > maxLen) {
+        throw new BuiltinAgentProtocolError(`${field} \u4E0D\u80FD\u8D85\u8FC7 ${maxLen} \u5B57\u7B26`);
+      }
+      return trimmed;
+    }
+    function parseNullableId(raw, field, maxLen = 128) {
+      if (raw === void 0)
+        return void 0;
+      if (raw === null)
+        return null;
+      if (typeof raw !== "string") {
+        throw new BuiltinAgentProtocolError(`${field} \u5FC5\u987B\u662F\u5B57\u7B26\u4E32\u6216 null`);
+      }
+      const trimmed = raw.trim();
+      if (!trimmed)
+        return null;
+      if (trimmed.length > maxLen) {
+        throw new BuiltinAgentProtocolError(`${field} \u4E0D\u80FD\u8D85\u8FC7 ${maxLen} \u5B57\u7B26`);
+      }
+      return trimmed;
+    }
+    function parseSlug(raw) {
+      const slug = parseRequiredString(raw, "slug", exports2.BUILTIN_AGENT_LIMITS.maxSlugLength);
+      if (!exports2.BUILTIN_AGENT_LIMITS.slugPattern.test(slug) || slug.includes("__")) {
+        throw new BuiltinAgentProtocolError("slug \u5FC5\u987B\u4EE5\u5C0F\u5199\u5B57\u6BCD\u5F00\u5934\uFF0C\u4EC5\u542B\u5C0F\u5199\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u4E0B\u5212\u7EBF\u548C\u77ED\u6A2A\u7EBF\uFF0C\u4E14\u4E0D\u80FD\u5305\u542B '__'");
+      }
+      return slug;
+    }
+    function parseScope(raw) {
+      if (typeof raw !== "string" || !exports2.BUILTIN_AGENT_SCOPES.includes(raw)) {
+        throw new BuiltinAgentProtocolError("scope \u5FC5\u987B\u662F machine \u6216 global");
+      }
+      return raw;
+    }
+    function parseIntInRange(raw, field, min, max) {
+      if (typeof raw !== "number" || !Number.isInteger(raw) || raw < min || raw > max) {
+        throw new BuiltinAgentProtocolError(`${field} \u5FC5\u987B\u662F ${min}-${max} \u7684\u6574\u6570`);
+      }
+      return raw;
+    }
+    function validateCronExpression(raw) {
+      const trimmed = raw.trim().replace(/\s+/g, " ");
+      const parts2 = trimmed.split(" ");
+      if (parts2.length !== 5) {
+        throw new BuiltinAgentProtocolError("scheduleCron \u5FC5\u987B\u662F\u6807\u51C6 5 \u6BB5\u683C\u5F0F\uFF08\u5206 \u65F6 \u65E5 \u6708 \u5468\uFF09");
+      }
+      const ranges = [
+        [0, 59, "\u5206\u949F"],
+        [0, 23, "\u5C0F\u65F6"],
+        [1, 31, "\u65E5"],
+        [1, 12, "\u6708"],
+        [0, 7, "\u5468"]
+      ];
+      for (let i = 0; i < 5; i++) {
+        const field = parts2[i] ?? "";
+        const [min, max, label] = ranges[i];
+        const segments = field.split(",");
+        for (const seg of segments) {
+          if (!seg) {
+            throw new BuiltinAgentProtocolError(`Cron ${label}\u5B57\u6BB5\u683C\u5F0F\u65E0\u6548`);
+          }
+          const stepParts = seg.split("/");
+          if (stepParts.length > 2) {
+            throw new BuiltinAgentProtocolError(`Cron ${label}\u5B57\u6BB5\u6B65\u957F\u683C\u5F0F\u65E0\u6548`);
+          }
+          const base = stepParts[0];
+          const stepStr = stepParts[1];
+          if (stepStr !== void 0) {
+            const step = Number(stepStr);
+            if (!Number.isInteger(step) || step < 1 || step > max) {
+              throw new BuiltinAgentProtocolError(`Cron ${label}\u6B65\u957F\u8D85\u51FA\u8303\u56F4`);
+            }
+          }
+          if (base === "*")
+            continue;
+          const rangeParts = base.split("-");
+          if (rangeParts.length > 2) {
+            throw new BuiltinAgentProtocolError(`Cron ${label}\u8303\u56F4\u683C\u5F0F\u65E0\u6548`);
+          }
+          for (const numStr of rangeParts) {
+            if (!/^\d+$/.test(numStr)) {
+              throw new BuiltinAgentProtocolError(`Cron ${label}\u4EC5\u652F\u6301\u6570\u5B57\u4E0E *`);
+            }
+            const num = Number(numStr);
+            if (num < min || num > max) {
+              throw new BuiltinAgentProtocolError(`Cron ${label}\u6570\u503C\u5FC5\u987B\u5728 ${min}-${max} \u4E4B\u95F4`);
+            }
+          }
+          if (rangeParts.length === 2) {
+            const start = Number(rangeParts[0]);
+            const end = Number(rangeParts[1]);
+            if (start > end) {
+              throw new BuiltinAgentProtocolError(`Cron ${label}\u8D77\u59CB\u503C\u4E0D\u80FD\u5927\u4E8E\u7ED3\u675F\u503C`);
+            }
+          }
+        }
+      }
+      return trimmed;
+    }
+    function parseBuiltinAgentToolPolicy(raw, base = exports2.DEFAULT_BUILTIN_AGENT_TOOL_POLICY) {
+      if (!isPlainObject(raw)) {
+        throw new BuiltinAgentProtocolError("toolPolicy \u5FC5\u987B\u662F\u5BF9\u8C61");
+      }
+      rejectUnknownKeys(raw, [
+        "allowExec",
+        "allowFiles",
+        "allowFeatures",
+        "allowNotify",
+        "allowProposeScript",
+        "mcpTools"
+      ], "toolPolicy");
+      const next = { ...base, mcpTools: [...base.mcpTools] };
+      for (const flag of [
+        "allowExec",
+        "allowFiles",
+        "allowFeatures",
+        "allowNotify",
+        "allowProposeScript"
+      ]) {
+        if (raw[flag] !== void 0) {
+          if (typeof raw[flag] !== "boolean") {
+            throw new BuiltinAgentProtocolError(`toolPolicy.${flag} \u5FC5\u987B\u662F\u5E03\u5C14\u503C`);
+          }
+          next[flag] = raw[flag];
+        }
+      }
+      if (raw.mcpTools !== void 0) {
+        if (!Array.isArray(raw.mcpTools) || raw.mcpTools.length > exports2.BUILTIN_AGENT_LIMITS.maxMcpToolPatterns) {
+          throw new BuiltinAgentProtocolError(`toolPolicy.mcpTools \u5FC5\u987B\u662F\u4E0D\u8D85\u8FC7 ${exports2.BUILTIN_AGENT_LIMITS.maxMcpToolPatterns} \u9879\u7684\u6570\u7EC4`);
+        }
+        const patterns = [];
+        for (const item of raw.mcpTools) {
+          const pattern = parseRequiredString(item, "toolPolicy.mcpTools[]", exports2.BUILTIN_AGENT_LIMITS.maxMcpToolPatternLength);
+          if (!patterns.includes(pattern))
+            patterns.push(pattern);
+        }
+        next.mcpTools = patterns;
+      }
+      return next;
+    }
+    function parseBuiltinAgentBudget(raw, base = exports2.DEFAULT_BUILTIN_AGENT_BUDGET) {
+      if (!isPlainObject(raw)) {
+        throw new BuiltinAgentProtocolError("budget \u5FC5\u987B\u662F\u5BF9\u8C61");
+      }
+      rejectUnknownKeys(raw, [
+        "maxSteps",
+        "maxDurationSec",
+        "maxToolOutputBytes",
+        "maxConsecutiveErrors"
+      ], "budget");
+      return {
+        maxSteps: raw.maxSteps === void 0 ? base.maxSteps : parseIntInRange(raw.maxSteps, "budget.maxSteps", exports2.BUILTIN_AGENT_LIMITS.minMaxSteps, exports2.BUILTIN_AGENT_LIMITS.maxMaxSteps),
+        maxDurationSec: raw.maxDurationSec === void 0 ? base.maxDurationSec : parseIntInRange(raw.maxDurationSec, "budget.maxDurationSec", exports2.BUILTIN_AGENT_LIMITS.minMaxDurationSec, exports2.BUILTIN_AGENT_LIMITS.maxMaxDurationSec),
+        maxToolOutputBytes: raw.maxToolOutputBytes === void 0 ? base.maxToolOutputBytes : parseIntInRange(raw.maxToolOutputBytes, "budget.maxToolOutputBytes", exports2.BUILTIN_AGENT_LIMITS.minMaxToolOutputBytes, exports2.BUILTIN_AGENT_LIMITS.maxMaxToolOutputBytes),
+        maxConsecutiveErrors: raw.maxConsecutiveErrors === void 0 ? base.maxConsecutiveErrors : parseIntInRange(raw.maxConsecutiveErrors, "budget.maxConsecutiveErrors", exports2.BUILTIN_AGENT_LIMITS.minMaxConsecutiveErrors, exports2.BUILTIN_AGENT_LIMITS.maxMaxConsecutiveErrors)
+      };
+    }
+    function parseBuiltinAgentEscalationPolicy(raw, base = exports2.DEFAULT_BUILTIN_AGENT_ESCALATION_POLICY) {
+      if (!isPlainObject(raw)) {
+        throw new BuiltinAgentProtocolError("escalationPolicy \u5FC5\u987B\u662F\u5BF9\u8C61");
+      }
+      rejectUnknownKeys(raw, [
+        "emitEventBus",
+        "notifyChannelSlug",
+        "escalateOnFailure",
+        "escalateOnInputRequired"
+      ], "escalationPolicy");
+      const next = { ...base };
+      for (const flag of [
+        "emitEventBus",
+        "escalateOnFailure",
+        "escalateOnInputRequired"
+      ]) {
+        if (raw[flag] !== void 0) {
+          if (typeof raw[flag] !== "boolean") {
+            throw new BuiltinAgentProtocolError(`escalationPolicy.${flag} \u5FC5\u987B\u662F\u5E03\u5C14\u503C`);
+          }
+          next[flag] = raw[flag];
+        }
+      }
+      if (raw.notifyChannelSlug !== void 0) {
+        next.notifyChannelSlug = parseNullableId(raw.notifyChannelSlug, "escalationPolicy.notifyChannelSlug", 32) ?? null;
+      }
+      return next;
+    }
+    var CREATE_ALLOWED = [
+      "slug",
+      "name",
+      "description",
+      "scope",
+      "targetClientId",
+      "scriptRunnerClientId",
+      "modelProfileId",
+      "fallbackModelProfileId",
+      "systemPrompt",
+      "toolPolicy",
+      "budget",
+      "escalationPolicy",
+      "scheduleCron",
+      "scheduleEnabled",
+      "enabled"
+    ];
+    var UPDATE_ALLOWED = [
+      "name",
+      "description",
+      "scope",
+      "targetClientId",
+      "scriptRunnerClientId",
+      "modelProfileId",
+      "fallbackModelProfileId",
+      "systemPrompt",
+      "toolPolicy",
+      "budget",
+      "escalationPolicy",
+      "scheduleCron",
+      "scheduleEnabled",
+      "enabled"
+    ];
+    function parseBuiltinAgentSpecCreateInput(raw) {
+      if (!isPlainObject(raw)) {
+        throw new BuiltinAgentProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61");
+      }
+      rejectUnknownKeys(raw, CREATE_ALLOWED, "builtinAgent.create");
+      const scope = raw.scope === void 0 ? "machine" : parseScope(raw.scope);
+      const targetClientId = parseNullableId(raw.targetClientId, "targetClientId");
+      if (scope === "machine" && !targetClientId) {
+        throw new BuiltinAgentProtocolError("machine \u4F5C\u7528\u57DF\u7684\u7279\u5316\u5B50 Agent \u5FC5\u987B\u6307\u5B9A targetClientId");
+      }
+      const scheduleCronRaw = parseNullableId(raw.scheduleCron, "scheduleCron", 64);
+      const scheduleCron = scheduleCronRaw && scheduleCronRaw !== null ? validateCronExpression(scheduleCronRaw) : scheduleCronRaw;
+      const scheduleEnabled = raw.scheduleEnabled === void 0 ? false : Boolean(raw.scheduleEnabled);
+      if (raw.scheduleEnabled !== void 0 && typeof raw.scheduleEnabled !== "boolean") {
+        throw new BuiltinAgentProtocolError("scheduleEnabled \u5FC5\u987B\u662F\u5E03\u5C14\u503C");
+      }
+      if (scheduleEnabled && !scheduleCron) {
+        throw new BuiltinAgentProtocolError("\u5F00\u542F\u5B9A\u65F6\u8C03\u5EA6\u65F6\u5FC5\u987B\u63D0\u4F9B\u6709\u6548 scheduleCron");
+      }
+      const result = {
+        slug: parseSlug(raw.slug),
+        name: parseRequiredString(raw.name, "name", exports2.BUILTIN_AGENT_LIMITS.maxNameLength),
+        scope,
+        modelProfileId: parseRequiredString(raw.modelProfileId, "modelProfileId", 128)
+      };
+      if (raw.description !== void 0) {
+        result.description = parseOptionalString(raw.description, "description", exports2.BUILTIN_AGENT_LIMITS.maxDescriptionLength);
+      }
+      if (targetClientId !== void 0)
+        result.targetClientId = targetClientId;
+      if (raw.scriptRunnerClientId !== void 0) {
+        result.scriptRunnerClientId = parseNullableId(raw.scriptRunnerClientId, "scriptRunnerClientId");
+      }
+      if (raw.fallbackModelProfileId !== void 0) {
+        result.fallbackModelProfileId = parseNullableId(raw.fallbackModelProfileId, "fallbackModelProfileId");
+      }
+      if (raw.systemPrompt !== void 0) {
+        result.systemPrompt = parseOptionalString(raw.systemPrompt, "systemPrompt", exports2.BUILTIN_AGENT_LIMITS.maxSystemPromptLength);
+      }
+      if (raw.toolPolicy !== void 0) {
+        result.toolPolicy = parseBuiltinAgentToolPolicy(raw.toolPolicy);
+      }
+      if (raw.budget !== void 0) {
+        result.budget = parseBuiltinAgentBudget(raw.budget);
+      }
+      if (raw.escalationPolicy !== void 0) {
+        result.escalationPolicy = parseBuiltinAgentEscalationPolicy(raw.escalationPolicy);
+      }
+      if (scheduleCron !== void 0)
+        result.scheduleCron = scheduleCron;
+      if (raw.scheduleEnabled !== void 0)
+        result.scheduleEnabled = scheduleEnabled;
+      if (raw.enabled !== void 0) {
+        if (typeof raw.enabled !== "boolean") {
+          throw new BuiltinAgentProtocolError("enabled \u5FC5\u987B\u662F\u5E03\u5C14\u503C");
+        }
+        result.enabled = raw.enabled;
+      }
+      return result;
+    }
+    function parseBuiltinAgentSpecUpdateInput(raw) {
+      if (!isPlainObject(raw)) {
+        throw new BuiltinAgentProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61");
+      }
+      rejectUnknownKeys(raw, UPDATE_ALLOWED, "builtinAgent.update");
+      if (Object.keys(raw).length === 0) {
+        throw new BuiltinAgentProtocolError("\u66F4\u65B0\u5B57\u6BB5\u4E0D\u80FD\u4E3A\u7A7A");
+      }
+      const result = {};
+      if (raw.name !== void 0) {
+        result.name = parseRequiredString(raw.name, "name", exports2.BUILTIN_AGENT_LIMITS.maxNameLength);
+      }
+      if (raw.description !== void 0) {
+        result.description = parseOptionalString(raw.description, "description", exports2.BUILTIN_AGENT_LIMITS.maxDescriptionLength);
+      }
+      if (raw.scope !== void 0)
+        result.scope = parseScope(raw.scope);
+      if (raw.targetClientId !== void 0) {
+        result.targetClientId = parseNullableId(raw.targetClientId, "targetClientId");
+      }
+      if (raw.scriptRunnerClientId !== void 0) {
+        result.scriptRunnerClientId = parseNullableId(raw.scriptRunnerClientId, "scriptRunnerClientId");
+      }
+      if (raw.modelProfileId !== void 0) {
+        result.modelProfileId = parseRequiredString(raw.modelProfileId, "modelProfileId", 128);
+      }
+      if (raw.fallbackModelProfileId !== void 0) {
+        result.fallbackModelProfileId = parseNullableId(raw.fallbackModelProfileId, "fallbackModelProfileId");
+      }
+      if (raw.systemPrompt !== void 0) {
+        result.systemPrompt = parseOptionalString(raw.systemPrompt, "systemPrompt", exports2.BUILTIN_AGENT_LIMITS.maxSystemPromptLength);
+      }
+      if (raw.toolPolicy !== void 0) {
+        result.toolPolicy = parseBuiltinAgentToolPolicy(raw.toolPolicy);
+      }
+      if (raw.budget !== void 0) {
+        result.budget = parseBuiltinAgentBudget(raw.budget);
+      }
+      if (raw.escalationPolicy !== void 0) {
+        result.escalationPolicy = parseBuiltinAgentEscalationPolicy(raw.escalationPolicy);
+      }
+      if (raw.scheduleCron !== void 0) {
+        const c = parseNullableId(raw.scheduleCron, "scheduleCron", 64);
+        result.scheduleCron = c ? validateCronExpression(c) : null;
+      }
+      if (raw.scheduleEnabled !== void 0) {
+        if (typeof raw.scheduleEnabled !== "boolean") {
+          throw new BuiltinAgentProtocolError("scheduleEnabled \u5FC5\u987B\u662F\u5E03\u5C14\u503C");
+        }
+        result.scheduleEnabled = raw.scheduleEnabled;
+      }
+      if (raw.enabled !== void 0) {
+        if (typeof raw.enabled !== "boolean") {
+          throw new BuiltinAgentProtocolError("enabled \u5FC5\u987B\u662F\u5E03\u5C14\u503C");
+        }
+        result.enabled = raw.enabled;
+      }
+      return result;
+    }
+    function parseBuiltinAgentStateSetInput(raw) {
+      if (!isPlainObject(raw)) {
+        throw new BuiltinAgentProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61");
+      }
+      rejectUnknownKeys(raw, ["key", "value"], "builtinAgentState.set");
+      const key = parseRequiredString(raw.key, "key", exports2.BUILTIN_AGENT_LIMITS.maxStateKeyLength);
+      if (!exports2.BUILTIN_AGENT_LIMITS.stateKeyPattern.test(key)) {
+        throw new BuiltinAgentProtocolError("state key \u4EC5\u5141\u8BB8\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u70B9\u3001\u4E0B\u5212\u7EBF\u3001\u5192\u53F7\u548C\u77ED\u6A2A\u7EBF");
+      }
+      if (raw.value === void 0) {
+        throw new BuiltinAgentProtocolError("value \u4E0D\u80FD\u4E3A\u7A7A");
+      }
+      let encoded;
+      try {
+        encoded = JSON.stringify(raw.value);
+      } catch {
+        throw new BuiltinAgentProtocolError("value \u5FC5\u987B\u53EF JSON \u5E8F\u5217\u5316");
+      }
+      if (new TextEncoder().encode(encoded).byteLength > exports2.BUILTIN_AGENT_LIMITS.maxStateValueBytes) {
+        throw new BuiltinAgentProtocolError(`state value \u8D85\u8FC7 ${exports2.BUILTIN_AGENT_LIMITS.maxStateValueBytes} \u5B57\u8282\u4E0A\u9650`);
+      }
+      return { key, value: raw.value };
+    }
+    function parseBuiltinAgentTriggerInput(raw) {
+      if (raw === void 0 || raw === null)
+        return {};
+      if (!isPlainObject(raw)) {
+        throw new BuiltinAgentProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61");
+      }
+      rejectUnknownKeys(raw, ["message", "intent", "contextId"], "builtinAgent.trigger");
+      const result = {};
+      if (raw.message !== void 0) {
+        result.message = parseRequiredString(raw.message, "message", 16e3);
+      }
+      if (raw.intent !== void 0) {
+        result.intent = parseRequiredString(raw.intent, "intent", 4096);
+      }
+      if (raw.contextId !== void 0) {
+        result.contextId = parseRequiredString(raw.contextId, "contextId", 128);
+      }
+      return result;
+    }
+    function parseBuiltinAgentSteerInput(raw) {
+      if (!isPlainObject(raw)) {
+        throw new BuiltinAgentProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61");
+      }
+      rejectUnknownKeys(raw, ["message"], "builtinAgent.steer");
+      return {
+        message: parseRequiredString(raw.message, "message", 16e3)
+      };
+    }
+  }
+});
+
+// ../shared/dist/solidified-script.js
+var require_solidified_script = __commonJS({
+  "../shared/dist/solidified-script.js"(exports2) {
+    "use strict";
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.SolidifiedScriptProtocolError = exports2.SOLIDIFIED_SCRIPT_LIMITS = exports2.SOLIDIFIED_SCRIPT_ERROR_CODES = exports2.SOLIDIFIED_VERIFY_STATUSES = exports2.SOLIDIFIED_SCRIPT_STATUSES = exports2.SOLIDIFIED_SCRIPT_RUNTIMES = void 0;
+    exports2.parseSolidifiedScriptProposeInput = parseSolidifiedScriptProposeInput;
+    exports2.parseSolidifiedScriptVerifyInput = parseSolidifiedScriptVerifyInput;
+    exports2.parseSolidifiedScriptApproveInput = parseSolidifiedScriptApproveInput;
+    exports2.parseSolidifiedScriptRollbackInput = parseSolidifiedScriptRollbackInput;
+    exports2.parseSolidifiedScriptRunInput = parseSolidifiedScriptRunInput;
+    exports2.SOLIDIFIED_SCRIPT_RUNTIMES = [
+      "python3",
+      "node",
+      "bash",
+      "powershell"
+    ];
+    exports2.SOLIDIFIED_SCRIPT_STATUSES = [
+      "draft",
+      "active",
+      "deprecated"
+    ];
+    exports2.SOLIDIFIED_VERIFY_STATUSES = [
+      "unverified",
+      "passed",
+      "failed"
+    ];
+    exports2.SOLIDIFIED_SCRIPT_ERROR_CODES = {
+      INVALID_INPUT: "SOLIDIFIED_SCRIPT_INVALID_INPUT",
+      NOT_FOUND: "SOLIDIFIED_SCRIPT_NOT_FOUND",
+      VERSION_NOT_FOUND: "SOLIDIFIED_SCRIPT_VERSION_NOT_FOUND",
+      AGENT_NOT_FOUND: "SOLIDIFIED_SCRIPT_AGENT_NOT_FOUND",
+      CLIENT_UNKNOWN: "SOLIDIFIED_SCRIPT_CLIENT_UNKNOWN",
+      CLIENT_OFFLINE: "SOLIDIFIED_SCRIPT_CLIENT_OFFLINE",
+      VERIFY_REQUIRED: "SOLIDIFIED_SCRIPT_VERIFY_REQUIRED",
+      NOT_ACTIVE: "SOLIDIFIED_SCRIPT_NOT_ACTIVE",
+      EXECUTION_FAILED: "SOLIDIFIED_SCRIPT_EXECUTION_FAILED"
+    };
+    exports2.SOLIDIFIED_SCRIPT_LIMITS = {
+      slugPattern: /^[a-z][a-z0-9_-]{0,47}$/,
+      maxSlugLength: 48,
+      maxNameLength: 80,
+      maxSummaryLength: 500,
+      maxChangeNoteLength: 500,
+      maxOutputHintLength: 1e3,
+      maxSourceBytes: 64 * 1024,
+      maxArgsJsonBytes: 16 * 1024,
+      maxEvidenceLength: 2048,
+      maxTimeoutSec: 300,
+      defaultTimeoutSec: 60
+    };
+    var SolidifiedScriptProtocolError = class extends Error {
+      code = exports2.SOLIDIFIED_SCRIPT_ERROR_CODES.INVALID_INPUT;
+      constructor(message) {
+        super(message);
+        this.name = "SolidifiedScriptProtocolError";
+      }
+    };
+    exports2.SolidifiedScriptProtocolError = SolidifiedScriptProtocolError;
+    function isPlainObject(value2) {
+      return typeof value2 === "object" && value2 !== null && !Array.isArray(value2);
+    }
+    function rejectUnknownKeys(value2, allowed, context) {
+      for (const key of Object.keys(value2)) {
+        if (!allowed.includes(key)) {
+          throw new SolidifiedScriptProtocolError(`${context} \u542B\u672A\u77E5\u5B57\u6BB5 ${key}`);
+        }
+      }
+    }
+    function parseRequiredString(raw, field, maxLen) {
+      if (typeof raw !== "string") {
+        throw new SolidifiedScriptProtocolError(`${field} \u5FC5\u987B\u662F\u5B57\u7B26\u4E32`);
+      }
+      const trimmed = raw.trim();
+      if (!trimmed) {
+        throw new SolidifiedScriptProtocolError(`${field} \u4E0D\u80FD\u4E3A\u7A7A`);
+      }
+      if (trimmed.length > maxLen) {
+        throw new SolidifiedScriptProtocolError(`${field} \u4E0D\u80FD\u8D85\u8FC7 ${maxLen} \u5B57\u7B26`);
+      }
+      return trimmed;
+    }
+    function parseOptionalString(raw, field, maxLen) {
+      if (typeof raw !== "string") {
+        throw new SolidifiedScriptProtocolError(`${field} \u5FC5\u987B\u662F\u5B57\u7B26\u4E32`);
+      }
+      const trimmed = raw.trim();
+      if (trimmed.length > maxLen) {
+        throw new SolidifiedScriptProtocolError(`${field} \u4E0D\u80FD\u8D85\u8FC7 ${maxLen} \u5B57\u7B26`);
+      }
+      return trimmed;
+    }
+    function parseSlug(raw) {
+      const slug = parseRequiredString(raw, "slug", exports2.SOLIDIFIED_SCRIPT_LIMITS.maxSlugLength);
+      if (!exports2.SOLIDIFIED_SCRIPT_LIMITS.slugPattern.test(slug) || slug.includes("__")) {
+        throw new SolidifiedScriptProtocolError("slug \u5FC5\u987B\u4EE5\u5C0F\u5199\u5B57\u6BCD\u5F00\u5934\uFF0C\u4EC5\u542B\u5C0F\u5199\u5B57\u6BCD\u3001\u6570\u5B57\u3001\u4E0B\u5212\u7EBF\u548C\u77ED\u6A2A\u7EBF\uFF0C\u4E14\u4E0D\u80FD\u5305\u542B '__'");
+      }
+      return slug;
+    }
+    function parseRuntime(raw) {
+      if (typeof raw !== "string" || !exports2.SOLIDIFIED_SCRIPT_RUNTIMES.includes(raw)) {
+        throw new SolidifiedScriptProtocolError(`runtime \u5FC5\u987B\u662F ${exports2.SOLIDIFIED_SCRIPT_RUNTIMES.join(" / ")} \u4E4B\u4E00`);
+      }
+      return raw;
+    }
+    function parseJsonObject(raw, field, maxBytes) {
+      if (!isPlainObject(raw)) {
+        throw new SolidifiedScriptProtocolError(`${field} \u5FC5\u987B\u662F JSON \u5BF9\u8C61`);
+      }
+      let encoded;
+      try {
+        encoded = JSON.stringify(raw);
+      } catch {
+        throw new SolidifiedScriptProtocolError(`${field} \u5FC5\u987B\u53EF JSON \u5E8F\u5217\u5316`);
+      }
+      if (new TextEncoder().encode(encoded).byteLength > maxBytes) {
+        throw new SolidifiedScriptProtocolError(`${field} \u8D85\u8FC7 ${maxBytes} \u5B57\u8282\u4E0A\u9650`);
+      }
+      return raw;
+    }
+    function parseTimeoutSeconds2(raw) {
+      if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1 || raw > exports2.SOLIDIFIED_SCRIPT_LIMITS.maxTimeoutSec) {
+        throw new SolidifiedScriptProtocolError(`timeoutSeconds \u5FC5\u987B\u662F 1-${exports2.SOLIDIFIED_SCRIPT_LIMITS.maxTimeoutSec} \u7684\u6574\u6570`);
+      }
+      return raw;
+    }
+    function parseVersionNumber(raw, field) {
+      if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1) {
+        throw new SolidifiedScriptProtocolError(`${field} \u5FC5\u987B\u662F >= 1 \u7684\u6574\u6570`);
+      }
+      return raw;
+    }
+    var PROPOSE_ALLOWED = [
+      "agentSpecId",
+      "slug",
+      "name",
+      "summary",
+      "runnerClientId",
+      "runtime",
+      "sourceCode",
+      "inputSchema",
+      "outputHint",
+      "verifyArgs",
+      "sourceTaskId",
+      "changeNote",
+      "autoVerify"
+    ];
+    function parseSolidifiedScriptProposeInput(raw) {
+      if (!isPlainObject(raw)) {
+        throw new SolidifiedScriptProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61");
+      }
+      rejectUnknownKeys(raw, PROPOSE_ALLOWED, "solidifiedScript.propose");
+      if (typeof raw.sourceCode !== "string" || raw.sourceCode.trim().length === 0) {
+        throw new SolidifiedScriptProtocolError("sourceCode \u4E0D\u80FD\u4E3A\u7A7A");
+      }
+      if (new TextEncoder().encode(raw.sourceCode).byteLength > exports2.SOLIDIFIED_SCRIPT_LIMITS.maxSourceBytes) {
+        throw new SolidifiedScriptProtocolError(`sourceCode \u8D85\u8FC7 ${exports2.SOLIDIFIED_SCRIPT_LIMITS.maxSourceBytes} \u5B57\u8282\u4E0A\u9650`);
+      }
+      const result = {
+        agentSpecId: parseRequiredString(raw.agentSpecId, "agentSpecId", 128),
+        slug: parseSlug(raw.slug),
+        name: parseRequiredString(raw.name, "name", exports2.SOLIDIFIED_SCRIPT_LIMITS.maxNameLength),
+        runtime: parseRuntime(raw.runtime),
+        sourceCode: raw.sourceCode
+      };
+      if (raw.summary !== void 0) {
+        result.summary = parseOptionalString(raw.summary, "summary", exports2.SOLIDIFIED_SCRIPT_LIMITS.maxSummaryLength);
+      }
+      if (raw.runnerClientId !== void 0) {
+        result.runnerClientId = parseRequiredString(raw.runnerClientId, "runnerClientId", 128);
+      }
+      if (raw.inputSchema !== void 0) {
+        result.inputSchema = parseJsonObject(raw.inputSchema, "inputSchema", exports2.SOLIDIFIED_SCRIPT_LIMITS.maxArgsJsonBytes);
+      }
+      if (raw.outputHint !== void 0) {
+        result.outputHint = parseOptionalString(raw.outputHint, "outputHint", exports2.SOLIDIFIED_SCRIPT_LIMITS.maxOutputHintLength);
+      }
+      if (raw.verifyArgs !== void 0) {
+        result.verifyArgs = parseJsonObject(raw.verifyArgs, "verifyArgs", exports2.SOLIDIFIED_SCRIPT_LIMITS.maxArgsJsonBytes);
+      }
+      if (raw.sourceTaskId !== void 0) {
+        result.sourceTaskId = raw.sourceTaskId === null ? null : parseRequiredString(raw.sourceTaskId, "sourceTaskId", 128);
+      }
+      if (raw.changeNote !== void 0) {
+        result.changeNote = parseOptionalString(raw.changeNote, "changeNote", exports2.SOLIDIFIED_SCRIPT_LIMITS.maxChangeNoteLength);
+      }
+      if (raw.autoVerify !== void 0) {
+        if (typeof raw.autoVerify !== "boolean") {
+          throw new SolidifiedScriptProtocolError("autoVerify \u5FC5\u987B\u662F\u5E03\u5C14\u503C");
+        }
+        result.autoVerify = raw.autoVerify;
+      }
+      return result;
+    }
+    function parseSolidifiedScriptVerifyInput(raw) {
+      if (raw === void 0 || raw === null)
+        return {};
+      if (!isPlainObject(raw)) {
+        throw new SolidifiedScriptProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61");
+      }
+      rejectUnknownKeys(raw, ["version", "args", "timeoutSeconds"], "solidifiedScript.verify");
+      const result = {};
+      if (raw.version !== void 0) {
+        result.version = parseVersionNumber(raw.version, "version");
+      }
+      if (raw.args !== void 0) {
+        result.args = parseJsonObject(raw.args, "args", exports2.SOLIDIFIED_SCRIPT_LIMITS.maxArgsJsonBytes);
+      }
+      if (raw.timeoutSeconds !== void 0) {
+        result.timeoutSeconds = parseTimeoutSeconds2(raw.timeoutSeconds);
+      }
+      return result;
+    }
+    function parseSolidifiedScriptApproveInput(raw) {
+      if (raw === void 0 || raw === null)
+        return {};
+      if (!isPlainObject(raw)) {
+        throw new SolidifiedScriptProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61");
+      }
+      rejectUnknownKeys(raw, ["version"], "solidifiedScript.approve");
+      const result = {};
+      if (raw.version !== void 0) {
+        result.version = parseVersionNumber(raw.version, "version");
+      }
+      return result;
+    }
+    function parseSolidifiedScriptRollbackInput(raw) {
+      if (!isPlainObject(raw)) {
+        throw new SolidifiedScriptProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61");
+      }
+      rejectUnknownKeys(raw, ["targetVersion"], "solidifiedScript.rollback");
+      return {
+        targetVersion: parseVersionNumber(raw.targetVersion, "targetVersion")
+      };
+    }
+    function parseSolidifiedScriptRunInput(raw) {
+      if (raw === void 0 || raw === null)
+        return {};
+      if (!isPlainObject(raw)) {
+        throw new SolidifiedScriptProtocolError("\u8BF7\u6C42\u4F53\u5FC5\u987B\u662F\u5BF9\u8C61");
+      }
+      rejectUnknownKeys(raw, ["args", "timeoutSeconds"], "solidifiedScript.run");
+      const result = {};
+      if (raw.args !== void 0) {
+        result.args = parseJsonObject(raw.args, "args", exports2.SOLIDIFIED_SCRIPT_LIMITS.maxArgsJsonBytes);
+      }
+      if (raw.timeoutSeconds !== void 0) {
+        result.timeoutSeconds = parseTimeoutSeconds2(raw.timeoutSeconds);
+      }
+      return result;
+    }
+  }
+});
+
 // ../shared/dist/index.js
 var require_dist = __commonJS({
   "../shared/dist/index.js"(exports2) {
@@ -9511,6 +10530,9 @@ var require_dist = __commonJS({
     __exportStar(require_vcp_hook_core(), exports2);
     __exportStar(require_event_bus(), exports2);
     __exportStar(require_notification(), exports2);
+    __exportStar(require_llm_provider(), exports2);
+    __exportStar(require_builtin_agent(), exports2);
+    __exportStar(require_solidified_script(), exports2);
   }
 });
 
@@ -10642,6 +11664,98 @@ var init_studio_config = __esm({
   }
 });
 
+// ../sdk/dist/llm-providers.js
+function createLlmProvidersApi(client) {
+  return {
+    list: (options, signal) => {
+      const params = new URLSearchParams();
+      if (options?.page)
+        params.set("page", String(options.page));
+      if (options?.pageSize)
+        params.set("pageSize", String(options.pageSize));
+      if (options?.tier)
+        params.set("tier", options.tier);
+      const qs = params.toString();
+      return client.request("GET", `/api/llm-providers${qs ? `?${qs}` : ""}`, void 0, signal);
+    },
+    get: (idOrSlug, signal) => client.request("GET", `/api/llm-providers/${encodeURIComponent(idOrSlug)}`, void 0, signal),
+    create: (input, signal) => client.request("POST", "/api/llm-providers", input, signal),
+    update: (idOrSlug, input, signal) => client.request("PATCH", `/api/llm-providers/${encodeURIComponent(idOrSlug)}`, input, signal),
+    delete: (idOrSlug, signal) => client.request("DELETE", `/api/llm-providers/${encodeURIComponent(idOrSlug)}`, void 0, signal),
+    test: (idOrSlug, signal) => client.request("POST", `/api/llm-providers/${encodeURIComponent(idOrSlug)}/test`, {}, signal)
+  };
+}
+var init_llm_providers = __esm({
+  "../sdk/dist/llm-providers.js"() {
+    "use strict";
+  }
+});
+
+// ../sdk/dist/builtin-agents.js
+function createBuiltinAgentsApi(client) {
+  return {
+    list: (options, signal) => {
+      const params = new URLSearchParams();
+      if (options?.page)
+        params.set("page", String(options.page));
+      if (options?.pageSize)
+        params.set("pageSize", String(options.pageSize));
+      if (options?.scope)
+        params.set("scope", options.scope);
+      const qs = params.toString();
+      return client.request("GET", `/api/builtin-agents${qs ? `?${qs}` : ""}`, void 0, signal);
+    },
+    get: (idOrSlug, signal) => client.request("GET", `/api/builtin-agents/${encodeURIComponent(idOrSlug)}`, void 0, signal),
+    create: (input, signal) => client.request("POST", "/api/builtin-agents", input, signal),
+    update: (idOrSlug, input, signal) => client.request("PATCH", `/api/builtin-agents/${encodeURIComponent(idOrSlug)}`, input, signal),
+    delete: (idOrSlug, signal) => client.request("DELETE", `/api/builtin-agents/${encodeURIComponent(idOrSlug)}`, void 0, signal),
+    listStates: (idOrSlug, signal) => client.request("GET", `/api/builtin-agents/${encodeURIComponent(idOrSlug)}/state`, void 0, signal),
+    setState: (idOrSlug, input, signal) => client.request("PUT", `/api/builtin-agents/${encodeURIComponent(idOrSlug)}/state`, input, signal),
+    deleteState: (idOrSlug, key, signal) => client.request("DELETE", `/api/builtin-agents/${encodeURIComponent(idOrSlug)}/state/${encodeURIComponent(key)}`, void 0, signal),
+    trigger: (idOrSlug, input, signal) => client.request("POST", `/api/builtin-agents/${encodeURIComponent(idOrSlug)}/trigger`, input ?? {}, signal),
+    steerTask: (taskId, input, signal) => client.request("POST", `/api/builtin-agents/tasks/${encodeURIComponent(taskId)}/steer`, input, signal)
+  };
+}
+var init_builtin_agents = __esm({
+  "../sdk/dist/builtin-agents.js"() {
+    "use strict";
+  }
+});
+
+// ../sdk/dist/solidified-scripts.js
+function createSolidifiedScriptsApi(client) {
+  return {
+    list: (options, signal) => {
+      const params = new URLSearchParams();
+      if (options?.agentSpecId)
+        params.set("agentSpecId", options.agentSpecId);
+      if (options?.status)
+        params.set("status", options.status);
+      if (options?.runnerClientId) {
+        params.set("runnerClientId", options.runnerClientId);
+      }
+      if (options?.page)
+        params.set("page", String(options.page));
+      if (options?.pageSize)
+        params.set("pageSize", String(options.pageSize));
+      const qs = params.toString();
+      return client.request("GET", `/api/solidified-scripts${qs ? `?${qs}` : ""}`, void 0, signal);
+    },
+    get: (id, signal) => client.request("GET", `/api/solidified-scripts/${encodeURIComponent(id)}`, void 0, signal),
+    propose: (input, signal) => client.request("POST", "/api/solidified-scripts", input, signal),
+    verify: (id, input, signal) => client.request("POST", `/api/solidified-scripts/${encodeURIComponent(id)}/verify`, input ?? {}, signal),
+    approve: (id, input, signal) => client.request("POST", `/api/solidified-scripts/${encodeURIComponent(id)}/approve`, input ?? {}, signal),
+    rollback: (id, input, signal) => client.request("POST", `/api/solidified-scripts/${encodeURIComponent(id)}/rollback`, input, signal),
+    deprecate: (id, signal) => client.request("POST", `/api/solidified-scripts/${encodeURIComponent(id)}/deprecate`, {}, signal),
+    run: (id, input, signal) => client.request("POST", `/api/solidified-scripts/${encodeURIComponent(id)}/run`, input ?? {}, signal)
+  };
+}
+var init_solidified_scripts = __esm({
+  "../sdk/dist/solidified-scripts.js"() {
+    "use strict";
+  }
+});
+
 // ../sdk/dist/client.js
 function throwNormalizedApiError(response, parsed) {
   const details = isRecord2(parsed) ? parsed : void 0;
@@ -10686,6 +11800,9 @@ var init_client = __esm({
     init_event_bus();
     init_notifications();
     init_studio_config();
+    init_llm_providers();
+    init_builtin_agents();
+    init_solidified_scripts();
     VcpDeckApiError = class extends Error {
       status;
       code;
@@ -10738,6 +11855,12 @@ var init_client = __esm({
       notifications;
       /** 跨宿主 Agent Studio 插件统一配置中心（ADR-0087）。 */
       studioConfig;
+      /** LLM 模型分级池（ADR-0089）。 */
+      llmProviders;
+      /** 内置特化子 Agent（ADR-0089）。 */
+      builtinAgents;
+      /** 纠错脚本固化沉淀（ADR-0089）。 */
+      solidifiedScripts;
       /** Remote Dev Session（ADR-0058）。 */
       health = {
         get: (signal) => this.request("GET", "/api/health", void 0, signal)
@@ -10770,6 +11893,9 @@ var init_client = __esm({
         this.eventBus = createEventBusApi(this);
         this.notifications = createNotificationsApi(this);
         this.studioConfig = createStudioConfigApi(this);
+        this.llmProviders = createLlmProvidersApi(this);
+        this.builtinAgents = createBuiltinAgentsApi(this);
+        this.solidifiedScripts = createSolidifiedScriptsApi(this);
       }
       /** 当前客户端绑定的 VCPDeck Server Origin（规范化无尾斜杠）。 */
       get serverOrigin() {
@@ -10858,6 +11984,9 @@ var init_dist = __esm({
     init_vcp_bridge();
     init_event_bus();
     init_notifications();
+    init_llm_providers();
+    init_builtin_agents();
+    init_solidified_scripts();
   }
 });
 
@@ -22036,7 +23165,7 @@ async function runList4(argv, context, log) {
     agent: agent.agentId,
     name: agent.name,
     adapter: agent.adapter,
-    client: agent.clientId,
+    client: agent.clientId ?? "global",
     enabled: String(agent.enabled)
   }));
   log(formatTable3(rows, ["agent", "name", "adapter", "client", "enabled"]));

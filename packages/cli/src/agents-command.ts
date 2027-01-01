@@ -80,7 +80,7 @@ async function runList(
 		agent: agent.agentId,
 		name: agent.name,
 		adapter: agent.adapter,
-		client: agent.clientId,
+		client: agent.clientId ?? "global",
 		enabled: String(agent.enabled),
 	}));
 	log(formatTable(rows, ["agent", "name", "adapter", "client", "enabled"]));

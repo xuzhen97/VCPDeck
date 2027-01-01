@@ -11,6 +11,7 @@ import { ProxiesPanel } from "@/pages/proxies-panel";
 import { NotificationsPanel } from "@/pages/notifications-panel";
 import { StudioConfigPanel } from "@/pages/studio-config-panel";
 import { VcpBridgeSettingsPanel } from "@/pages/vcp-bridge-settings-panel";
+import { LlmProvidersPanel } from "@/pages/llm-providers-panel";
 
 /**
  * 设置模块：二级导航（个人资料 / Token / Git 密钥 / 存储 / Tailnet 凭据 / 身份管理）由 `ConsoleShell`
@@ -24,7 +25,8 @@ export function SettingsPage() {
 	if (
 		(section === "identities" ||
 			section === "vcp-bridge" ||
-			section === "studio-config") &&
+			section === "studio-config" ||
+			section === "llm-providers") &&
 		!identity?.isAdmin
 	)
 		return <Navigate to="/settings/profile" replace />;
@@ -39,6 +41,7 @@ export function SettingsPage() {
 			"notifications",
 			"vcp-bridge",
 			"studio-config",
+			"llm-providers",
 			"identities",
 		].includes(section)
 	)
@@ -63,6 +66,9 @@ export function SettingsPage() {
 			)}
 			{section === "studio-config" && identity?.isAdmin && (
 				<StudioConfigPanel />
+			)}
+			{section === "llm-providers" && identity?.isAdmin && (
+				<LlmProvidersPanel />
 			)}
 			{section === "storage" && <StoragePanel />}
 			{section === "identities" && identity?.isAdmin && <IdentitiesPanel />}

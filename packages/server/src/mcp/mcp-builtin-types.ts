@@ -32,6 +32,10 @@ import type { ProjectForgeService } from "../projectforge/projectforge.service.j
 import type { VcpBridgeService } from "../vcp-bridge/vcp-bridge.service.js";
 import type { EventBusService } from "../event-bus/event-bus.service.js";
 import type { NotificationService } from "../notification/notification.service.js";
+import type { LlmProviderService } from "../llm-provider/llm-provider.service.js";
+import type { BuiltinAgentService } from "../builtin-agent/builtin-agent.service.js";
+import type { BuiltinAgentRuntimeService } from "../builtin-agent/builtin-agent-runtime.service.js";
+import type { SolidifiedScriptService } from "../solidified-script/solidified-script.service.js";
 import { mcpServiceError } from "./mcp-crypto.js";
 import type { UpstreamToolItem } from "./mcp-upstream-client.js";
 
@@ -151,6 +155,10 @@ export interface BuiltinOpsContext {
 	vcpBridge?: VcpBridgeService;
 	eventBus?: EventBusService;
 	notifications?: NotificationService;
+	llmProviders?: LlmProviderService;
+	builtinAgents?: BuiltinAgentService;
+	builtinRuntime?: BuiltinAgentRuntimeService;
+	solidifiedScripts?: SolidifiedScriptService;
 	getMcpAdmin?: () => BuiltinMcpAdminOps | undefined;
 }
 export function asOptionalString(value: unknown): string | undefined {

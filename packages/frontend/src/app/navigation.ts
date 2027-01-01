@@ -4,6 +4,7 @@ import {
 	Bot,
 	Brain,
 	Cable,
+	Cpu,
 	Database,
 	FolderGit2,
 	Globe,
@@ -90,6 +91,12 @@ export const MODULES: NavModule[] = [
 				path: "/settings/studio-config",
 				label: "插件配置",
 				icon: SlidersHorizontal,
+				adminOnly: true,
+			},
+			{
+				path: "/settings/llm-providers",
+				label: "模型分级池",
+				icon: Cpu,
 				adminOnly: true,
 			},
 			{

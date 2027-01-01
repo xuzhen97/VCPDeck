@@ -5,7 +5,7 @@ export interface TaskEventInput {
 	taskId: string;
 	turnId?: string;
 	attemptId?: string;
-	source: "a2a" | "acp" | "cli" | "human";
+	source: "a2a" | "acp" | "cli" | "builtin" | "human";
 	event: string;
 	fidelity: "structured" | "text" | "summary" | "hash-only";
 	data?: unknown;
