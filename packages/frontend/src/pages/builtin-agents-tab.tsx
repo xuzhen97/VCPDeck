@@ -4,7 +4,7 @@ import {
 	type BuiltinAgentSpecInfo,
 	type BuiltinAgentStateEntry,
 } from "@vcpdeck/shared";
-import { useCallback, useState, type FormEvent } from "react";
+import { type FormEvent, useCallback, useState } from "react";
 import { useSdk } from "@/api/context";
 import { apiErrorMessage } from "@/api/error-message";
 import { useResource } from "@/api/hooks/use-resource";
@@ -29,11 +29,14 @@ export function BuiltinAgentsTab({
 }) {
 	const sdk = useSdk();
 	const [scopeFilter, setScopeFilter] = useState<BuiltinAgentScope | "">("");
-	const [creating, setCreating] = useState(false);
+	const [editing, setEditing] = useState<BuiltinAgentSpecInfo | "new" | null>(
+		null,
+	);
 	const [stateTarget, setStateTarget] = useState<BuiltinAgentSpecInfo | null>(
 		null,
 	);
 	const [triggeringId, setTriggeringId] = useState<string | null>(null);
+	const [busyId, setBusyId] = useState<string | null>(null);
 	const [notice, setNotice] = useState<string | null>(null);
 	const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -65,11 +68,32 @@ export function BuiltinAgentsTab({
 
 	async function handleToggle(spec: BuiltinAgentSpecInfo) {
 		setErrorMsg(null);
+		setBusyId(spec.id);
 		try {
 			await sdk.builtinAgents.update(spec.id, { enabled: !spec.enabled });
 			resource.reload();
 		} catch (cause) {
 			setErrorMsg(apiErrorMessage(cause, "切换状态失败"));
+		} finally {
+			setBusyId(null);
+		}
+	}
+
+	async function handleDelete(spec: BuiltinAgentSpecInfo) {
+		if (!window.confirm(`确定删除特化子 Agent「${spec.name}」(${spec.slug}) 吗？`)) {
+			return;
+		}
+		setErrorMsg(null);
+		setNotice(null);
+		setBusyId(spec.id);
+		try {
+			await sdk.builtinAgents.delete(spec.id);
+			setNotice(`已删除特化子 Agent「${spec.name}」`);
+			resource.reload();
+		} catch (cause) {
+			setErrorMsg(apiErrorMessage(cause, "删除特化子 Agent 失败"));
+		} finally {
+			setBusyId(null);
 		}
 	}
 
@@ -100,7 +124,7 @@ export function BuiltinAgentsTab({
 						))}
 					</select>
 				</div>
-				<Button size="sm" onClick={() => setCreating(true)}>
+				<Button size="sm" onClick={() => setEditing("new")}>
 					新建特化子 Agent
 				</Button>
 			</div>
@@ -182,6 +206,13 @@ export function BuiltinAgentsTab({
 									<Button
 										size="sm"
 										variant="outline"
+										onClick={() => setEditing(spec)}
+									>
+										编辑
+									</Button>
+									<Button
+										size="sm"
+										variant="outline"
 										onClick={() => setStateTarget(spec)}
 									>
 										状态 KV
@@ -189,9 +220,18 @@ export function BuiltinAgentsTab({
 									<Button
 										size="sm"
 										variant="outline"
+										disabled={busyId === spec.id}
 										onClick={() => handleToggle(spec)}
 									>
 										{spec.enabled ? "停用" : "启用"}
+									</Button>
+									<Button
+										size="sm"
+										variant="outline"
+										disabled={busyId === spec.id}
+										onClick={() => handleDelete(spec)}
+									>
+										删除
 									</Button>
 								</div>
 							</CardContent>
@@ -200,11 +240,12 @@ export function BuiltinAgentsTab({
 				</div>
 			)}
 
-			{creating && (
-				<CreateBuiltinAgentDialog
-					onClose={() => setCreating(false)}
-					onCreated={() => {
-						setCreating(false);
+			{editing && (
+				<BuiltinAgentEditDialog
+					target={editing}
+					onClose={() => setEditing(null)}
+					onSaved={() => {
+						setEditing(null);
 						resource.reload();
 					}}
 				/>
@@ -221,27 +262,55 @@ export function BuiltinAgentsTab({
 	);
 }
 
-function CreateBuiltinAgentDialog({
+function BuiltinAgentEditDialog({
+	target,
 	onClose,
-	onCreated,
+	onSaved,
 }: {
+	target: BuiltinAgentSpecInfo | "new";
 	onClose: () => void;
-	onCreated: () => void;
+	onSaved: () => void;
 }) {
 	const sdk = useSdk();
-	const [slug, setSlug] = useState("");
-	const [name, setName] = useState("");
-	const [description, setDescription] = useState("");
-	const [scope, setScope] = useState<BuiltinAgentScope>("global");
-	const [targetClientId, setTargetClientId] = useState("");
-	const [scriptRunnerClientId, setScriptRunnerClientId] = useState("");
-	const [modelProfileId, setModelProfileId] = useState("");
-	const [systemPrompt, setSystemPrompt] = useState("");
-	const [mcpToolsRaw, setMcpToolsRaw] = useState("");
-	const [allowExec, setAllowExec] = useState(false);
-	const [allowNotify, setAllowNotify] = useState(true);
-	const [scheduleCron, setScheduleCron] = useState("");
-	const [scheduleEnabled, setScheduleEnabled] = useState(false);
+	const isNew = target === "new";
+	const initial = target === "new" ? null : target;
+
+	const [slug, setSlug] = useState(initial?.slug ?? "");
+	const [name, setName] = useState(initial?.name ?? "");
+	const [description, setDescription] = useState(initial?.description ?? "");
+	const [scope, setScope] = useState<BuiltinAgentScope>(
+		initial?.scope ?? "global",
+	);
+	const [targetClientId, setTargetClientId] = useState(
+		initial?.targetClientId ?? "",
+	);
+	const [scriptRunnerClientId, setScriptRunnerClientId] = useState(
+		initial?.scriptRunnerClientId ?? "",
+	);
+	const [modelProfileId, setModelProfileId] = useState(
+		initial?.modelProfileId ?? "",
+	);
+	const [fallbackModelProfileId, setFallbackModelProfileId] = useState(
+		initial?.fallbackModelProfileId ?? "",
+	);
+	const [systemPrompt, setSystemPrompt] = useState(
+		initial?.systemPrompt ?? "",
+	);
+	const [mcpToolsRaw, setMcpToolsRaw] = useState(
+		initial?.toolPolicy.mcpTools.join(", ") ?? "",
+	);
+	const [allowExec, setAllowExec] = useState(
+		initial?.toolPolicy.allowExec ?? false,
+	);
+	const [allowNotify, setAllowNotify] = useState(
+		initial?.toolPolicy.allowNotify ?? true,
+	);
+	const [scheduleCron, setScheduleCron] = useState(
+		initial?.scheduleCron ?? "",
+	);
+	const [scheduleEnabled, setScheduleEnabled] = useState(
+		initial?.scheduleEnabled ?? false,
+	);
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
@@ -254,31 +323,64 @@ function CreateBuiltinAgentDialog({
 				.split(/[,\n]/)
 				.map((s) => s.trim())
 				.filter(Boolean);
-			await sdk.builtinAgents.create({
-				slug: slug.trim(),
-				name: name.trim(),
-				description: description.trim(),
-				scope,
-				...(scope === "machine" && targetClientId.trim()
-					? { targetClientId: targetClientId.trim() }
-					: {}),
-				...(scriptRunnerClientId.trim()
-					? { scriptRunnerClientId: scriptRunnerClientId.trim() }
-					: {}),
-				modelProfileId: modelProfileId.trim(),
-				systemPrompt: systemPrompt.trim(),
-				toolPolicy: {
-					allowExec,
-					allowNotify,
-					allowProposeScript: true,
-					mcpTools,
-				},
-				...(scheduleCron.trim() ? { scheduleCron: scheduleCron.trim() } : {}),
-				scheduleEnabled,
-			});
-			onCreated();
+			if (isNew) {
+				await sdk.builtinAgents.create({
+					slug: slug.trim(),
+					name: name.trim(),
+					description: description.trim(),
+					scope,
+					...(scope === "machine" && targetClientId.trim()
+						? { targetClientId: targetClientId.trim() }
+						: {}),
+					...(scriptRunnerClientId.trim()
+						? { scriptRunnerClientId: scriptRunnerClientId.trim() }
+						: {}),
+					modelProfileId: modelProfileId.trim(),
+					...(fallbackModelProfileId.trim()
+						? { fallbackModelProfileId: fallbackModelProfileId.trim() }
+						: {}),
+					systemPrompt: systemPrompt.trim(),
+					toolPolicy: {
+						allowExec,
+						allowNotify,
+						allowProposeScript: true,
+						mcpTools,
+					},
+					...(scheduleCron.trim()
+						? { scheduleCron: scheduleCron.trim() }
+						: {}),
+					scheduleEnabled,
+				});
+			} else if (initial) {
+				await sdk.builtinAgents.update(initial.id, {
+					name: name.trim(),
+					description: description.trim(),
+					scriptRunnerClientId: scriptRunnerClientId.trim()
+						? scriptRunnerClientId.trim()
+						: null,
+					modelProfileId: modelProfileId.trim(),
+					fallbackModelProfileId: fallbackModelProfileId.trim()
+						? fallbackModelProfileId.trim()
+						: null,
+					systemPrompt: systemPrompt.trim(),
+					toolPolicy: {
+						...initial.toolPolicy,
+						allowExec,
+						allowNotify,
+						mcpTools,
+					},
+					scheduleCron: scheduleCron.trim() ? scheduleCron.trim() : null,
+					scheduleEnabled,
+				});
+			}
+			onSaved();
 		} catch (cause) {
-			setError(apiErrorMessage(cause, "创建特化子 Agent 失败"));
+			setError(
+				apiErrorMessage(
+					cause,
+					isNew ? "创建特化子 Agent 失败" : "更新特化子 Agent 失败",
+				),
+			);
 		} finally {
 			setSaving(false);
 		}
@@ -287,7 +389,9 @@ function CreateBuiltinAgentDialog({
 	return (
 		<Dialog open={true} onOpenChange={(open) => !open && onClose()}>
 			<DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
-				<DialogTitle>新建内置特化子 Agent</DialogTitle>
+				<DialogTitle>
+					{isNew ? "新建内置特化子 Agent" : `编辑特化子 Agent · ${initial?.slug}`}
+				</DialogTitle>
 				<DialogDescription>
 					全局盯盘或机器专项均只运行轻量编排，固化脚本严格落盘并执行于指定执行机 Client。
 				</DialogDescription>
@@ -305,6 +409,7 @@ function CreateBuiltinAgentDialog({
 								value={slug}
 								onChange={(e) => setSlug(e.target.value)}
 								placeholder="bili-radar"
+								disabled={!isNew}
 								required
 							/>
 						</div>
@@ -335,7 +440,8 @@ function CreateBuiltinAgentDialog({
 								id="ba-scope"
 								value={scope}
 								onChange={(e) => setScope(e.target.value as BuiltinAgentScope)}
-								className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
+								disabled={!isNew}
+								className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm disabled:opacity-60"
 							>
 								<option value="global">global（全局盯盘）</option>
 								<option value="machine">machine（机器专项）</option>
@@ -351,6 +457,15 @@ function CreateBuiltinAgentDialog({
 								required
 							/>
 						</div>
+					</div>
+					<div className="space-y-1">
+						<Label htmlFor="ba-fallback">升档模型 ID 或 Slug（可选）</Label>
+						<Input
+							id="ba-fallback"
+							value={fallbackModelProfileId}
+							onChange={(e) => setFallbackModelProfileId(e.target.value)}
+							placeholder="连续出错时自动升档的模型（留空禁用）"
+						/>
 					</div>
 					{scope === "machine" && (
 						<div className="space-y-1">

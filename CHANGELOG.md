@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## [0.47.2] - 2027-01-01
+
+### Added
+
+- `@vcpdeck/frontend`（[`builtin-agents-tab.tsx`](packages/frontend/src/pages/builtin-agents-tab.tsx)）：驾驶台「Agent 任务 → 特化子 Agent」卡片新增「编辑」与「删除」操作，支持在线修改名称、简介、主/升档模型、脚本宿主机、专项 Prompt、工具策略与 Cron 调度。
+
 ## [0.47.1] - 2027-01-01
 
 ### Added
