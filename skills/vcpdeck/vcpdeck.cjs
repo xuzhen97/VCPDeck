@@ -40,7 +40,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.47.2";
+    exports2.VERSION = "0.48.0";
   }
 });
 
@@ -9926,6 +9926,470 @@ var require_solidified_script = __commonJS({
   }
 });
 
+// ../shared/dist/storage-resources.js
+var require_storage_resources = __commonJS({
+  "../shared/dist/storage-resources.js"(exports2) {
+    "use strict";
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.StorageResourceProtocolError = exports2.STORAGE_RESOURCE_LIMITS = exports2.STORAGE_RESOURCE_ERROR_CODES = exports2.STORAGE_SORT_ORDERS = exports2.STORAGE_RESOURCE_SORT_FIELDS = exports2.STORAGE_FILE_STATUSES = exports2.STORAGE_MEDIA_CATEGORIES = void 0;
+    exports2.classifyStorageMimeCategory = classifyStorageMimeCategory;
+    exports2.isStoragePreviewable = isStoragePreviewable;
+    exports2.parseStorageNamespace = parseStorageNamespace;
+    exports2.parseStorageTags = parseStorageTags;
+    exports2.parseStorageFilename = parseStorageFilename;
+    exports2.parseStorageResourceListQuery = parseStorageResourceListQuery;
+    exports2.parseUpdateStorageResourceRequest = parseUpdateStorageResourceRequest;
+    exports2.parseBatchDeleteStorageResourcesRequest = parseBatchDeleteStorageResourcesRequest;
+    exports2.parseStorageGcPreviewOptions = parseStorageGcPreviewOptions;
+    exports2.parseStorageGcRunRequest = parseStorageGcRunRequest;
+    exports2.STORAGE_MEDIA_CATEGORIES = [
+      "image",
+      "video",
+      "audio",
+      "document",
+      "archive",
+      "other"
+    ];
+    exports2.STORAGE_FILE_STATUSES = [
+      "pending",
+      "completed",
+      "failed"
+    ];
+    exports2.STORAGE_RESOURCE_SORT_FIELDS = [
+      "createdAt",
+      "size",
+      "filename"
+    ];
+    exports2.STORAGE_SORT_ORDERS = ["asc", "desc"];
+    exports2.STORAGE_RESOURCE_ERROR_CODES = {
+      INVALID_INPUT: "STORAGE_RESOURCE_INVALID_INPUT",
+      FILE_NOT_FOUND: "STORAGE_FILE_NOT_FOUND",
+      FILE_PINNED: "STORAGE_FILE_PINNED",
+      FILE_HAS_ACTIVE_SHARES: "FILE_HAS_ACTIVE_SHARES",
+      STORAGE_PROVIDER_MISMATCH: "STORAGE_PROVIDER_MISMATCH",
+      GC_DISK_SCAN_UNSUPPORTED: "STORAGE_GC_DISK_SCAN_UNSUPPORTED",
+      UPLOAD_TOO_LARGE: "STORAGE_UPLOAD_TOO_LARGE"
+    };
+    exports2.STORAGE_RESOURCE_LIMITS = {
+      namespacePattern: /^[a-z0-9][a-z0-9._-]{0,63}$/,
+      maxFilenameLength: 255,
+      maxTags: 16,
+      maxTagLength: 32,
+      maxNoteLength: 500,
+      maxBatchDeleteIds: 100,
+      maxMcpInlineBytes: 10 * 1024 * 1024,
+      defaultStalePendingHours: 24,
+      maxStalePendingHours: 24 * 30,
+      defaultPageSize: 20,
+      maxPageSize: 100
+    };
+    var StorageResourceProtocolError = class extends Error {
+      code = exports2.STORAGE_RESOURCE_ERROR_CODES.INVALID_INPUT;
+      constructor(message) {
+        super(message);
+        this.name = "StorageResourceProtocolError";
+      }
+    };
+    exports2.StorageResourceProtocolError = StorageResourceProtocolError;
+    var IMAGE_EXTS = /* @__PURE__ */ new Set([
+      "png",
+      "jpg",
+      "jpeg",
+      "webp",
+      "gif",
+      "svg",
+      "avif",
+      "bmp",
+      "ico"
+    ]);
+    var VIDEO_EXTS = /* @__PURE__ */ new Set(["mp4", "webm", "mkv", "mov", "avi"]);
+    var AUDIO_EXTS = /* @__PURE__ */ new Set(["mp3", "wav", "ogg", "flac", "aac", "m4a"]);
+    var DOCUMENT_EXTS = /* @__PURE__ */ new Set([
+      "pdf",
+      "txt",
+      "log",
+      "md",
+      "json",
+      "csv",
+      "xml",
+      "yaml",
+      "yml",
+      "doc",
+      "docx",
+      "xls",
+      "xlsx",
+      "ppt",
+      "pptx"
+    ]);
+    var ARCHIVE_EXTS = /* @__PURE__ */ new Set([
+      "zip",
+      "tar",
+      "gz",
+      "tgz",
+      "bz2",
+      "xz",
+      "7z",
+      "rar"
+    ]);
+    var PREVIEWABLE_EXTS = /* @__PURE__ */ new Set([
+      "png",
+      "jpg",
+      "jpeg",
+      "webp",
+      "gif",
+      "svg",
+      "avif",
+      "bmp",
+      "ico",
+      "pdf",
+      "mp4",
+      "webm",
+      "mp3",
+      "wav",
+      "ogg",
+      "txt",
+      "log",
+      "md",
+      "json",
+      "csv",
+      "xml"
+    ]);
+    function fileExtension(filename) {
+      const idx = filename.lastIndexOf(".");
+      if (idx <= 0 || idx === filename.length - 1)
+        return "";
+      return filename.slice(idx + 1).toLowerCase();
+    }
+    function classifyStorageMimeCategory(mimeType, filename) {
+      const mime = (mimeType ?? "").toLowerCase();
+      if (mime.startsWith("image/"))
+        return "image";
+      if (mime.startsWith("video/"))
+        return "video";
+      if (mime.startsWith("audio/"))
+        return "audio";
+      if (mime === "application/pdf" || mime.startsWith("text/") || mime === "application/json" || mime === "application/xml") {
+        return "document";
+      }
+      if (mime === "application/zip" || mime === "application/x-tar" || mime === "application/gzip" || mime === "application/x-7z-compressed") {
+        return "archive";
+      }
+      const ext = fileExtension(filename);
+      if (IMAGE_EXTS.has(ext))
+        return "image";
+      if (VIDEO_EXTS.has(ext))
+        return "video";
+      if (AUDIO_EXTS.has(ext))
+        return "audio";
+      if (DOCUMENT_EXTS.has(ext))
+        return "document";
+      if (ARCHIVE_EXTS.has(ext))
+        return "archive";
+      return "other";
+    }
+    function isStoragePreviewable(filename) {
+      return PREVIEWABLE_EXTS.has(fileExtension(filename));
+    }
+    function isPlainRecord(value2) {
+      return typeof value2 === "object" && value2 !== null && !Array.isArray(value2);
+    }
+    function parseStorageNamespace(raw) {
+      if (typeof raw !== "string") {
+        throw new StorageResourceProtocolError("namespace must be a string");
+      }
+      const trimmed = raw.trim().toLowerCase();
+      if (!exports2.STORAGE_RESOURCE_LIMITS.namespacePattern.test(trimmed)) {
+        throw new StorageResourceProtocolError("namespace must match /^[a-z0-9][a-z0-9._-]{0,63}$/");
+      }
+      return trimmed;
+    }
+    function parseStorageTags(raw) {
+      if (!Array.isArray(raw)) {
+        throw new StorageResourceProtocolError("tags must be an array of strings");
+      }
+      const seen = /* @__PURE__ */ new Set();
+      const result = [];
+      for (const item of raw) {
+        if (typeof item !== "string") {
+          throw new StorageResourceProtocolError("each tag must be a string");
+        }
+        const trimmed = item.trim();
+        if (!trimmed)
+          continue;
+        if (trimmed.length > exports2.STORAGE_RESOURCE_LIMITS.maxTagLength) {
+          throw new StorageResourceProtocolError(`tag exceeds max length (${exports2.STORAGE_RESOURCE_LIMITS.maxTagLength})`);
+        }
+        if (!seen.has(trimmed)) {
+          seen.add(trimmed);
+          result.push(trimmed);
+        }
+      }
+      if (result.length > exports2.STORAGE_RESOURCE_LIMITS.maxTags) {
+        throw new StorageResourceProtocolError(`tags count exceeds max (${exports2.STORAGE_RESOURCE_LIMITS.maxTags})`);
+      }
+      return result;
+    }
+    function parseStorageFilename(raw) {
+      if (typeof raw !== "string") {
+        throw new StorageResourceProtocolError("filename must be a string");
+      }
+      const trimmed = raw.trim();
+      if (!trimmed || trimmed.length > exports2.STORAGE_RESOURCE_LIMITS.maxFilenameLength) {
+        throw new StorageResourceProtocolError(`filename must be 1..${exports2.STORAGE_RESOURCE_LIMITS.maxFilenameLength} characters`);
+      }
+      if (/[\\/\0\r\n]/.test(trimmed)) {
+        throw new StorageResourceProtocolError("filename cannot contain path separators or control characters");
+      }
+      return trimmed;
+    }
+    function parseOptionalBooleanQuery(value2, field) {
+      if (value2 === void 0 || value2 === "")
+        return void 0;
+      if (typeof value2 === "boolean")
+        return value2;
+      if (value2 === "true")
+        return true;
+      if (value2 === "false")
+        return false;
+      throw new StorageResourceProtocolError(`${field} must be a boolean`);
+    }
+    function parsePositiveInt2(value2, fallback, min, max, field) {
+      if (value2 === void 0 || value2 === "")
+        return fallback;
+      const parsed = typeof value2 === "number" ? value2 : Number(value2);
+      if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+        throw new StorageResourceProtocolError(`${field} must be an integer between ${min} and ${max}`);
+      }
+      return parsed;
+    }
+    function parseStorageResourceListQuery(raw) {
+      const allowed = /* @__PURE__ */ new Set([
+        "q",
+        "namespace",
+        "purpose",
+        "tag",
+        "category",
+        "status",
+        "pinned",
+        "expired",
+        "sortBy",
+        "sortOrder",
+        "page",
+        "pageSize"
+      ]);
+      for (const key of Object.keys(raw)) {
+        if (!allowed.has(key)) {
+          throw new StorageResourceProtocolError(`Unknown query parameter: ${key}`);
+        }
+      }
+      const q = typeof raw.q === "string" && raw.q.trim() ? raw.q.trim() : void 0;
+      const namespace = typeof raw.namespace === "string" && raw.namespace.trim() ? parseStorageNamespace(raw.namespace) : void 0;
+      const purpose = typeof raw.purpose === "string" && raw.purpose.trim() ? raw.purpose.trim() : void 0;
+      const tag = typeof raw.tag === "string" && raw.tag.trim() ? raw.tag.trim() : void 0;
+      let category;
+      if (raw.category !== void 0 && raw.category !== "") {
+        if (typeof raw.category !== "string" || !exports2.STORAGE_MEDIA_CATEGORIES.includes(raw.category)) {
+          throw new StorageResourceProtocolError("Invalid category");
+        }
+        category = raw.category;
+      }
+      let status;
+      if (raw.status !== void 0 && raw.status !== "") {
+        if (typeof raw.status !== "string" || !exports2.STORAGE_FILE_STATUSES.includes(raw.status)) {
+          throw new StorageResourceProtocolError("Invalid status");
+        }
+        status = raw.status;
+      }
+      let sortBy = "createdAt";
+      if (raw.sortBy !== void 0 && raw.sortBy !== "") {
+        if (typeof raw.sortBy !== "string" || !exports2.STORAGE_RESOURCE_SORT_FIELDS.includes(raw.sortBy)) {
+          throw new StorageResourceProtocolError("Invalid sortBy");
+        }
+        sortBy = raw.sortBy;
+      }
+      let sortOrder = "desc";
+      if (raw.sortOrder !== void 0 && raw.sortOrder !== "") {
+        if (typeof raw.sortOrder !== "string" || !exports2.STORAGE_SORT_ORDERS.includes(raw.sortOrder)) {
+          throw new StorageResourceProtocolError("Invalid sortOrder");
+        }
+        sortOrder = raw.sortOrder;
+      }
+      return {
+        ...q ? { q } : {},
+        ...namespace ? { namespace } : {},
+        ...purpose ? { purpose } : {},
+        ...tag ? { tag } : {},
+        ...category ? { category } : {},
+        ...status ? { status } : {},
+        ...raw.pinned !== void 0 && raw.pinned !== "" ? { pinned: parseOptionalBooleanQuery(raw.pinned, "pinned") } : {},
+        ...raw.expired !== void 0 && raw.expired !== "" ? { expired: parseOptionalBooleanQuery(raw.expired, "expired") } : {},
+        sortBy,
+        sortOrder,
+        page: parsePositiveInt2(raw.page, 1, 1, 1e5, "page"),
+        pageSize: parsePositiveInt2(raw.pageSize, exports2.STORAGE_RESOURCE_LIMITS.defaultPageSize, 1, exports2.STORAGE_RESOURCE_LIMITS.maxPageSize, "pageSize")
+      };
+    }
+    function parseUpdateStorageResourceRequest(raw) {
+      if (!isPlainRecord(raw)) {
+        throw new StorageResourceProtocolError("Request body must be an object");
+      }
+      const allowed = /* @__PURE__ */ new Set([
+        "filename",
+        "namespace",
+        "tags",
+        "note",
+        "pinned",
+        "expiresAt"
+      ]);
+      for (const key of Object.keys(raw)) {
+        if (!allowed.has(key)) {
+          throw new StorageResourceProtocolError(`Unknown field: ${key}`);
+        }
+      }
+      const result = {};
+      if (raw.filename !== void 0) {
+        result.filename = parseStorageFilename(raw.filename);
+      }
+      if (raw.namespace !== void 0) {
+        result.namespace = parseStorageNamespace(raw.namespace);
+      }
+      if (raw.tags !== void 0) {
+        result.tags = parseStorageTags(raw.tags);
+      }
+      if (raw.note !== void 0) {
+        if (raw.note === null) {
+          result.note = null;
+        } else if (typeof raw.note === "string") {
+          const trimmed = raw.note.trim();
+          if (trimmed.length > exports2.STORAGE_RESOURCE_LIMITS.maxNoteLength) {
+            throw new StorageResourceProtocolError(`note exceeds max length (${exports2.STORAGE_RESOURCE_LIMITS.maxNoteLength})`);
+          }
+          result.note = trimmed ? trimmed : null;
+        } else {
+          throw new StorageResourceProtocolError("note must be a string or null");
+        }
+      }
+      if (raw.pinned !== void 0) {
+        if (typeof raw.pinned !== "boolean") {
+          throw new StorageResourceProtocolError("pinned must be a boolean");
+        }
+        result.pinned = raw.pinned;
+      }
+      if (raw.expiresAt !== void 0) {
+        if (raw.expiresAt === null) {
+          result.expiresAt = null;
+        } else if (typeof raw.expiresAt === "string") {
+          const parsed = Date.parse(raw.expiresAt);
+          if (!Number.isFinite(parsed)) {
+            throw new StorageResourceProtocolError("expiresAt must be an ISO date");
+          }
+          result.expiresAt = new Date(parsed).toISOString();
+        } else {
+          throw new StorageResourceProtocolError("expiresAt must be an ISO string or null");
+        }
+      }
+      if (Object.keys(result).length === 0) {
+        throw new StorageResourceProtocolError("At least one field is required");
+      }
+      return result;
+    }
+    function parseBatchDeleteStorageResourcesRequest(raw) {
+      if (!isPlainRecord(raw)) {
+        throw new StorageResourceProtocolError("Request body must be an object");
+      }
+      for (const key of Object.keys(raw)) {
+        if (key !== "ids" && key !== "force") {
+          throw new StorageResourceProtocolError(`Unknown field: ${key}`);
+        }
+      }
+      if (!Array.isArray(raw.ids) || raw.ids.length === 0) {
+        throw new StorageResourceProtocolError("ids must be a non-empty array");
+      }
+      const ids = [];
+      const seen = /* @__PURE__ */ new Set();
+      for (const item of raw.ids) {
+        if (typeof item !== "string" || !item.trim()) {
+          throw new StorageResourceProtocolError("each id must be a non-empty string");
+        }
+        const trimmed = item.trim();
+        if (!seen.has(trimmed)) {
+          seen.add(trimmed);
+          ids.push(trimmed);
+        }
+      }
+      if (ids.length > exports2.STORAGE_RESOURCE_LIMITS.maxBatchDeleteIds) {
+        throw new StorageResourceProtocolError(`ids exceeds max (${exports2.STORAGE_RESOURCE_LIMITS.maxBatchDeleteIds})`);
+      }
+      if (raw.force !== void 0 && typeof raw.force !== "boolean") {
+        throw new StorageResourceProtocolError("force must be a boolean");
+      }
+      return {
+        ids,
+        ...raw.force !== void 0 ? { force: raw.force } : {}
+      };
+    }
+    function parseStorageGcPreviewOptions(raw) {
+      for (const key of Object.keys(raw)) {
+        if (key !== "stalePendingHours" && key !== "includeLocalScan") {
+          throw new StorageResourceProtocolError(`Unknown query parameter: ${key}`);
+        }
+      }
+      const stalePendingHours = parsePositiveInt2(raw.stalePendingHours, exports2.STORAGE_RESOURCE_LIMITS.defaultStalePendingHours, 1, exports2.STORAGE_RESOURCE_LIMITS.maxStalePendingHours, "stalePendingHours");
+      const includeLocalScan = parseOptionalBooleanQuery(raw.includeLocalScan, "includeLocalScan") ?? true;
+      return { stalePendingHours, includeLocalScan };
+    }
+    function parseStorageGcRunRequest(raw) {
+      if (!isPlainRecord(raw)) {
+        throw new StorageResourceProtocolError("Request body must be an object");
+      }
+      const allowed = /* @__PURE__ */ new Set([
+        "cleanExpired",
+        "cleanStalePending",
+        "cleanDbGhosts",
+        "cleanDiskOrphans",
+        "stalePendingHours",
+        "orphanKeys"
+      ]);
+      for (const key of Object.keys(raw)) {
+        if (!allowed.has(key)) {
+          throw new StorageResourceProtocolError(`Unknown field: ${key}`);
+        }
+      }
+      const boolField = (k) => {
+        const v = raw[k];
+        if (v === void 0)
+          return void 0;
+        if (typeof v !== "boolean") {
+          throw new StorageResourceProtocolError(`${k} must be a boolean`);
+        }
+        return v;
+      };
+      let orphanKeys;
+      if (raw.orphanKeys !== void 0) {
+        if (!Array.isArray(raw.orphanKeys)) {
+          throw new StorageResourceProtocolError("orphanKeys must be an array");
+        }
+        orphanKeys = raw.orphanKeys.map((item) => {
+          if (typeof item !== "string" || !item.trim()) {
+            throw new StorageResourceProtocolError("each orphanKey must be a non-empty string");
+          }
+          return item.trim();
+        });
+      }
+      return {
+        ...boolField("cleanExpired") !== void 0 ? { cleanExpired: boolField("cleanExpired") } : {},
+        ...boolField("cleanStalePending") !== void 0 ? { cleanStalePending: boolField("cleanStalePending") } : {},
+        ...boolField("cleanDbGhosts") !== void 0 ? { cleanDbGhosts: boolField("cleanDbGhosts") } : {},
+        ...boolField("cleanDiskOrphans") !== void 0 ? { cleanDiskOrphans: boolField("cleanDiskOrphans") } : {},
+        ...raw.stalePendingHours !== void 0 ? {
+          stalePendingHours: parsePositiveInt2(raw.stalePendingHours, exports2.STORAGE_RESOURCE_LIMITS.defaultStalePendingHours, 1, exports2.STORAGE_RESOURCE_LIMITS.maxStalePendingHours, "stalePendingHours")
+        } : {},
+        ...orphanKeys !== void 0 ? { orphanKeys } : {}
+      };
+    }
+  }
+});
+
 // ../shared/dist/index.js
 var require_dist = __commonJS({
   "../shared/dist/index.js"(exports2) {
@@ -10557,6 +11021,7 @@ var require_dist = __commonJS({
     __exportStar(require_llm_provider(), exports2);
     __exportStar(require_builtin_agent(), exports2);
     __exportStar(require_solidified_script(), exports2);
+    __exportStar(require_storage_resources(), exports2);
   }
 });
 
@@ -10918,7 +11383,7 @@ function createJobsApi(client) {
   };
 }
 function sleep(ms, signal) {
-  return new Promise((resolve2, reject) => {
+  return new Promise((resolve3, reject) => {
     if (signal?.aborted) {
       reject(new DOMException("Aborted", "AbortError"));
       return;
@@ -10929,7 +11394,7 @@ function sleep(ms, signal) {
     };
     const timer = setTimeout(() => {
       signal?.removeEventListener("abort", onAbort);
-      resolve2();
+      resolve3();
     }, ms);
     signal?.addEventListener("abort", onAbort, { once: true });
   });
@@ -11069,7 +11534,102 @@ function createStorageApi(client) {
     previewUrl: (key) => `/api/storage/preview/${encodeURIComponent(key)}`,
     createDownloadToken: (input, signal) => client.request("POST", "/api/storage/download-token", input, signal),
     delete: (key, signal) => client.request("DELETE", `/api/storage/raw/${encodeURIComponent(key)}`, void 0, signal),
-    setBackend: (input, signal) => client.request("PUT", "/api/storage/config", input, signal)
+    setBackend: (input, signal) => client.request("PUT", "/api/storage/config", input, signal),
+    // ── 存储资源管理 ──
+    getStats: (signal) => client.request("GET", "/api/storage/stats", void 0, signal),
+    listFiles: (query = {}, signal) => {
+      const params = new URLSearchParams();
+      if (query.q)
+        params.set("q", query.q);
+      if (query.namespace)
+        params.set("namespace", query.namespace);
+      if (query.purpose)
+        params.set("purpose", query.purpose);
+      if (query.tag)
+        params.set("tag", query.tag);
+      if (query.category)
+        params.set("category", query.category);
+      if (query.status)
+        params.set("status", query.status);
+      if (query.pinned !== void 0)
+        params.set("pinned", String(query.pinned));
+      if (query.expired !== void 0) {
+        params.set("expired", String(query.expired));
+      }
+      if (query.sortBy)
+        params.set("sortBy", query.sortBy);
+      if (query.sortOrder)
+        params.set("sortOrder", query.sortOrder);
+      if (query.page)
+        params.set("page", String(query.page));
+      if (query.pageSize)
+        params.set("pageSize", String(query.pageSize));
+      const qs = params.toString();
+      return client.request("GET", `/api/storage/files${qs ? `?${qs}` : ""}`, void 0, signal);
+    },
+    getFile: (id, signal) => client.request("GET", `/api/storage/files/${encodeURIComponent(id)}`, void 0, signal),
+    uploadFile: async (input, signal) => {
+      if (!client.requestRaw) {
+        throw new Error("SDK client does not support requestRaw");
+      }
+      const params = new URLSearchParams({ filename: input.filename });
+      if (input.namespace)
+        params.set("namespace", input.namespace);
+      if (input.purpose)
+        params.set("purpose", input.purpose);
+      if (input.tags && input.tags.length > 0) {
+        params.set("tags", input.tags.join(","));
+      }
+      if (input.note)
+        params.set("note", input.note);
+      if (input.pinned !== void 0)
+        params.set("pinned", String(input.pinned));
+      if (input.ttlSeconds !== void 0) {
+        params.set("ttlSeconds", String(input.ttlSeconds));
+      }
+      if (input.clientId)
+        params.set("clientId", input.clientId);
+      if (input.mimeType)
+        params.set("mimeType", input.mimeType);
+      const headers = {
+        "Content-Type": "application/octet-stream"
+      };
+      if (input.mimeType) {
+        headers["X-File-Mime-Type"] = input.mimeType;
+      }
+      const res = await client.requestRaw("POST", `/api/storage/files/upload?${params.toString()}`, {
+        body: input.body,
+        headers,
+        signal,
+        duplex: input.duplex
+      });
+      return res.data;
+    },
+    updateFile: (id, patch, signal) => client.request("PATCH", `/api/storage/files/${encodeURIComponent(id)}`, patch, signal),
+    deleteFile: (id, options = {}, signal) => {
+      const qs = options.force ? "?force=true" : "";
+      return client.request("DELETE", `/api/storage/files/${encodeURIComponent(id)}${qs}`, void 0, signal);
+    },
+    batchDeleteFiles: (input, signal) => client.request("POST", "/api/storage/files/batch-delete", input, signal),
+    previewGc: (options = {}, signal) => {
+      const params = new URLSearchParams();
+      if (options.stalePendingHours !== void 0) {
+        params.set("stalePendingHours", String(options.stalePendingHours));
+      }
+      if (options.includeLocalScan !== void 0) {
+        params.set("includeLocalScan", String(options.includeLocalScan));
+      }
+      const qs = params.toString();
+      return client.request("GET", `/api/storage/gc/preview${qs ? `?${qs}` : ""}`, void 0, signal);
+    },
+    runGc: (input, signal) => client.request("POST", "/api/storage/gc/run", input, signal),
+    listReleaseArchives: (signal) => client.request("GET", "/api/storage/releases", void 0, signal),
+    downloadBinary: (path, signal) => {
+      if (!client.requestBinary) {
+        throw new Error("SDK client does not support requestBinary");
+      }
+      return client.requestBinary("GET", path, { signal });
+    }
   };
 }
 var init_storage = __esm({
@@ -13138,7 +13698,7 @@ function isTransientReadError(error) {
   return error instanceof Error && error.name === "AbortError";
 }
 function sleep2(ms) {
-  return new Promise((resolve2) => setTimeout(resolve2, ms));
+  return new Promise((resolve3) => setTimeout(resolve3, ms));
 }
 function formatTable(rows, columns) {
   const widths = columns.map((column) => Math.max(column.length, ...rows.map((row) => row[column].length)));
@@ -13192,25 +13752,77 @@ __export(storage_command_exports, {
   runStorageCommand: () => runStorageCommand
 });
 async function runStorageCommand(subcommand, argv, context = {}) {
-  const helpRequested = subcommand === "--help" || subcommand === "-h" || (subcommand === "status" || subcommand === void 0) && hasHelp5(argv);
-  if (helpRequested) {
+  const helpRequested = subcommand === "--help" || subcommand === "-h" || subcommand === void 0 && hasHelp5(argv) || hasHelp5(argv);
+  if (helpRequested || subcommand === void 0) {
+    if (!helpRequested && subcommand === void 0) {
+      throw new Error(storageUsage());
+    }
     (context.log ?? console.log)(storageUsage());
     return;
   }
-  if (subcommand === "status") {
-    await runStatus(argv, context);
-    return;
+  switch (subcommand) {
+    case "status":
+      await runStatus(argv, context);
+      return;
+    case "stats":
+      await runStats(argv, context);
+      return;
+    case "list":
+      await runList2(argv, context);
+      return;
+    case "upload":
+      await runUpload2(argv, context);
+      return;
+    case "download":
+      await runDownload2(argv, context);
+      return;
+    case "update":
+      await runUpdate(argv, context);
+      return;
+    case "delete":
+      await runDelete2(argv, context);
+      return;
+    case "gc":
+      await runGc(argv, context);
+      return;
+    default:
+      throw new Error(storageUsage());
   }
-  throw new Error(storageUsage());
 }
 function hasHelp5(argv) {
   return argv.includes("--help") || argv.includes("-h");
 }
 function storageUsage() {
   return [
-    "Storage \u547D\u4EE4\uFF08\u53EA\u8BFB\uFF09:",
-    "  vcpdeck storage status [--env=<name>] [--json]  # \u67E5\u770B\u5F53\u524D\u6FC0\u6D3B\u7684\u5B58\u50A8\u540E\u7AEF"
+    "Storage \u547D\u4EE4:",
+    "  vcpdeck storage status [--env=<name>] [--json]",
+    "  vcpdeck storage stats [--env=<name>] [--json]",
+    "  vcpdeck storage list [--q=<kw>] [--namespace=<ns>] [--purpose=<p>] [--tag=<t>] [--category=<cat>] [--status=<s>] [--pinned] [--page=<n>] [--page-size=<n>] [--env=<name>] [--json]",
+    "  vcpdeck storage upload <localPath> [--name=<filename>] [--namespace=<ns>] [--tag=<a,b>] [--note=<text>] [--ttl=<sec>] [--pin] [--share] [--env=<name>] [--json]",
+    "  vcpdeck storage download <fileId> [--out=<path>] [--env=<name>] [--json]",
+    "  vcpdeck storage update <fileId> [--name=<filename>] [--namespace=<ns>] [--tag=<a,b>] [--note=<text>] [--pin|--unpin] [--env=<name>] [--json]",
+    "  vcpdeck storage delete <fileId> [--force] [--env=<name>] [--json]",
+    "  vcpdeck storage gc [--run] [--expired] [--pending] [--ghosts] [--orphans] [--stale-hours=<n>] [--env=<name>] [--json]"
   ].join("\n");
+}
+function formatBytes(bytes) {
+  if (bytes >= 1024 * 1024 * 1024) {
+    return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+  }
+  if (bytes >= 1024 * 1024)
+    return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  if (bytes >= 1024)
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
+async function resolveClient(options, context) {
+  const environment = await resolveEnvironment({
+    environment: exclusiveAlias7(options, "env", "environment"),
+    paths: context.paths,
+    processEnv: context.processEnv
+  });
+  const client = await createAuthenticatedClient(environment);
+  return { environment, client };
 }
 async function runStatus(argv, context) {
   const { positionals, options } = parseCommandArgs(argv, {
@@ -13219,12 +13831,7 @@ async function runStatus(argv, context) {
   });
   if (positionals.length > 0)
     throw new Error(storageUsage());
-  const environment = await resolveEnvironment({
-    environment: exclusiveAlias7(options, "env", "environment"),
-    paths: context.paths,
-    processEnv: context.processEnv
-  });
-  const client = await createAuthenticatedClient(environment);
+  const { environment, client } = await resolveClient(options, context);
   const config = await client.storage.getBackendConfig();
   if (options.json === true) {
     (context.log ?? console.log)(JSON.stringify(config, null, 2));
@@ -13236,6 +13843,261 @@ async function runStatus(argv, context) {
   if (config.updatedAt)
     log(`\u914D\u7F6E\u66F4\u65B0\u65F6\u95F4: ${config.updatedAt}`);
 }
+async function runStats(argv, context) {
+  const { positionals, options } = parseCommandArgs(argv, {
+    value: ["env", "environment"],
+    boolean: ["json"]
+  });
+  if (positionals.length > 0)
+    throw new Error(storageUsage());
+  const { environment, client } = await resolveClient(options, context);
+  const stats = await client.storage.getStats();
+  if (options.json === true) {
+    (context.log ?? console.log)(JSON.stringify(stats, null, 2));
+    return;
+  }
+  const log = context.log ?? console.log;
+  log(formatEnvironmentSummary(environment));
+  log(`\u6FC0\u6D3B\u540E\u7AEF: ${stats.activeBackend}`);
+  log(`\u666E\u901A\u6587\u4EF6: ${stats.files.totalCount} \u4E2A\uFF08\u5DF2\u5B8C\u6210 ${stats.files.completedCount} / pending ${stats.files.pendingCount} / \u5DF2\u8FC7\u671F ${stats.files.expiredCount}\uFF09\uFF0C\u5360\u7528 ${formatBytes(stats.files.totalBytes)}`);
+  log(`\u53D1\u7248\u5F52\u6863: ${stats.releases.versionCount} \u4E2A\u7248\u672C / ${stats.releases.archiveCount} \u4E2A\u4EA7\u7269\uFF0C\u5360\u7528 ${formatBytes(stats.releases.totalBytes)}`);
+  log(`\u603B\u8BA1\u5360\u7528: ${formatBytes(stats.combinedBytes)}`);
+  log(`\u6D3B\u8DC3\u5206\u4EAB: ${stats.activeShareCount} \u6761`);
+  if (stats.inactiveBackendFileCount > 0) {
+    log(`\u975E\u5F53\u524D\u540E\u7AEF\u5386\u53F2\u6587\u4EF6: ${stats.inactiveBackendFileCount} \u4E2A\uFF08\u5207\u6362\u540E\u7AEF\u540E\u53EF\u7BA1\u7406\uFF09`);
+  }
+}
+async function runList2(argv, context) {
+  const { positionals, options } = parseCommandArgs(argv, {
+    value: [
+      "env",
+      "environment",
+      "q",
+      "namespace",
+      "purpose",
+      "tag",
+      "category",
+      "status",
+      "sort-by",
+      "sort-order",
+      "page",
+      "page-size"
+    ],
+    boolean: ["json", "pinned"]
+  });
+  if (positionals.length > 0)
+    throw new Error(storageUsage());
+  const { environment, client } = await resolveClient(options, context);
+  const result = await client.storage.listFiles({
+    q: stringOption(options, "q"),
+    namespace: stringOption(options, "namespace"),
+    purpose: stringOption(options, "purpose"),
+    tag: stringOption(options, "tag"),
+    category: stringOption(options, "category"),
+    status: stringOption(options, "status"),
+    pinned: options.pinned === true ? true : void 0,
+    sortBy: stringOption(options, "sort-by"),
+    sortOrder: stringOption(options, "sort-order"),
+    page: intOption(options, "page"),
+    pageSize: intOption(options, "page-size")
+  });
+  if (options.json === true) {
+    (context.log ?? console.log)(JSON.stringify(result, null, 2));
+    return;
+  }
+  const log = context.log ?? console.log;
+  log(formatEnvironmentSummary(environment));
+  log(`\u5171 ${result.total} \u6761\uFF08\u7B2C ${result.page}/${Math.max(1, result.totalPages)} \u9875\uFF09:`);
+  for (const item of result.data) {
+    const flags = [
+      item.namespace,
+      item.purpose,
+      item.pinned ? "pinned" : null,
+      item.activeShareCount > 0 ? `shares:${item.activeShareCount}` : null
+    ].filter(Boolean).join(" \xB7 ");
+    log(`  [${item.id}] ${item.filename} (${formatBytes(item.size)}) [${flags}]`);
+  }
+}
+async function runUpload2(argv, context) {
+  const { positionals, options } = parseCommandArgs(argv, {
+    value: [
+      "env",
+      "environment",
+      "name",
+      "namespace",
+      "purpose",
+      "tag",
+      "note",
+      "ttl"
+    ],
+    boolean: ["json", "pin", "share"]
+  });
+  if (positionals.length !== 1)
+    throw new Error(storageUsage());
+  const localPath = (0, import_node_path4.resolve)(context.paths?.cwd ?? process.cwd(), positionals[0]);
+  const st = await (0, import_promises5.stat)(localPath);
+  if (!st.isFile()) {
+    throw new Error(`\u4E0D\u662F\u5E38\u89C4\u6587\u4EF6: ${localPath}`);
+  }
+  const { client } = await resolveClient(options, context);
+  const filename = stringOption(options, "name") ?? (0, import_node_path4.basename)(localPath);
+  const rawTag = stringOption(options, "tag");
+  const tags = rawTag ? rawTag.split(",").map((t) => t.trim()).filter(Boolean) : void 0;
+  const ttl = intOption(options, "ttl");
+  const stream = import_node_stream2.Readable.toWeb((0, import_node_fs5.createReadStream)(localPath));
+  const uploaded = await client.storage.uploadFile({
+    filename,
+    body: stream,
+    duplex: "half",
+    namespace: stringOption(options, "namespace"),
+    purpose: stringOption(options, "purpose") ?? "manual",
+    tags,
+    note: stringOption(options, "note"),
+    pinned: options.pin === true,
+    ttlSeconds: ttl
+  });
+  let share;
+  if (options.share === true) {
+    share = await client.storageShares.create({ fileId: uploaded.item.id });
+  }
+  if (options.json === true) {
+    (context.log ?? console.log)(JSON.stringify({ ...uploaded, ...share ? { share } : {} }, null, 2));
+    return;
+  }
+  const log = context.log ?? console.log;
+  log(`\u5DF2\u4E0A\u4F20: ${uploaded.item.filename} (id=${uploaded.item.id}, ${formatBytes(uploaded.item.size)})`);
+  if (uploaded.duplicateOf.length > 0) {
+    log(`\u63D0\u793A: \u53D1\u73B0 ${uploaded.duplicateOf.length} \u4E2A\u76F8\u540C sha256 \u6587\u4EF6`);
+  }
+  if (share) {
+    log(`\u516C\u5F00\u5206\u4EAB\u8DEF\u5F84: ${share.sharePath}`);
+  }
+}
+async function runDownload2(argv, context) {
+  const { positionals, options } = parseCommandArgs(argv, {
+    value: ["env", "environment", "out"],
+    boolean: ["json"]
+  });
+  if (positionals.length !== 1)
+    throw new Error(storageUsage());
+  const fileId = positionals[0];
+  const { client } = await resolveClient(options, context);
+  const detail = await client.storage.getFile(fileId);
+  const token = await client.storage.createDownloadToken({ key: detail.key });
+  let bytes;
+  if (token.url.startsWith("/")) {
+    const res = await client.storage.downloadBinary(token.url);
+    bytes = res.data;
+  } else {
+    const resp = await fetch(token.url);
+    if (!resp.ok) {
+      throw new Error(`\u4E0B\u8F7D\u5931\u8D25: HTTP ${resp.status}`);
+    }
+    bytes = new Uint8Array(await resp.arrayBuffer());
+  }
+  const outPath = (0, import_node_path4.resolve)(context.paths?.cwd ?? process.cwd(), stringOption(options, "out") ?? detail.filename);
+  await (0, import_promises5.writeFile)(outPath, bytes);
+  if (options.json === true) {
+    (context.log ?? console.log)(JSON.stringify({ id: detail.id, outPath, size: bytes.byteLength }, null, 2));
+    return;
+  }
+  (context.log ?? console.log)(`\u5DF2\u4E0B\u8F7D\u5230 ${outPath} (${formatBytes(bytes.byteLength)})`);
+}
+async function runUpdate(argv, context) {
+  const { positionals, options } = parseCommandArgs(argv, {
+    value: ["env", "environment", "name", "namespace", "tag", "note"],
+    boolean: ["json", "pin", "unpin"]
+  });
+  if (positionals.length !== 1)
+    throw new Error(storageUsage());
+  if (options.pin === true && options.unpin === true) {
+    throw new Error("--pin \u4E0E --unpin \u4E0D\u80FD\u540C\u65F6\u4F7F\u7528");
+  }
+  const fileId = positionals[0];
+  const { client } = await resolveClient(options, context);
+  const rawTag = stringOption(options, "tag");
+  const updated = await client.storage.updateFile(fileId, {
+    ...stringOption(options, "name") ? { filename: stringOption(options, "name") } : {},
+    ...stringOption(options, "namespace") ? { namespace: stringOption(options, "namespace") } : {},
+    ...rawTag !== void 0 ? {
+      tags: rawTag.split(",").map((t) => t.trim()).filter(Boolean)
+    } : {},
+    ...stringOption(options, "note") !== void 0 ? { note: stringOption(options, "note") } : {},
+    ...options.pin === true ? { pinned: true } : {},
+    ...options.unpin === true ? { pinned: false } : {}
+  });
+  if (options.json === true) {
+    (context.log ?? console.log)(JSON.stringify(updated, null, 2));
+    return;
+  }
+  (context.log ?? console.log)(`\u5DF2\u66F4\u65B0 ${updated.id}: ${updated.filename} (namespace=${updated.namespace}, pinned=${updated.pinned})`);
+}
+async function runDelete2(argv, context) {
+  const { positionals, options } = parseCommandArgs(argv, {
+    value: ["env", "environment"],
+    boolean: ["json", "force"]
+  });
+  if (positionals.length !== 1)
+    throw new Error(storageUsage());
+  const fileId = positionals[0];
+  const { client } = await resolveClient(options, context);
+  const res = await client.storage.deleteFile(fileId, {
+    force: options.force === true
+  });
+  if (options.json === true) {
+    (context.log ?? console.log)(JSON.stringify(res, null, 2));
+    return;
+  }
+  (context.log ?? console.log)(`\u5DF2\u5220\u9664 ${res.id}\uFF08\u5931\u6548\u5206\u4EAB ${res.invalidatedShares} \u6761\uFF09`);
+}
+async function runGc(argv, context) {
+  const { positionals, options } = parseCommandArgs(argv, {
+    value: ["env", "environment", "stale-hours"],
+    boolean: ["json", "run", "expired", "pending", "ghosts", "orphans"]
+  });
+  if (positionals.length > 0)
+    throw new Error(storageUsage());
+  const { client } = await resolveClient(options, context);
+  const stalePendingHours = intOption(options, "stale-hours");
+  const log = context.log ?? console.log;
+  if (options.run !== true) {
+    const preview = await client.storage.previewGc({ stalePendingHours });
+    if (options.json === true) {
+      log(JSON.stringify(preview, null, 2));
+      return;
+    }
+    log(`GC \u9884\u89C8\uFF08\u540E\u7AEF: ${preview.activeBackend}\uFF09:`);
+    log(`  \u8FC7\u671F\u6587\u4EF6: ${preview.expiredFiles.length}`);
+    log(`  \u8D85\u65F6 pending: ${preview.stalePendingFiles.length}`);
+    log(`  DB \u5E7D\u7075: ${preview.dbGhostFiles.length}`);
+    log(`  \u78C1\u76D8\u5B64\u513F: ${preview.diskOrphanFiles.length}`);
+    log(`  \u9884\u8BA1\u53EF\u56DE\u6536: ${formatBytes(preview.estimatedReclaimableBytes)}`);
+    return;
+  }
+  const anySelected = options.expired === true || options.pending === true || options.ghosts === true || options.orphans === true;
+  const result = await client.storage.runGc({
+    cleanExpired: anySelected ? options.expired === true : true,
+    cleanStalePending: anySelected ? options.pending === true : true,
+    cleanDbGhosts: options.ghosts === true,
+    cleanDiskOrphans: options.orphans === true,
+    stalePendingHours
+  });
+  if (options.json === true) {
+    log(JSON.stringify(result, null, 2));
+    return;
+  }
+  log(`GC \u5B8C\u6210: \u8FC7\u671F ${result.cleanedExpiredCount} / pending ${result.cleanedPendingCount} / \u5E7D\u7075 ${result.cleanedGhostCount} / \u5B64\u513F ${result.cleanedOrphanCount}\uFF0C\u91CA\u653E ${formatBytes(result.reclaimedBytes)}`);
+}
+function intOption(options, name) {
+  const raw = stringOption(options, name);
+  if (!raw)
+    return void 0;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1) {
+    throw new Error(`--${name} \u5FC5\u987B\u662F\u6B63\u6574\u6570`);
+  }
+  return n;
+}
 function exclusiveAlias7(options, first, second) {
   const firstValue = stringOption(options, first);
   const secondValue = stringOption(options, second);
@@ -13244,9 +14106,14 @@ function exclusiveAlias7(options, first, second) {
   }
   return firstValue ?? secondValue;
 }
+var import_node_fs5, import_promises5, import_node_path4, import_node_stream2;
 var init_storage_command = __esm({
   "dist/storage-command.js"() {
     "use strict";
+    import_node_fs5 = require("node:fs");
+    import_promises5 = require("node:fs/promises");
+    import_node_path4 = require("node:path");
+    import_node_stream2 = require("node:stream");
     init_authenticated_client();
     init_arguments();
     init_environment();
@@ -17735,7 +18602,7 @@ var require_websocket = __commonJS({
     var net = require("net");
     var tls = require("tls");
     var { randomBytes, createHash: createHash4 } = require("crypto");
-    var { Duplex, Readable: Readable2 } = require("stream");
+    var { Duplex, Readable: Readable3 } = require("stream");
     var { URL: URL2 } = require("url");
     var PerMessageDeflate2 = require_permessage_deflate();
     var Receiver2 = require_receiver();
@@ -20836,9 +21703,9 @@ var init_socket2 = __esm({
        * @return a Promise that will be fulfilled when the server acknowledges the event
        */
       emitWithAck(ev, ...args) {
-        return new Promise((resolve2, reject) => {
+        return new Promise((resolve3, reject) => {
           const fn = (arg1, arg2) => {
-            return arg1 ? reject(arg1) : resolve2(arg2);
+            return arg1 ? reject(arg1) : resolve3(arg2);
           };
           fn.withError = true;
           args.push(fn);
@@ -21887,7 +22754,7 @@ async function runTerminalCommand(subcommand, argv, context = {}) {
     return;
   }
   if (subcommand === "list") {
-    await runList2(argv, context);
+    await runList3(argv, context);
     return;
   }
   if (subcommand === "close") {
@@ -21990,7 +22857,7 @@ function parseTerminalSize(raw, flag, fallback) {
   }
   return value2;
 }
-async function runList2(argv, context) {
+async function runList3(argv, context) {
   const { positionals, options } = parseCommandArgs(argv, {
     value: ["env", "environment", "status"],
     boolean: ["json"]
@@ -22164,12 +23031,12 @@ async function runAttach(argv, context) {
   });
 }
 function reconnectStorePath(context) {
-  const globalConfigPath = context.paths?.globalConfigPath ?? (0, import_node_path4.join)((0, import_node_os4.homedir)(), ".vcpdeck", "cli", "config.json");
-  return (0, import_node_path4.join)((0, import_node_path4.dirname)(globalConfigPath), "terminal-reconnect.json");
+  const globalConfigPath = context.paths?.globalConfigPath ?? (0, import_node_path5.join)((0, import_node_os4.homedir)(), ".vcpdeck", "cli", "config.json");
+  return (0, import_node_path5.join)((0, import_node_path5.dirname)(globalConfigPath), "terminal-reconnect.json");
 }
 async function loadReconnectToken(storePath, sessionId) {
   try {
-    const store = JSON.parse(await (0, import_promises5.readFile)(storePath, "utf8"));
+    const store = JSON.parse(await (0, import_promises6.readFile)(storePath, "utf8"));
     return store[sessionId];
   } catch {
     return void 0;
@@ -22178,31 +23045,31 @@ async function loadReconnectToken(storePath, sessionId) {
 async function saveReconnectToken(storePath, sessionId, token) {
   let store = {};
   try {
-    store = JSON.parse(await (0, import_promises5.readFile)(storePath, "utf8"));
+    store = JSON.parse(await (0, import_promises6.readFile)(storePath, "utf8"));
   } catch {
   }
   store[sessionId] = token;
-  await (0, import_promises5.writeFile)(storePath, JSON.stringify(store, null, 2));
+  await (0, import_promises6.writeFile)(storePath, JSON.stringify(store, null, 2));
 }
 async function removeReconnectToken(storePath, sessionId) {
   try {
-    const store = JSON.parse(await (0, import_promises5.readFile)(storePath, "utf8"));
+    const store = JSON.parse(await (0, import_promises6.readFile)(storePath, "utf8"));
     if (!(sessionId in store))
       return;
     delete store[sessionId];
-    await (0, import_promises5.writeFile)(storePath, JSON.stringify(store, null, 2));
+    await (0, import_promises6.writeFile)(storePath, JSON.stringify(store, null, 2));
   } catch {
   }
 }
-var import_shared11, import_promises5, import_node_os4, import_node_path4;
+var import_shared11, import_promises6, import_node_os4, import_node_path5;
 var init_terminal_command = __esm({
   "dist/terminal-command.js"() {
     "use strict";
     init_esm_debug3();
     import_shared11 = __toESM(require_dist(), 1);
-    import_promises5 = require("node:fs/promises");
+    import_promises6 = require("node:fs/promises");
     import_node_os4 = require("node:os");
-    import_node_path4 = require("node:path");
+    import_node_path5 = require("node:path");
     init_authenticated_client();
     init_arguments();
     init_client_resolver();
@@ -22300,7 +23167,7 @@ ${subPairs}
 async function runCompletionsCommand(subcommand, context = {}) {
   const log = context.log ?? console.log;
   const paths = context.paths ?? {
-    globalConfigPath: (0, import_node_path5.join)((0, import_node_os5.homedir)(), ".vcpdeck", "cli", "config.json"),
+    globalConfigPath: (0, import_node_path6.join)((0, import_node_os5.homedir)(), ".vcpdeck", "cli", "config.json"),
     cwd: process.cwd()
   };
   if (subcommand === void 0 || subcommand === "--help" || subcommand === "-h") {
@@ -22315,12 +23182,12 @@ ${completionsUsage()}`);
   const envNames = await resolveEnvironmentNames(paths);
   log(subcommand === "bash" ? generateBash(envNames) : generatePowerShell(envNames));
 }
-var import_node_os5, import_node_path5, COMMAND_TREE, TOP_LEVEL, COMMON_FLAGS;
+var import_node_os5, import_node_path6, COMMAND_TREE, TOP_LEVEL, COMMON_FLAGS;
 var init_completions_command = __esm({
   "dist/completions-command.js"() {
     "use strict";
     import_node_os5 = require("node:os");
-    import_node_path5 = require("node:path");
+    import_node_path6 = require("node:path");
     init_config();
     COMMAND_TREE = {
       env: ["list", "show", "current", "check", "add", "remove", "use"],
@@ -22730,9 +23597,9 @@ async function runAddFeature(argv, client, resolveId, context, log) {
   const invoke = buildInvocation(stringOption(options, "invoke-command"), stringOption(options, "invoke-url"), "POST", timeoutSeconds);
   const verify = buildInvocation(stringOption(options, "verify-command"), stringOption(options, "verify-url"), "GET", timeoutSeconds);
   const inputsFile = stringOption(options, "inputs-file");
-  const inputs = inputsFile ? (0, import_shared13.parseFeatureInputs)(JSON.parse(await (0, import_promises6.readFile)(inputsFile, "utf8"))) : [];
+  const inputs = inputsFile ? (0, import_shared13.parseFeatureInputs)(JSON.parse(await (0, import_promises7.readFile)(inputsFile, "utf8"))) : [];
   const notesFile = stringOption(options, "notes-file");
-  const notes = notesFile ? await (0, import_promises6.readFile)(notesFile, "utf8") : "";
+  const notes = notesFile ? await (0, import_promises7.readFile)(notesFile, "utf8") : "";
   const clientId = await resolveId(clientFilter);
   const resolved = options["skip-verify"] === true ? void 0 : await runVerification(client, clientId, verify, context.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS2, log);
   const created = await client.features.create({
@@ -22836,14 +23703,14 @@ async function runUpdateFeature(argv, client, resolveId, log) {
   }
   const inputsFile = stringOption(options, "inputs-file");
   if (inputsFile !== void 0) {
-    patch.inputs = (0, import_shared13.parseFeatureInputs)(JSON.parse(await (0, import_promises6.readFile)(inputsFile, "utf8")));
+    patch.inputs = (0, import_shared13.parseFeatureInputs)(JSON.parse(await (0, import_promises7.readFile)(inputsFile, "utf8")));
   }
   const output = stringOption(options, "output");
   if (output !== void 0)
     patch.output = output;
   const notesFile = stringOption(options, "notes-file");
   if (notesFile !== void 0)
-    patch.notes = await (0, import_promises6.readFile)(notesFile, "utf8");
+    patch.notes = await (0, import_promises7.readFile)(notesFile, "utf8");
   if (status !== void 0)
     patch.status = status;
   if (Object.keys(patch).length === 0) {
@@ -22935,11 +23802,11 @@ function formatFeatureDetail(feature) {
     `  id: ${feature.id}`
   ].join("\n");
 }
-var import_promises6, import_shared13, DEFAULT_POLL_INTERVAL_MS2;
+var import_promises7, import_shared13, DEFAULT_POLL_INTERVAL_MS2;
 var init_features_command = __esm({
   "dist/features-command.js"() {
     "use strict";
-    import_promises6 = require("node:fs/promises");
+    import_promises7 = require("node:fs/promises");
     import_shared13 = __toESM(require_dist(), 1);
     init_arguments();
     init_authenticated_client();
@@ -22976,7 +23843,7 @@ async function runTasksCommand(subcommand, argv, context = {}) {
     return;
   }
   if (subcommand === "list") {
-    await runList3(argv, client, log);
+    await runList4(argv, client, log);
     return;
   }
   if (subcommand === "cancel") {
@@ -23039,7 +23906,7 @@ async function runGet(argv, client, log) {
   const task = await client.tasks.get(positionals[0]);
   printTask(task, options, log);
 }
-async function runList3(argv, client, log) {
+async function runList4(argv, client, log) {
   const { options } = parse4(argv, 0);
   const pageSize = Number(stringOption(options, "page-size") ?? 20);
   const result = await client.tasks.list({ pageSize });
@@ -23155,7 +24022,7 @@ function agentsUsage() {
     "  \u767B\u8BB0\u7684\u662F Server \u4FA7\u53D7\u63A7 placement\uFF1B\u76EE\u6807\u673A\u5668\u4E0A\u5FC5\u987B\u5148\u5B89\u88C5\u5BF9\u5E94 agent \u547D\u4EE4\u3002"
   ].join("\n");
 }
-async function resolveClient(context, argv) {
+async function resolveClient2(context, argv) {
   return context.sdk ?? await createAuthenticatedClient(await resolveEnvironment({
     environment: envOverrideOf(argv),
     paths: context.paths,
@@ -23165,7 +24032,7 @@ async function resolveClient(context, argv) {
 async function runAgentsCommand(subcommand, argv, context = {}) {
   const log = context.log ?? console.log;
   if (subcommand === "list") {
-    await runList4(argv, context, log);
+    await runList5(argv, context, log);
     return;
   }
   if (subcommand === "create") {
@@ -23174,12 +24041,12 @@ async function runAgentsCommand(subcommand, argv, context = {}) {
   }
   throw new Error(agentsUsage());
 }
-async function runList4(argv, context, log) {
+async function runList5(argv, context, log) {
   const { options } = parseCommandArgs(argv, {
     value: ["env", "environment"],
     boolean: ["json"]
   });
-  const client = await resolveClient(context, argv);
+  const client = await resolveClient2(context, argv);
   const result = await client.agents.list();
   if (options.json) {
     log(JSON.stringify(result, null, 2));
@@ -23242,7 +24109,7 @@ ${agentsUsage()}`);
   const skills = multi.skill;
   if (skills && skills.length > 0)
     input.skills = skills;
-  const client = await resolveClient(context, argv);
+  const client = await resolveClient2(context, argv);
   const created = await client.agents.create(input);
   if (options.json) {
     log(JSON.stringify(created, null, 2));
@@ -23253,7 +24120,7 @@ ${agentsUsage()}`);
 async function resolveClientIdFor(context, argv, filter) {
   if (context.resolveClientIdFn)
     return context.resolveClientIdFn(filter);
-  const client = await resolveClient(context, argv);
+  const client = await resolveClient2(context, argv);
   return resolveClientId(filter, client);
 }
 var init_agents_command = __esm({
@@ -23445,7 +24312,7 @@ async function readSecretHeadersFromOptions(options, context) {
   if (clear)
     return null;
   if (file) {
-    const raw = await (0, import_promises7.readFile)(file, "utf8");
+    const raw = await (0, import_promises8.readFile)(file, "utf8");
     return parseHeadersText(raw);
   }
   if (fromStdin) {
@@ -23474,7 +24341,7 @@ async function readSecretEnvFromOptions(options, context) {
   if (clear)
     return null;
   if (file) {
-    const raw = await (0, import_promises7.readFile)(file, "utf8");
+    const raw = await (0, import_promises8.readFile)(file, "utf8");
     return parseEnvText(raw);
   }
   if (fromStdin) {
@@ -23542,7 +24409,7 @@ async function resolveBindings(client, bindFlags, bindingsFile) {
     return hit.id;
   };
   if (bindingsFile) {
-    const raw = JSON.parse(await (0, import_promises7.readFile)(bindingsFile, "utf8"));
+    const raw = JSON.parse(await (0, import_promises8.readFile)(bindingsFile, "utf8"));
     if (!Array.isArray(raw)) {
       throw new Error("--bindings-file \u5185\u5BB9\u5FC5\u987B\u662F JSON \u6570\u7EC4");
     }
@@ -23593,7 +24460,7 @@ async function resolveStdioTarget(options, context) {
                 paths: context.paths,
                 processEnv
               }),
-              new Promise((resolve2) => setTimeout(() => resolve2(null), 1500))
+              new Promise((resolve3) => setTimeout(() => resolve3(null), 1500))
             ]);
             return result && result.status === "resolved" && result.client ? result.client.clientId : void 0;
           } catch {
@@ -23761,7 +24628,7 @@ async function runMcpStdioBridge(argv, context = {}) {
   };
   const rl = (0, import_node_readline.createInterface)({ input: stdin, crlfDelay: Infinity });
   let chain = Promise.resolve();
-  await new Promise((resolve2) => {
+  await new Promise((resolve3) => {
     rl.on("line", (line) => {
       chain = chain.then(() => forwardLine(line));
     });
@@ -23774,7 +24641,7 @@ async function runMcpStdioBridge(argv, context = {}) {
           }).catch(() => {
           });
         }
-        resolve2();
+        resolve3();
       });
     });
   });
@@ -23866,7 +24733,7 @@ async function runCallCommand(argv, context, log) {
   if (argsJson !== void 0) {
     rawArgs = argsJson;
   } else if (argsFile !== void 0) {
-    rawArgs = await (0, import_promises7.readFile)(argsFile, "utf8");
+    rawArgs = await (0, import_promises8.readFile)(argsFile, "utf8");
   } else if (argsStdin) {
     rawArgs = (await readStreamLimited(context.stdin ?? process.stdin)).trim() || "{}";
   }
@@ -23945,7 +24812,7 @@ async function runUpstreamsCommand(action, rest, context, log) {
     const serverKey = stringOption(parsed.options, "server-key");
     let imported;
     if (fromMcpJson) {
-      const rawJson = await (0, import_promises7.readFile)(fromMcpJson, "utf8");
+      const rawJson = await (0, import_promises8.readFile)(fromMcpJson, "utf8");
       const candidates = (0, import_shared14.parseMcpServersJson)(rawJson);
       if (serverKey) {
         imported = candidates.find((c) => c.key === serverKey || c.suggestedSlug === serverKey);
@@ -24371,11 +25238,11 @@ async function runMcpCommand(subcommand, argv, context = {}) {
       throw new Error(mcpUsage());
   }
 }
-var import_promises7, import_node_readline, import_shared14, MAX_INPUT_BYTES;
+var import_promises8, import_node_readline, import_shared14, MAX_INPUT_BYTES;
 var init_mcp_command = __esm({
   "dist/mcp-command.js"() {
     "use strict";
-    import_promises7 = require("node:fs/promises");
+    import_promises8 = require("node:fs/promises");
     import_node_readline = require("node:readline");
     init_dist();
     import_shared14 = __toESM(require_dist(), 1);
@@ -24412,7 +25279,7 @@ function proxiesUsage() {
 function envOption2(options) {
   return stringOption(options, "env") ?? stringOption(options, "environment");
 }
-async function resolveClient2(options, context, quiet) {
+async function resolveClient3(options, context, quiet) {
   if (context.client)
     return context.client;
   const environment = await resolveEnvironment({
@@ -24450,7 +25317,7 @@ async function resolveOptionalPasswordInput(options, context) {
     throw new Error("--password-file \u4E0E --password-stdin \u4E0D\u80FD\u540C\u65F6\u4F7F\u7528");
   }
   if (filePath) {
-    const raw = await (0, import_promises8.readFile)(filePath, "utf8");
+    const raw = await (0, import_promises9.readFile)(filePath, "utf8");
     return raw.replace(/[\r\n]+$/, "");
   }
   if (fromStdin) {
@@ -24484,7 +25351,7 @@ async function runProxiesCommand(subcommand, argv, context = {}) {
       boolean: ["json"]
     });
     const json = options.json === true;
-    const client = await resolveClient2(options, context, json);
+    const client = await resolveClient3(options, context, json);
     const page = stringOption(options, "page") ? Number(stringOption(options, "page")) : void 0;
     const pageSize = stringOption(options, "page-size") ? Number(stringOption(options, "page-size")) : void 0;
     const result = await client.proxies.list({ page, pageSize });
@@ -24515,7 +25382,7 @@ async function runProxiesCommand(subcommand, argv, context = {}) {
     if (positionals.length !== 1)
       throw new Error("\u7528\u6CD5: vcpdeck proxies get <slug|id>");
     const json = options.json === true;
-    const client = await resolveClient2(options, context, json);
+    const client = await resolveClient3(options, context, json);
     const item = await client.proxies.get(positionals[0]);
     if (json) {
       log(JSON.stringify(item, null, 2));
@@ -24530,7 +25397,7 @@ async function runProxiesCommand(subcommand, argv, context = {}) {
     });
     if (positionals.length !== 1)
       throw new Error("\u7528\u6CD5: vcpdeck proxies url <slug|id>");
-    const client = await resolveClient2(options, context, true);
+    const client = await resolveClient3(options, context, true);
     const resolved = await client.proxies.resolve(positionals[0]);
     log(resolved.url);
     return;
@@ -24547,7 +25414,7 @@ async function runProxiesCommand(subcommand, argv, context = {}) {
     if (shell !== "bash" && shell !== "powershell" && shell !== "json") {
       throw new Error("--shell \u5FC5\u987B\u662F bash\u3001powershell \u6216 json");
     }
-    const client = await resolveClient2(options, context, true);
+    const client = await resolveClient3(options, context, true);
     const resolved = await client.proxies.resolve(positionals[0]);
     if (shell === "json") {
       log(JSON.stringify(resolved.env, null, 2));
@@ -24602,7 +25469,7 @@ async function runProxiesCommand(subcommand, argv, context = {}) {
       enabled: options.disabled !== true
     });
     const json = options.json === true;
-    const client = await resolveClient2(options, context, json);
+    const client = await resolveClient3(options, context, json);
     const created = await client.proxies.create(payload);
     log(json ? JSON.stringify(created, null, 2) : `\u5DF2\u521B\u5EFA\u51FA\u7AD9\u4EE3\u7406 ${created.slug} (${created.protocol}://${created.host}:${created.port})`);
     return;
@@ -24640,7 +25507,7 @@ async function runProxiesCommand(subcommand, argv, context = {}) {
       ...options.enable === true ? { enabled: true } : options.disable === true ? { enabled: false } : {}
     });
     const json = options.json === true;
-    const client = await resolveClient2(options, context, json);
+    const client = await resolveClient3(options, context, json);
     const updated = await client.proxies.update(positionals[0], patch);
     log(json ? JSON.stringify(updated, null, 2) : `\u5DF2\u66F4\u65B0\u51FA\u7AD9\u4EE3\u7406 ${updated.slug}`);
     return;
@@ -24653,7 +25520,7 @@ async function runProxiesCommand(subcommand, argv, context = {}) {
     if (positionals.length !== 1)
       throw new Error("\u7528\u6CD5: vcpdeck proxies delete <slug|id>");
     const json = options.json === true;
-    const client = await resolveClient2(options, context, json);
+    const client = await resolveClient3(options, context, json);
     const res = await client.proxies.delete(positionals[0]);
     log(json ? JSON.stringify(res, null, 2) : `\u5DF2\u5220\u9664\u51FA\u7AD9\u4EE3\u7406 ${positionals[0]}`);
     return;
@@ -24667,7 +25534,7 @@ async function runProxiesCommand(subcommand, argv, context = {}) {
       throw new Error("\u7528\u6CD5: vcpdeck proxies test <slug|id> [--url=...]");
     const input = (0, import_shared15.parseOutboundProxyTestInput)({ targetUrl: stringOption(options, "url") });
     const json = options.json === true;
-    const client = await resolveClient2(options, context, json);
+    const client = await resolveClient3(options, context, json);
     const res = await client.proxies.test(positionals[0], input);
     log(json ? JSON.stringify(res, null, 2) : `\u4EE3\u7406\u6D4B\u8BD5${res.ok ? "\u6210\u529F" : "\u5931\u8D25"}: target=${res.targetUrl} status=${res.statusCode ?? "-"} latency=${res.latencyMs}ms${res.errorMessage ? ` err=${res.errorMessage}` : ""}`);
     return;
@@ -24676,11 +25543,11 @@ async function runProxiesCommand(subcommand, argv, context = {}) {
 
 ${proxiesUsage()}`);
 }
-var import_promises8, import_shared15, MAX_PASSWORD_FILE_BYTES;
+var import_promises9, import_shared15, MAX_PASSWORD_FILE_BYTES;
 var init_proxies_command = __esm({
   "dist/proxies-command.js"() {
     "use strict";
-    import_promises8 = require("node:fs/promises");
+    import_promises9 = require("node:fs/promises");
     import_shared15 = __toESM(require_dist(), 1);
     init_arguments();
     init_authenticated_client();
@@ -26018,23 +26885,23 @@ var init_projectforge_local_mcp = __esm({
 
 // dist/projectforge-setup.js
 async function atomicWriteText(targetPath, content, mode) {
-  await (0, import_promises9.mkdir)((0, import_node_path6.dirname)(targetPath), { recursive: true });
+  await (0, import_promises10.mkdir)((0, import_node_path7.dirname)(targetPath), { recursive: true });
   const tmp = `${targetPath}.tmp-${process.pid}-${Date.now()}`;
-  await (0, import_promises9.writeFile)(tmp, content, { encoding: "utf8", ...mode ? { mode } : {} });
+  await (0, import_promises10.writeFile)(tmp, content, { encoding: "utf8", ...mode ? { mode } : {} });
   if (mode) {
     try {
-      await (0, import_promises9.chmod)(tmp, mode);
+      await (0, import_promises10.chmod)(tmp, mode);
     } catch {
     }
   }
-  await (0, import_promises9.rename)(tmp, targetPath);
+  await (0, import_promises10.rename)(tmp, targetPath);
 }
 function resolveCliEntryPath(home = (0, import_node_os6.homedir)(), explicit, argv1 = process.argv[1], platform = process.platform) {
-  const p = platform === "win32" ? import_node_path6.win32 : import_node_path6.posix;
+  const p = platform === "win32" ? import_node_path7.win32 : import_node_path7.posix;
   if (explicit?.trim())
     return p.resolve(explicit.trim());
   const globalBin = p.join(home, ".vcpdeck", "bin", "vcpdeck.cjs");
-  if ((0, import_node_fs5.existsSync)(globalBin))
+  if ((0, import_node_fs6.existsSync)(globalBin))
     return globalBin;
   if (argv1?.trim())
     return p.resolve(argv1.trim());
@@ -26087,10 +26954,10 @@ async function runProjectForgeLocalSetup(options = {}) {
   if (!token) {
     throw new Error("\u672A\u83B7\u53D6\u5230\u96C6\u7FA4\u7EDF\u4E00 Token\uFF1A\u8BF7\u5148\u914D\u7F6E CLI \u73AF\u5883\uFF08vcpdeck env add\uFF09\u6216\u4F20\u5165 --local-token=<tok>");
   }
-  const skillPath = (0, import_node_path6.join)(home, ".agents", "skills", "projectforge-local", "SKILL.md");
-  const mcpConfigPath = options.skipAgy ? null : (0, import_node_path6.join)(home, ".gemini", "config", "mcp_config.json");
-  const rulePath = options.skipAgy ? null : (0, import_node_path6.join)(home, ".gemini", "config", "rules", "projectforge-local.md");
-  const posixEnvFile = platform === "win32" ? null : (0, import_node_path6.join)(home, ".vcpdeck", "pf-local.env");
+  const skillPath = (0, import_node_path7.join)(home, ".agents", "skills", "projectforge-local", "SKILL.md");
+  const mcpConfigPath = options.skipAgy ? null : (0, import_node_path7.join)(home, ".gemini", "config", "mcp_config.json");
+  const rulePath = options.skipAgy ? null : (0, import_node_path7.join)(home, ".gemini", "config", "rules", "projectforge-local.md");
+  const posixEnvFile = platform === "win32" ? null : (0, import_node_path7.join)(home, ".vcpdeck", "pf-local.env");
   let windowsUserEnvUpdated = false;
   if (!dryRun) {
     await atomicWriteText(skillPath, PROJECTFORGE_LOCAL_SKILL_MD);
@@ -26100,7 +26967,7 @@ async function runProjectForgeLocalSetup(options = {}) {
     if (mcpConfigPath) {
       let existing = {};
       try {
-        const raw = await (0, import_promises9.readFile)(mcpConfigPath, "utf8");
+        const raw = await (0, import_promises10.readFile)(mcpConfigPath, "utf8");
         const parsed = JSON.parse(raw);
         if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
           existing = parsed;
@@ -26175,15 +27042,15 @@ export VCPDECK_PF_LOCAL_TOKEN=${safeQuoted}
     dryRun
   };
 }
-var import_node_child_process2, import_node_fs5, import_promises9, import_node_os6, import_node_path6, import_shared16, PROJECTFORGE_LOCAL_SKILL_MD, PROJECTFORGE_LOCAL_RULE_MD;
+var import_node_child_process2, import_node_fs6, import_promises10, import_node_os6, import_node_path7, import_shared16, PROJECTFORGE_LOCAL_SKILL_MD, PROJECTFORGE_LOCAL_RULE_MD;
 var init_projectforge_setup = __esm({
   "dist/projectforge-setup.js"() {
     "use strict";
     import_node_child_process2 = require("node:child_process");
-    import_node_fs5 = require("node:fs");
-    import_promises9 = require("node:fs/promises");
+    import_node_fs6 = require("node:fs");
+    import_promises10 = require("node:fs/promises");
     import_node_os6 = require("node:os");
-    import_node_path6 = require("node:path");
+    import_node_path7 = require("node:path");
     import_shared16 = __toESM(require_dist(), 1);
     init_projectforge_local_client();
     PROJECTFORGE_LOCAL_SKILL_MD = `---
@@ -26563,7 +27430,7 @@ async function runInvoke(argv, context) {
   if (rawParams) {
     params = JSON.parse(rawParams);
   } else if (paramsFile) {
-    params = JSON.parse(await (0, import_promises10.readFile)(paramsFile, "utf8"));
+    params = JSON.parse(await (0, import_promises11.readFile)(paramsFile, "utf8"));
   }
   const timeoutRaw = stringOption(options, "timeout");
   const timeoutMs = timeoutRaw ? Number.parseInt(timeoutRaw, 10) : void 0;
@@ -26682,11 +27549,11 @@ async function runSetup(argv, context) {
   }
   log(`  \u672C\u673A\u901A\u9053\u63A2\u6D4B: ${res.healthCheck.ok ? "\u901A\u8FC7" : "\u672A\u5C31\u7EEA"} (${res.healthCheck.detail})`);
 }
-var import_promises10;
+var import_promises11;
 var init_projectforge_command = __esm({
   "dist/projectforge-command.js"() {
     "use strict";
-    import_promises10 = require("node:fs/promises");
+    import_promises11 = require("node:fs/promises");
     init_arguments();
     init_authenticated_client();
     init_client_resolver();
@@ -26762,7 +27629,7 @@ async function resolveSecretOption(options, envKeyOpt, fileOpt, processEnv) {
   }
   const filePath = stringOption(options, fileOpt);
   if (filePath) {
-    const text = (await (0, import_promises11.readFile)(filePath, "utf8")).trim();
+    const text = (await (0, import_promises12.readFile)(filePath, "utf8")).trim();
     if (!text)
       throw new Error(`\u5BC6\u94A5\u6587\u4EF6 ${filePath} \u4E3A\u7A7A`);
     return text;
@@ -27023,7 +27890,7 @@ ${agent.personaText}` : "\uFF08\u672A\u8BBE\u7F6E\uFF09"}`
       throw new Error("--persona \u4E0E --persona-file \u4E0D\u80FD\u540C\u65F6\u4F7F\u7528");
     }
     if (personaFile !== void 0) {
-      personaText = await (0, import_promises11.readFile)(personaFile, "utf8");
+      personaText = await (0, import_promises12.readFile)(personaFile, "utf8");
     } else if (personaInline !== void 0) {
       personaText = personaInline;
     }
@@ -27104,7 +27971,7 @@ ${agent.personaText}` : "\uFF08\u672A\u8BBE\u7F6E\uFF09"}`
     if (options["clear-persona"]) {
       personaText = null;
     } else if (personaFile !== void 0) {
-      personaText = await (0, import_promises11.readFile)(personaFile, "utf8");
+      personaText = await (0, import_promises12.readFile)(personaFile, "utf8");
     } else if (personaInline !== void 0) {
       personaText = personaInline;
     }
@@ -27427,11 +28294,11 @@ async function runSkills(argv, context) {
 
 ${vcpUsage()}`);
 }
-var import_promises11, import_shared17;
+var import_promises12, import_shared17;
 var init_vcp_bridge_command = __esm({
   "dist/vcp-bridge-command.js"() {
     "use strict";
-    import_promises11 = require("node:fs/promises");
+    import_promises12 = require("node:fs/promises");
     import_shared17 = __toESM(require_dist(), 1);
     init_arguments();
     init_authenticated_client();
@@ -27520,7 +28387,7 @@ async function parseJsonObjectOption(options, inlineKey, fileKey) {
   if (rawInline && filePath) {
     throw new Error(`--${inlineKey} \u4E0E --${fileKey} \u4E0D\u80FD\u540C\u65F6\u6307\u5B9A`);
   }
-  const rawText = filePath ? await (0, import_promises12.readFile)(filePath, "utf8") : rawInline;
+  const rawText = filePath ? await (0, import_promises13.readFile)(filePath, "utf8") : rawInline;
   if (!rawText)
     return void 0;
   let parsed;
@@ -27546,7 +28413,7 @@ async function connectClient3(options, context) {
   return createAuthenticatedClient(env);
 }
 async function parseJsonOrAtFile(raw, flagName) {
-  const rawText = raw.startsWith("@") ? await (0, import_promises12.readFile)(raw.slice(1), "utf8") : raw;
+  const rawText = raw.startsWith("@") ? await (0, import_promises13.readFile)(raw.slice(1), "utf8") : raw;
   let parsed;
   try {
     parsed = JSON.parse(rawText);
@@ -27565,7 +28432,7 @@ async function resolveTargetConfig(targetType, options) {
   }
   if (targetType === "a2a_agent") {
     const promptFile = stringOption(options, "prompt-file");
-    const promptTemplate = promptFile ? await (0, import_promises12.readFile)(promptFile, "utf8") : stringOption(options, "prompt");
+    const promptTemplate = promptFile ? await (0, import_promises13.readFile)(promptFile, "utf8") : stringOption(options, "prompt");
     if (!promptTemplate) {
       throw new Error("a2a_agent \u8BA2\u9605\u5FC5\u987B\u63D0\u4F9B --prompt=<tpl> \u6216 --prompt-file=<path>");
     }
@@ -28226,11 +29093,11 @@ async function runEventBusCommand(subcommand, argv, context = {}) {
 
 ${eventUsage()}`);
 }
-var import_promises12, SUB_OPTION_SCHEMA, EVENT_OPTION_SCHEMA;
+var import_promises13, SUB_OPTION_SCHEMA, EVENT_OPTION_SCHEMA;
 var init_event_bus_command = __esm({
   "dist/event-bus-command.js"() {
     "use strict";
-    import_promises12 = require("node:fs/promises");
+    import_promises13 = require("node:fs/promises");
     init_arguments();
     init_authenticated_client();
     init_environment();
@@ -28390,7 +29257,7 @@ function notifyUsage() {
 function envOption3(options) {
   return stringOption(options, "env") ?? stringOption(options, "environment");
 }
-async function resolveClient3(options, context, quiet) {
+async function resolveClient4(options, context, quiet) {
   if (context.client)
     return context.client;
   const environment = await resolveEnvironment({
@@ -28477,7 +29344,7 @@ async function runNotifyCommand(subcommand, rest, context = {}) {
   if (subcommand === "kinds") {
     const parsed = parseNotifyArgs(rest);
     const json = parsed.options.json === true;
-    const client = await resolveClient3(parsed.options, context, json);
+    const client = await resolveClient4(parsed.options, context, json);
     const kinds = await client.notifications.listKinds();
     if (json) {
       log(JSON.stringify(kinds, null, 2));
@@ -28506,7 +29373,7 @@ async function runNotifyCommand(subcommand, rest, context = {}) {
     }
     const tagsRaw = stringOption(parsed.options, "tags");
     const tags = tagsRaw ? tagsRaw.split(",").map((t) => t.trim()).filter(Boolean) : void 0;
-    const client = await resolveClient3(parsed.options, context, json);
+    const client = await resolveClient4(parsed.options, context, json);
     const res = await client.notifications.send({
       channel: stringOption(parsed.options, "channel"),
       title: stringOption(parsed.options, "title"),
@@ -28528,7 +29395,7 @@ async function runNotifyCommand(subcommand, rest, context = {}) {
     const json = parsed.options.json === true;
     const page = parseOptionalInt(stringOption(parsed.options, "page"), "--page");
     const pageSize = parseOptionalInt(stringOption(parsed.options, "page-size"), "--page-size");
-    const client = await resolveClient3(parsed.options, context, json);
+    const client = await resolveClient4(parsed.options, context, json);
     const res = await client.notifications.listLogs({
       channel: stringOption(parsed.options, "channel"),
       status: stringOption(parsed.options, "status"),
@@ -28563,7 +29430,7 @@ async function runNotifyCommand(subcommand, rest, context = {}) {
     }
     const parsed = parseNotifyArgs(actionRest);
     const json = parsed.options.json === true;
-    const client = await resolveClient3(parsed.options, context, json);
+    const client = await resolveClient4(parsed.options, context, json);
     if (action === "list") {
       const page = parseOptionalInt(stringOption(parsed.options, "page"), "--page");
       const pageSize = parseOptionalInt(stringOption(parsed.options, "page-size"), "--page-size");
@@ -29260,18 +30127,18 @@ async function runStat(argv, context) {
   const { environment, client } = await openContext(context, options);
   const clientId = await resolveClientId(clientFilter, client);
   const rootDir = await resolveRootDir(client, clientId, stringOption(options, "root"), context);
-  const stat3 = await runFileJob(client, clientId, "file.stat", { rootDir, path }, context);
+  const stat4 = await runFileJob(client, clientId, "file.stat", { rootDir, path }, context);
   if (options.json === true) {
-    (context.log ?? console.log)(JSON.stringify(stat3, null, 2));
+    (context.log ?? console.log)(JSON.stringify(stat4, null, 2));
     return;
   }
   const log = context.log ?? console.log;
   log(formatEnvironmentSummary(environment));
   log([
     `Path: ${joinDisplayPath(rootDir, path)}`,
-    `Kind: ${stat3.kind}`,
-    `Size: ${stat3.size}`,
-    `Mtime: ${stat3.mtime}`
+    `Kind: ${stat4.kind}`,
+    `Size: ${stat4.size}`,
+    `Mtime: ${stat4.mtime}`
   ].join("\n"));
 }
 async function runRead(argv, context) {
@@ -29679,7 +30546,7 @@ function resolveServerUrl(baseUrl, url2) {
   }
 }
 function sleep3(ms) {
-  return new Promise((resolve2) => setTimeout(resolve2, ms));
+  return new Promise((resolve3) => setTimeout(resolve3, ms));
 }
 async function putFilePart(client, jobId, partNumber, initialUrl, bytes, context) {
   const fetcher = context.directFetch ?? globalThis.fetch;
@@ -30972,7 +31839,7 @@ function parseTimeoutSeconds(options) {
   return seconds;
 }
 function sleep4(ms) {
-  return new Promise((resolve2) => setTimeout(resolve2, ms));
+  return new Promise((resolve3) => setTimeout(resolve3, ms));
 }
 function validateArchives(zipPaths) {
   const archives = zipPaths.map(platformOfFile);
@@ -31041,9 +31908,9 @@ function platformOfFile(path) {
   };
 }
 function sha256File(path) {
-  return new Promise((resolve2, reject) => {
+  return new Promise((resolve3, reject) => {
     const hash = (0, import_node_crypto3.createHash)("sha256");
-    (0, import_node_fs4.createReadStream)(path).on("error", reject).on("data", (chunk) => hash.update(chunk)).on("end", () => resolve2(hash.digest("hex")));
+    (0, import_node_fs4.createReadStream)(path).on("error", reject).on("data", (chunk) => hash.update(chunk)).on("end", () => resolve3(hash.digest("hex")));
   });
 }
 async function uploadOne(client, zipPath, log, context, archive) {
@@ -31725,7 +32592,7 @@ function helpText() {
     "  vcpdeck frp mapping delete <mappingId> [--timeout=<seconds>] [--env=<name>] [--json]",
     "",
     "Storage:",
-    "  vcpdeck storage status [--env=<name>] [--json]",
+    "  vcpdeck storage status|stats|list|upload|download|update|delete|gc [--env=<name>] [--json]",
     "",
     "MCP \u7F51\u5173\uFF08ADR-0068\uFF09:",
     "  vcpdeck mcp stdio [--profile=<slug>] [--env=<name>] [--server=<url> --token=<token>]",

@@ -32,7 +32,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.47.2";
+    exports2.VERSION = "0.48.0";
   }
 });
 
@@ -9918,6 +9918,470 @@ var require_solidified_script = __commonJS({
   }
 });
 
+// ../shared/dist/storage-resources.js
+var require_storage_resources = __commonJS({
+  "../shared/dist/storage-resources.js"(exports2) {
+    "use strict";
+    Object.defineProperty(exports2, "__esModule", { value: true });
+    exports2.StorageResourceProtocolError = exports2.STORAGE_RESOURCE_LIMITS = exports2.STORAGE_RESOURCE_ERROR_CODES = exports2.STORAGE_SORT_ORDERS = exports2.STORAGE_RESOURCE_SORT_FIELDS = exports2.STORAGE_FILE_STATUSES = exports2.STORAGE_MEDIA_CATEGORIES = void 0;
+    exports2.classifyStorageMimeCategory = classifyStorageMimeCategory;
+    exports2.isStoragePreviewable = isStoragePreviewable;
+    exports2.parseStorageNamespace = parseStorageNamespace;
+    exports2.parseStorageTags = parseStorageTags;
+    exports2.parseStorageFilename = parseStorageFilename;
+    exports2.parseStorageResourceListQuery = parseStorageResourceListQuery;
+    exports2.parseUpdateStorageResourceRequest = parseUpdateStorageResourceRequest;
+    exports2.parseBatchDeleteStorageResourcesRequest = parseBatchDeleteStorageResourcesRequest;
+    exports2.parseStorageGcPreviewOptions = parseStorageGcPreviewOptions;
+    exports2.parseStorageGcRunRequest = parseStorageGcRunRequest;
+    exports2.STORAGE_MEDIA_CATEGORIES = [
+      "image",
+      "video",
+      "audio",
+      "document",
+      "archive",
+      "other"
+    ];
+    exports2.STORAGE_FILE_STATUSES = [
+      "pending",
+      "completed",
+      "failed"
+    ];
+    exports2.STORAGE_RESOURCE_SORT_FIELDS = [
+      "createdAt",
+      "size",
+      "filename"
+    ];
+    exports2.STORAGE_SORT_ORDERS = ["asc", "desc"];
+    exports2.STORAGE_RESOURCE_ERROR_CODES = {
+      INVALID_INPUT: "STORAGE_RESOURCE_INVALID_INPUT",
+      FILE_NOT_FOUND: "STORAGE_FILE_NOT_FOUND",
+      FILE_PINNED: "STORAGE_FILE_PINNED",
+      FILE_HAS_ACTIVE_SHARES: "FILE_HAS_ACTIVE_SHARES",
+      STORAGE_PROVIDER_MISMATCH: "STORAGE_PROVIDER_MISMATCH",
+      GC_DISK_SCAN_UNSUPPORTED: "STORAGE_GC_DISK_SCAN_UNSUPPORTED",
+      UPLOAD_TOO_LARGE: "STORAGE_UPLOAD_TOO_LARGE"
+    };
+    exports2.STORAGE_RESOURCE_LIMITS = {
+      namespacePattern: /^[a-z0-9][a-z0-9._-]{0,63}$/,
+      maxFilenameLength: 255,
+      maxTags: 16,
+      maxTagLength: 32,
+      maxNoteLength: 500,
+      maxBatchDeleteIds: 100,
+      maxMcpInlineBytes: 10 * 1024 * 1024,
+      defaultStalePendingHours: 24,
+      maxStalePendingHours: 24 * 30,
+      defaultPageSize: 20,
+      maxPageSize: 100
+    };
+    var StorageResourceProtocolError = class extends Error {
+      code = exports2.STORAGE_RESOURCE_ERROR_CODES.INVALID_INPUT;
+      constructor(message) {
+        super(message);
+        this.name = "StorageResourceProtocolError";
+      }
+    };
+    exports2.StorageResourceProtocolError = StorageResourceProtocolError;
+    var IMAGE_EXTS = /* @__PURE__ */ new Set([
+      "png",
+      "jpg",
+      "jpeg",
+      "webp",
+      "gif",
+      "svg",
+      "avif",
+      "bmp",
+      "ico"
+    ]);
+    var VIDEO_EXTS = /* @__PURE__ */ new Set(["mp4", "webm", "mkv", "mov", "avi"]);
+    var AUDIO_EXTS = /* @__PURE__ */ new Set(["mp3", "wav", "ogg", "flac", "aac", "m4a"]);
+    var DOCUMENT_EXTS = /* @__PURE__ */ new Set([
+      "pdf",
+      "txt",
+      "log",
+      "md",
+      "json",
+      "csv",
+      "xml",
+      "yaml",
+      "yml",
+      "doc",
+      "docx",
+      "xls",
+      "xlsx",
+      "ppt",
+      "pptx"
+    ]);
+    var ARCHIVE_EXTS = /* @__PURE__ */ new Set([
+      "zip",
+      "tar",
+      "gz",
+      "tgz",
+      "bz2",
+      "xz",
+      "7z",
+      "rar"
+    ]);
+    var PREVIEWABLE_EXTS = /* @__PURE__ */ new Set([
+      "png",
+      "jpg",
+      "jpeg",
+      "webp",
+      "gif",
+      "svg",
+      "avif",
+      "bmp",
+      "ico",
+      "pdf",
+      "mp4",
+      "webm",
+      "mp3",
+      "wav",
+      "ogg",
+      "txt",
+      "log",
+      "md",
+      "json",
+      "csv",
+      "xml"
+    ]);
+    function fileExtension(filename) {
+      const idx = filename.lastIndexOf(".");
+      if (idx <= 0 || idx === filename.length - 1)
+        return "";
+      return filename.slice(idx + 1).toLowerCase();
+    }
+    function classifyStorageMimeCategory(mimeType, filename) {
+      const mime = (mimeType ?? "").toLowerCase();
+      if (mime.startsWith("image/"))
+        return "image";
+      if (mime.startsWith("video/"))
+        return "video";
+      if (mime.startsWith("audio/"))
+        return "audio";
+      if (mime === "application/pdf" || mime.startsWith("text/") || mime === "application/json" || mime === "application/xml") {
+        return "document";
+      }
+      if (mime === "application/zip" || mime === "application/x-tar" || mime === "application/gzip" || mime === "application/x-7z-compressed") {
+        return "archive";
+      }
+      const ext = fileExtension(filename);
+      if (IMAGE_EXTS.has(ext))
+        return "image";
+      if (VIDEO_EXTS.has(ext))
+        return "video";
+      if (AUDIO_EXTS.has(ext))
+        return "audio";
+      if (DOCUMENT_EXTS.has(ext))
+        return "document";
+      if (ARCHIVE_EXTS.has(ext))
+        return "archive";
+      return "other";
+    }
+    function isStoragePreviewable(filename) {
+      return PREVIEWABLE_EXTS.has(fileExtension(filename));
+    }
+    function isPlainRecord(value) {
+      return typeof value === "object" && value !== null && !Array.isArray(value);
+    }
+    function parseStorageNamespace(raw) {
+      if (typeof raw !== "string") {
+        throw new StorageResourceProtocolError("namespace must be a string");
+      }
+      const trimmed = raw.trim().toLowerCase();
+      if (!exports2.STORAGE_RESOURCE_LIMITS.namespacePattern.test(trimmed)) {
+        throw new StorageResourceProtocolError("namespace must match /^[a-z0-9][a-z0-9._-]{0,63}$/");
+      }
+      return trimmed;
+    }
+    function parseStorageTags(raw) {
+      if (!Array.isArray(raw)) {
+        throw new StorageResourceProtocolError("tags must be an array of strings");
+      }
+      const seen = /* @__PURE__ */ new Set();
+      const result = [];
+      for (const item of raw) {
+        if (typeof item !== "string") {
+          throw new StorageResourceProtocolError("each tag must be a string");
+        }
+        const trimmed = item.trim();
+        if (!trimmed)
+          continue;
+        if (trimmed.length > exports2.STORAGE_RESOURCE_LIMITS.maxTagLength) {
+          throw new StorageResourceProtocolError(`tag exceeds max length (${exports2.STORAGE_RESOURCE_LIMITS.maxTagLength})`);
+        }
+        if (!seen.has(trimmed)) {
+          seen.add(trimmed);
+          result.push(trimmed);
+        }
+      }
+      if (result.length > exports2.STORAGE_RESOURCE_LIMITS.maxTags) {
+        throw new StorageResourceProtocolError(`tags count exceeds max (${exports2.STORAGE_RESOURCE_LIMITS.maxTags})`);
+      }
+      return result;
+    }
+    function parseStorageFilename(raw) {
+      if (typeof raw !== "string") {
+        throw new StorageResourceProtocolError("filename must be a string");
+      }
+      const trimmed = raw.trim();
+      if (!trimmed || trimmed.length > exports2.STORAGE_RESOURCE_LIMITS.maxFilenameLength) {
+        throw new StorageResourceProtocolError(`filename must be 1..${exports2.STORAGE_RESOURCE_LIMITS.maxFilenameLength} characters`);
+      }
+      if (/[\\/\0\r\n]/.test(trimmed)) {
+        throw new StorageResourceProtocolError("filename cannot contain path separators or control characters");
+      }
+      return trimmed;
+    }
+    function parseOptionalBooleanQuery(value, field) {
+      if (value === void 0 || value === "")
+        return void 0;
+      if (typeof value === "boolean")
+        return value;
+      if (value === "true")
+        return true;
+      if (value === "false")
+        return false;
+      throw new StorageResourceProtocolError(`${field} must be a boolean`);
+    }
+    function parsePositiveInt(value, fallback, min, max, field) {
+      if (value === void 0 || value === "")
+        return fallback;
+      const parsed = typeof value === "number" ? value : Number(value);
+      if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+        throw new StorageResourceProtocolError(`${field} must be an integer between ${min} and ${max}`);
+      }
+      return parsed;
+    }
+    function parseStorageResourceListQuery(raw) {
+      const allowed = /* @__PURE__ */ new Set([
+        "q",
+        "namespace",
+        "purpose",
+        "tag",
+        "category",
+        "status",
+        "pinned",
+        "expired",
+        "sortBy",
+        "sortOrder",
+        "page",
+        "pageSize"
+      ]);
+      for (const key of Object.keys(raw)) {
+        if (!allowed.has(key)) {
+          throw new StorageResourceProtocolError(`Unknown query parameter: ${key}`);
+        }
+      }
+      const q = typeof raw.q === "string" && raw.q.trim() ? raw.q.trim() : void 0;
+      const namespace = typeof raw.namespace === "string" && raw.namespace.trim() ? parseStorageNamespace(raw.namespace) : void 0;
+      const purpose = typeof raw.purpose === "string" && raw.purpose.trim() ? raw.purpose.trim() : void 0;
+      const tag = typeof raw.tag === "string" && raw.tag.trim() ? raw.tag.trim() : void 0;
+      let category;
+      if (raw.category !== void 0 && raw.category !== "") {
+        if (typeof raw.category !== "string" || !exports2.STORAGE_MEDIA_CATEGORIES.includes(raw.category)) {
+          throw new StorageResourceProtocolError("Invalid category");
+        }
+        category = raw.category;
+      }
+      let status;
+      if (raw.status !== void 0 && raw.status !== "") {
+        if (typeof raw.status !== "string" || !exports2.STORAGE_FILE_STATUSES.includes(raw.status)) {
+          throw new StorageResourceProtocolError("Invalid status");
+        }
+        status = raw.status;
+      }
+      let sortBy = "createdAt";
+      if (raw.sortBy !== void 0 && raw.sortBy !== "") {
+        if (typeof raw.sortBy !== "string" || !exports2.STORAGE_RESOURCE_SORT_FIELDS.includes(raw.sortBy)) {
+          throw new StorageResourceProtocolError("Invalid sortBy");
+        }
+        sortBy = raw.sortBy;
+      }
+      let sortOrder = "desc";
+      if (raw.sortOrder !== void 0 && raw.sortOrder !== "") {
+        if (typeof raw.sortOrder !== "string" || !exports2.STORAGE_SORT_ORDERS.includes(raw.sortOrder)) {
+          throw new StorageResourceProtocolError("Invalid sortOrder");
+        }
+        sortOrder = raw.sortOrder;
+      }
+      return {
+        ...q ? { q } : {},
+        ...namespace ? { namespace } : {},
+        ...purpose ? { purpose } : {},
+        ...tag ? { tag } : {},
+        ...category ? { category } : {},
+        ...status ? { status } : {},
+        ...raw.pinned !== void 0 && raw.pinned !== "" ? { pinned: parseOptionalBooleanQuery(raw.pinned, "pinned") } : {},
+        ...raw.expired !== void 0 && raw.expired !== "" ? { expired: parseOptionalBooleanQuery(raw.expired, "expired") } : {},
+        sortBy,
+        sortOrder,
+        page: parsePositiveInt(raw.page, 1, 1, 1e5, "page"),
+        pageSize: parsePositiveInt(raw.pageSize, exports2.STORAGE_RESOURCE_LIMITS.defaultPageSize, 1, exports2.STORAGE_RESOURCE_LIMITS.maxPageSize, "pageSize")
+      };
+    }
+    function parseUpdateStorageResourceRequest(raw) {
+      if (!isPlainRecord(raw)) {
+        throw new StorageResourceProtocolError("Request body must be an object");
+      }
+      const allowed = /* @__PURE__ */ new Set([
+        "filename",
+        "namespace",
+        "tags",
+        "note",
+        "pinned",
+        "expiresAt"
+      ]);
+      for (const key of Object.keys(raw)) {
+        if (!allowed.has(key)) {
+          throw new StorageResourceProtocolError(`Unknown field: ${key}`);
+        }
+      }
+      const result = {};
+      if (raw.filename !== void 0) {
+        result.filename = parseStorageFilename(raw.filename);
+      }
+      if (raw.namespace !== void 0) {
+        result.namespace = parseStorageNamespace(raw.namespace);
+      }
+      if (raw.tags !== void 0) {
+        result.tags = parseStorageTags(raw.tags);
+      }
+      if (raw.note !== void 0) {
+        if (raw.note === null) {
+          result.note = null;
+        } else if (typeof raw.note === "string") {
+          const trimmed = raw.note.trim();
+          if (trimmed.length > exports2.STORAGE_RESOURCE_LIMITS.maxNoteLength) {
+            throw new StorageResourceProtocolError(`note exceeds max length (${exports2.STORAGE_RESOURCE_LIMITS.maxNoteLength})`);
+          }
+          result.note = trimmed ? trimmed : null;
+        } else {
+          throw new StorageResourceProtocolError("note must be a string or null");
+        }
+      }
+      if (raw.pinned !== void 0) {
+        if (typeof raw.pinned !== "boolean") {
+          throw new StorageResourceProtocolError("pinned must be a boolean");
+        }
+        result.pinned = raw.pinned;
+      }
+      if (raw.expiresAt !== void 0) {
+        if (raw.expiresAt === null) {
+          result.expiresAt = null;
+        } else if (typeof raw.expiresAt === "string") {
+          const parsed = Date.parse(raw.expiresAt);
+          if (!Number.isFinite(parsed)) {
+            throw new StorageResourceProtocolError("expiresAt must be an ISO date");
+          }
+          result.expiresAt = new Date(parsed).toISOString();
+        } else {
+          throw new StorageResourceProtocolError("expiresAt must be an ISO string or null");
+        }
+      }
+      if (Object.keys(result).length === 0) {
+        throw new StorageResourceProtocolError("At least one field is required");
+      }
+      return result;
+    }
+    function parseBatchDeleteStorageResourcesRequest(raw) {
+      if (!isPlainRecord(raw)) {
+        throw new StorageResourceProtocolError("Request body must be an object");
+      }
+      for (const key of Object.keys(raw)) {
+        if (key !== "ids" && key !== "force") {
+          throw new StorageResourceProtocolError(`Unknown field: ${key}`);
+        }
+      }
+      if (!Array.isArray(raw.ids) || raw.ids.length === 0) {
+        throw new StorageResourceProtocolError("ids must be a non-empty array");
+      }
+      const ids = [];
+      const seen = /* @__PURE__ */ new Set();
+      for (const item of raw.ids) {
+        if (typeof item !== "string" || !item.trim()) {
+          throw new StorageResourceProtocolError("each id must be a non-empty string");
+        }
+        const trimmed = item.trim();
+        if (!seen.has(trimmed)) {
+          seen.add(trimmed);
+          ids.push(trimmed);
+        }
+      }
+      if (ids.length > exports2.STORAGE_RESOURCE_LIMITS.maxBatchDeleteIds) {
+        throw new StorageResourceProtocolError(`ids exceeds max (${exports2.STORAGE_RESOURCE_LIMITS.maxBatchDeleteIds})`);
+      }
+      if (raw.force !== void 0 && typeof raw.force !== "boolean") {
+        throw new StorageResourceProtocolError("force must be a boolean");
+      }
+      return {
+        ids,
+        ...raw.force !== void 0 ? { force: raw.force } : {}
+      };
+    }
+    function parseStorageGcPreviewOptions(raw) {
+      for (const key of Object.keys(raw)) {
+        if (key !== "stalePendingHours" && key !== "includeLocalScan") {
+          throw new StorageResourceProtocolError(`Unknown query parameter: ${key}`);
+        }
+      }
+      const stalePendingHours = parsePositiveInt(raw.stalePendingHours, exports2.STORAGE_RESOURCE_LIMITS.defaultStalePendingHours, 1, exports2.STORAGE_RESOURCE_LIMITS.maxStalePendingHours, "stalePendingHours");
+      const includeLocalScan = parseOptionalBooleanQuery(raw.includeLocalScan, "includeLocalScan") ?? true;
+      return { stalePendingHours, includeLocalScan };
+    }
+    function parseStorageGcRunRequest(raw) {
+      if (!isPlainRecord(raw)) {
+        throw new StorageResourceProtocolError("Request body must be an object");
+      }
+      const allowed = /* @__PURE__ */ new Set([
+        "cleanExpired",
+        "cleanStalePending",
+        "cleanDbGhosts",
+        "cleanDiskOrphans",
+        "stalePendingHours",
+        "orphanKeys"
+      ]);
+      for (const key of Object.keys(raw)) {
+        if (!allowed.has(key)) {
+          throw new StorageResourceProtocolError(`Unknown field: ${key}`);
+        }
+      }
+      const boolField = (k) => {
+        const v = raw[k];
+        if (v === void 0)
+          return void 0;
+        if (typeof v !== "boolean") {
+          throw new StorageResourceProtocolError(`${k} must be a boolean`);
+        }
+        return v;
+      };
+      let orphanKeys;
+      if (raw.orphanKeys !== void 0) {
+        if (!Array.isArray(raw.orphanKeys)) {
+          throw new StorageResourceProtocolError("orphanKeys must be an array");
+        }
+        orphanKeys = raw.orphanKeys.map((item) => {
+          if (typeof item !== "string" || !item.trim()) {
+            throw new StorageResourceProtocolError("each orphanKey must be a non-empty string");
+          }
+          return item.trim();
+        });
+      }
+      return {
+        ...boolField("cleanExpired") !== void 0 ? { cleanExpired: boolField("cleanExpired") } : {},
+        ...boolField("cleanStalePending") !== void 0 ? { cleanStalePending: boolField("cleanStalePending") } : {},
+        ...boolField("cleanDbGhosts") !== void 0 ? { cleanDbGhosts: boolField("cleanDbGhosts") } : {},
+        ...boolField("cleanDiskOrphans") !== void 0 ? { cleanDiskOrphans: boolField("cleanDiskOrphans") } : {},
+        ...raw.stalePendingHours !== void 0 ? {
+          stalePendingHours: parsePositiveInt(raw.stalePendingHours, exports2.STORAGE_RESOURCE_LIMITS.defaultStalePendingHours, 1, exports2.STORAGE_RESOURCE_LIMITS.maxStalePendingHours, "stalePendingHours")
+        } : {},
+        ...orphanKeys !== void 0 ? { orphanKeys } : {}
+      };
+    }
+  }
+});
+
 // ../shared/dist/index.js
 var require_dist = __commonJS({
   "../shared/dist/index.js"(exports2) {
@@ -10549,6 +11013,7 @@ var require_dist = __commonJS({
     __exportStar(require_llm_provider(), exports2);
     __exportStar(require_builtin_agent(), exports2);
     __exportStar(require_solidified_script(), exports2);
+    __exportStar(require_storage_resources(), exports2);
   }
 });
 
@@ -11008,7 +11473,102 @@ function createStorageApi(client) {
     previewUrl: (key) => `/api/storage/preview/${encodeURIComponent(key)}`,
     createDownloadToken: (input, signal) => client.request("POST", "/api/storage/download-token", input, signal),
     delete: (key, signal) => client.request("DELETE", `/api/storage/raw/${encodeURIComponent(key)}`, void 0, signal),
-    setBackend: (input, signal) => client.request("PUT", "/api/storage/config", input, signal)
+    setBackend: (input, signal) => client.request("PUT", "/api/storage/config", input, signal),
+    // ── 存储资源管理 ──
+    getStats: (signal) => client.request("GET", "/api/storage/stats", void 0, signal),
+    listFiles: (query = {}, signal) => {
+      const params = new URLSearchParams();
+      if (query.q)
+        params.set("q", query.q);
+      if (query.namespace)
+        params.set("namespace", query.namespace);
+      if (query.purpose)
+        params.set("purpose", query.purpose);
+      if (query.tag)
+        params.set("tag", query.tag);
+      if (query.category)
+        params.set("category", query.category);
+      if (query.status)
+        params.set("status", query.status);
+      if (query.pinned !== void 0)
+        params.set("pinned", String(query.pinned));
+      if (query.expired !== void 0) {
+        params.set("expired", String(query.expired));
+      }
+      if (query.sortBy)
+        params.set("sortBy", query.sortBy);
+      if (query.sortOrder)
+        params.set("sortOrder", query.sortOrder);
+      if (query.page)
+        params.set("page", String(query.page));
+      if (query.pageSize)
+        params.set("pageSize", String(query.pageSize));
+      const qs = params.toString();
+      return client.request("GET", `/api/storage/files${qs ? `?${qs}` : ""}`, void 0, signal);
+    },
+    getFile: (id, signal) => client.request("GET", `/api/storage/files/${encodeURIComponent(id)}`, void 0, signal),
+    uploadFile: async (input, signal) => {
+      if (!client.requestRaw) {
+        throw new Error("SDK client does not support requestRaw");
+      }
+      const params = new URLSearchParams({ filename: input.filename });
+      if (input.namespace)
+        params.set("namespace", input.namespace);
+      if (input.purpose)
+        params.set("purpose", input.purpose);
+      if (input.tags && input.tags.length > 0) {
+        params.set("tags", input.tags.join(","));
+      }
+      if (input.note)
+        params.set("note", input.note);
+      if (input.pinned !== void 0)
+        params.set("pinned", String(input.pinned));
+      if (input.ttlSeconds !== void 0) {
+        params.set("ttlSeconds", String(input.ttlSeconds));
+      }
+      if (input.clientId)
+        params.set("clientId", input.clientId);
+      if (input.mimeType)
+        params.set("mimeType", input.mimeType);
+      const headers = {
+        "Content-Type": "application/octet-stream"
+      };
+      if (input.mimeType) {
+        headers["X-File-Mime-Type"] = input.mimeType;
+      }
+      const res = await client.requestRaw("POST", `/api/storage/files/upload?${params.toString()}`, {
+        body: input.body,
+        headers,
+        signal,
+        duplex: input.duplex
+      });
+      return res.data;
+    },
+    updateFile: (id, patch, signal) => client.request("PATCH", `/api/storage/files/${encodeURIComponent(id)}`, patch, signal),
+    deleteFile: (id, options = {}, signal) => {
+      const qs = options.force ? "?force=true" : "";
+      return client.request("DELETE", `/api/storage/files/${encodeURIComponent(id)}${qs}`, void 0, signal);
+    },
+    batchDeleteFiles: (input, signal) => client.request("POST", "/api/storage/files/batch-delete", input, signal),
+    previewGc: (options = {}, signal) => {
+      const params = new URLSearchParams();
+      if (options.stalePendingHours !== void 0) {
+        params.set("stalePendingHours", String(options.stalePendingHours));
+      }
+      if (options.includeLocalScan !== void 0) {
+        params.set("includeLocalScan", String(options.includeLocalScan));
+      }
+      const qs = params.toString();
+      return client.request("GET", `/api/storage/gc/preview${qs ? `?${qs}` : ""}`, void 0, signal);
+    },
+    runGc: (input, signal) => client.request("POST", "/api/storage/gc/run", input, signal),
+    listReleaseArchives: (signal) => client.request("GET", "/api/storage/releases", void 0, signal),
+    downloadBinary: (path2, signal) => {
+      if (!client.requestBinary) {
+        throw new Error("SDK client does not support requestBinary");
+      }
+      return client.requestBinary("GET", path2, { signal });
+    }
   };
 }
 
