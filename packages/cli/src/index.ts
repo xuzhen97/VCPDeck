@@ -229,7 +229,7 @@ export function helpText(): string {
 		"  vcpdeck frp mapping delete <mappingId> [--timeout=<seconds>] [--env=<name>] [--json]",
 		"",
 		"Storage:",
-		"  vcpdeck storage status [--env=<name>] [--json]",
+		"  vcpdeck storage status|stats|list|upload|download|update|delete|gc [--env=<name>] [--json]",
 		"",
 		"MCP 网关（ADR-0068）:",
 		"  vcpdeck mcp stdio [--profile=<slug>] [--env=<name>] [--server=<url> --token=<token>]",

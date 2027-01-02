@@ -19,6 +19,7 @@ import { MachinesPage } from "@/pages/machines-page";
 import { MachineWorkspace } from "@/pages/machine-workspace";
 import { OAuthAuthorizePage } from "@/pages/oauth-authorize-page";
 import { ReleasesPage } from "@/pages/releases-page";
+import { StorageResourcesPage } from "@/pages/storage-resources-page";
 import { ProjectForgePage } from "@/pages/projectforge-page";
 import { SettingsPage } from "@/pages/settings-page";
 import { VcpMemoryPage } from "@/pages/vcp-memory-page";
@@ -65,11 +66,7 @@ export function AppRoutes() {
 				<Route path="/mcp" element={<McpPage />} />
 				<Route path="/event-bus" element={<EventBusPage />} />
 				<Route path="/releases" element={<ReleasesPage />} />
-				{/* 兼容旧入口：存储已并入设置模块 */}
-				<Route
-					path="/storage"
-					element={<Navigate to="/settings/storage" replace />}
-				/>
+				<Route path="/storage" element={<StorageResourcesPage />} />
 				<Route path="/settings/*" element={<SettingsPage />} />
 				<Route path="*" element={<Navigate to="/dashboard" replace />} />
 			</Routes>

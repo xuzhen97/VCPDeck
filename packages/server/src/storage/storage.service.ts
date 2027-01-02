@@ -151,6 +151,12 @@ export class StorageService implements OnModuleInit {
 		return this.getProvider() instanceof AlibabaStorageProvider ? "alibaba" : "local";
 	}
 
+	/** 当前激活后端为 local 时返回实例，否则返回 null。 */
+	getLocalProvider(): LocalStorageProvider | null {
+		const p = this.getProvider();
+		return p instanceof LocalStorageProvider ? p : null;
+	}
+
 	/** 是否支持目标机直连下载（ADR-0016：字节不经过 Server） */
 	supportsDirectDownload(): boolean {
 		const p = this.getProvider();

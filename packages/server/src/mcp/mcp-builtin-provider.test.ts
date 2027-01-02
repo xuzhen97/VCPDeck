@@ -307,6 +307,21 @@ function createProviderFixture(projectForge?: unknown, vcpBridge?: unknown) {
 		prisma as any,
 		projectForge as any,
 		vcpBridge as any,
+		undefined,
+		undefined,
+		undefined,
+		undefined,
+		undefined,
+		undefined,
+		{
+			getStats: vi.fn().mockResolvedValue({ activeBackend: "local", combinedBytes: 0 }),
+			listFiles: vi.fn().mockResolvedValue({ data: [], total: 0, page: 1, pageSize: 20, totalPages: 0 }),
+			uploadFile: vi.fn().mockResolvedValue({ item: { id: "file-new" }, duplicateOf: [] }),
+			updateFile: vi.fn().mockResolvedValue({ id: "file-1", pinned: true }),
+			deleteFile: vi.fn().mockResolvedValue({ id: "file-1", deleted: true, invalidatedShares: 0 }),
+			previewGc: vi.fn().mockResolvedValue({ activeBackend: "local", expiredFiles: [] }),
+			runGc: vi.fn().mockResolvedValue({ activeBackend: "local", cleanedExpiredCount: 0 }),
+		} as any,
 	);
 
 	return {
@@ -335,10 +350,10 @@ function createProviderFixture(projectForge?: unknown, vcpBridge?: unknown) {
 }
 
 describe("McpBuiltinProvider", () => {
-	it("registers 101 unique control-plane tools within schema and 64-char naming bounds", () => {
+	it("registers 107 unique control-plane tools within schema and 64-char naming bounds", () => {
 		const { provider } = createProviderFixture();
 		const tools = provider.listTools();
-		expect(tools).toHaveLength(101);
+		expect(tools).toHaveLength(107);
 		const seen = new Set<string>();
 		for (const tool of tools) {
 			expect(seen.has(tool.rawName)).toBe(false);
@@ -718,5 +733,33 @@ describe("McpBuiltinProvider", () => {
 			clientId: "c1",
 			name: "alpha",
 		});
+	});
+
+	it("exposes storage resource management tools and invokes StorageResourceService", async () => {
+		const { provider } = createProviderFixture();
+		const stats = await provider.callTool("storage_stats", {}, ACTOR);
+		expect(stats.isError).toBeUndefined();
+		expect(JSON.parse(stats.content[0]!.text)).toMatchObject({
+			activeBackend: "local",
+		});
+
+		const upload = await provider.callTool(
+			"storage_upload_content",
+			{
+				filename: "hello.txt",
+				content: "hi",
+				namespace: "agent",
+				createShare: true,
+			},
+			ACTOR,
+		);
+		expect(upload.isError).toBeUndefined();
+		expect(JSON.parse(upload.content[0]!.text)).toMatchObject({
+			item: { id: "file-new" },
+			share: { id: "share-1" },
+		});
+
+		const gc = await provider.callTool("storage_gc", { mode: "preview" }, ACTOR);
+		expect(gc.isError).toBeUndefined();
 	});
 });

@@ -49,6 +49,7 @@ describe("resolveModule", () => {
 			"MCP 网关",
 			"事件总线",
 			"发版",
+			"存储",
 			"设置",
 		]);
 		expect(MODULES.map((mod) => mod.id)).not.toContain("agent");
@@ -63,12 +64,14 @@ describe("resolveModule", () => {
 			"出站代理",
 			"消息通知",
 			"VCP 桥接",
+			"插件配置",
+			"模型分级池",
 			"身份管理",
 		]);
 		expect(
 			MODULES.find((mod) => mod.id === "settings")?.sub?.map((s) => s.path),
 		).not.toContain("/settings/network");
-		expect(MODULES.map((mod) => mod.path)).not.toContain("/storage");
+		expect(MODULES.map((mod) => mod.path)).toContain("/storage");
 	});
 });
 

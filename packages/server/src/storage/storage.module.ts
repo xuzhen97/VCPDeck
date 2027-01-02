@@ -6,16 +6,19 @@ import { AliyunDriveController } from "./aliyundrive.controller.js";
 import { StorageShareService } from "./storage-share.service.js";
 import { StorageShareController } from "./storage-share.controller.js";
 import { PublicStorageShareController } from "./public-storage-share.controller.js";
+import { StorageResourceService } from "./storage-resource.service.js";
+import { StorageResourceController } from "./storage-resource.controller.js";
 
 @Module({
 	imports: [PrismaModule],
-	providers: [StorageService, StorageShareService],
+	providers: [StorageService, StorageShareService, StorageResourceService],
 	controllers: [
 		StorageController,
+		StorageResourceController,
 		AliyunDriveController,
 		StorageShareController,
 		PublicStorageShareController,
 	],
-	exports: [StorageService, StorageShareService],
+	exports: [StorageService, StorageShareService, StorageResourceService],
 })
 export class StorageModule {}

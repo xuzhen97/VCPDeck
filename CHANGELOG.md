@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+## [0.48.0] - 2027-01-02
+
+### Added
+
+- `@vcpdeck/shared`、`@vcpdeck/server`、`@vcpdeck/sdk`、`@vcpdeck/cli`、`@vcpdeck/frontend`（[`storage-resources.ts`](packages/shared/src/storage-resources.ts)、[`storage-resource.service.ts`](packages/server/src/storage/storage-resource.service.ts)、[`mcp-storage-ops.ts`](packages/server/src/mcp/mcp-storage-ops.ts)、[`storage-resources-page.tsx`](packages/frontend/src/pages/storage-resources-page.tsx)）：
+  - **VCPDeck 存储资源管理**：仅管理当前激活存储后端（`local` / `alibaba`），扩展 `File` 元数据（`namespace` / `tags` / `note` / `pinned` / `updatedAt`），提供空间总览（含普通资产与 Release 发版归档统计及非当前后端历史条数提示）、多维检索、流式手动上传（含 `sha256` 重复提示）、`pinned` 保护锁与 `?force=true` 分享联动删除、过期/超时 `pending` 与 Local 磁盘孤儿/DB 幽灵 GC 对账；
+  - **全端打通**：Server 暴露 `/api/storage/stats|files|gc|releases`；`builtin://vcpdeck` MCP 上游新增 6 个存储资源管理工具（内建总数 `101` → `107`）；SDK 与 CLI 扩展 `vcpdeck storage stats|list|upload|download|update|delete|gc`；驾驶台恢复一级导航独立页「存储」（`/storage`），提供列表/网格双视图、内联预览、公开分享台账、发版归档占用与 GC 巡检（原 `/settings/storage` 保留底层后端配置与授权）。
+
 ## [0.47.2] - 2027-01-01
 
 ### Added

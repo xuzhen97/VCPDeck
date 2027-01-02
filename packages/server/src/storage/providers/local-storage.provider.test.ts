@@ -1,5 +1,8 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
-import { resolve } from "node:path";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { mkdtemp, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { Readable } from "node:stream";
 import {
 	LocalStorageProvider,
 	resolveStorageBaseDir,
@@ -74,5 +77,45 @@ describe("LocalStorageProvider download signature", () => {
 		await expect(provider.download("missing/file.txt")).rejects.toMatchObject({
 			name: "StorageObjectNotFoundError",
 		});
+	});
+});
+
+describe("LocalStorageProvider inventory & safe delete", () => {
+	const dirs: string[] = [];
+
+	afterEach(async () => {
+		await Promise.all(
+			dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })),
+		);
+	});
+
+	it("supports existsKey, listAllKeys, and prunes empty directories on delete", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "vcpdeck-local-storage-"));
+		dirs.push(dir);
+		const p = new LocalStorageProvider({ baseDir: dir });
+
+		await p.uploadToKey(
+			Readable.from(["hello"]),
+			{ clientId: "c1", filename: "a.txt", size: 5 },
+			"ns/sub/a.txt",
+		);
+		await p.uploadToKey(
+			Readable.from(["world!"]),
+			{ clientId: "c1", filename: "b.txt", size: 6 },
+			"b.txt",
+		);
+
+		expect(await p.existsKey("ns/sub/a.txt")).toBe(true);
+		expect(await p.existsKey("ns/missing.txt")).toBe(false);
+		expect(await p.existsKey("../escape.txt")).toBe(false);
+
+		const keys = await p.listAllKeys();
+		expect(keys.map((k) => k.key).sort()).toEqual(["b.txt", "ns/sub/a.txt"]);
+		expect(keys.find((k) => k.key === "ns/sub/a.txt")?.size).toBe(5);
+
+		await p.delete("ns/sub/a.txt");
+		expect(await p.existsKey("ns/sub/a.txt")).toBe(false);
+		await expect(stat(join(dir, "ns"))).rejects.toThrow();
+		expect(await p.existsKey("b.txt")).toBe(true);
 	});
 });

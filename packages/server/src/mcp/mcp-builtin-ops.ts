@@ -41,6 +41,7 @@ import { buildVcpBridgeBuiltinSpecs } from "./mcp-vcp-bridge-ops.js";
 import { buildEventBusBuiltinSpecs } from "./mcp-event-bus-ops.js";
 import { buildNotificationBuiltinSpecs } from "./mcp-notification-ops.js";
 import { buildBuiltinAgentOps } from "./mcp-builtin-agent-ops.js";
+import { buildStorageBuiltinSpecs } from "./mcp-storage-ops.js";
 
 function toPublicShareUrl(
 	baseUrl: string | undefined,
@@ -1666,5 +1667,6 @@ export function buildExtendedBuiltinSpecs(
 		...buildEventBusBuiltinSpecs(ctx),
 		...buildNotificationBuiltinSpecs(ctx),
 		...buildBuiltinAgentOps(ctx),
+		...buildStorageBuiltinSpecs(ctx),
 	];
 }

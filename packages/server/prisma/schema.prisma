@@ -344,8 +344,17 @@ model File {
   storageKind String    @default("local")
   expiresAt   DateTime?
   createdAt   DateTime  @default(now())
+  updatedAt   DateTime? @updatedAt
   purpose     String    @default("job")
+  namespace   String    @default("default")
+  tags        String    @default("[]")
+  note        String?
+  pinned      Boolean   @default(false)
   shares      StorageShare[]
+
+  @@index([storageKind, status, createdAt])
+  @@index([storageKind, namespace])
+  @@index([expiresAt])
 }
 
 model StorageShare {

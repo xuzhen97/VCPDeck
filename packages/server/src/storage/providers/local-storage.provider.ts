@@ -1,7 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, unlink, stat } from "node:fs/promises";
-import { resolve, dirname, sep } from "node:path";
+import { mkdir, readdir, rmdir, stat, unlink } from "node:fs/promises";
+import { dirname, relative, resolve, sep } from "node:path";
 import { randomUUID, createHmac } from "node:crypto";
 import { pipeline } from "node:stream/promises";
 import type { Readable } from "node:stream";
@@ -123,10 +123,84 @@ export class LocalStorageProvider implements StorageProvider {
 	}
 
 	async delete(key: string): Promise<void> {
+		const filePath = this.resolveSafeKeyPath(key);
 		try {
-			await unlink(resolve(this.baseDir, key));
+			await unlink(filePath);
 		} catch {
 			// 文件已不存在，忽略
+			return;
+		}
+		await this.pruneEmptyParents(dirname(filePath));
+	}
+
+	/** 探测本地对象是否存在且为常规文件；路径越界时返回 false。 */
+	async existsKey(key: string): Promise<boolean> {
+		let filePath: string;
+		try {
+			filePath = this.resolveSafeKeyPath(key);
+		} catch {
+			return false;
+		}
+		try {
+			const st = await stat(filePath);
+			return st.isFile();
+		} catch {
+			return false;
+		}
+	}
+
+	/** 列出本地 baseDir 下所有常规文件（用于 GC 磁盘孤儿对账；跳过符号链接）。 */
+	async listAllKeys(): Promise<
+		Array<{ key: string; size: number; modifiedAt: Date }>
+	> {
+		const results: Array<{ key: string; size: number; modifiedAt: Date }> = [];
+		const walk = async (dir: string): Promise<void> => {
+			let entries;
+			try {
+				entries = await readdir(dir, { withFileTypes: true });
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+				throw error;
+			}
+			for (const entry of entries) {
+				if (entry.isSymbolicLink()) continue;
+				const full = resolve(dir, entry.name);
+				if (entry.isDirectory()) {
+					await walk(full);
+				} else if (entry.isFile()) {
+					const st = await stat(full);
+					const rel = relative(this.baseDir, full).split(sep).join("/");
+					if (rel) {
+						results.push({
+							key: rel,
+							size: st.size,
+							modifiedAt: st.mtime,
+						});
+					}
+				}
+			}
+		};
+		await walk(this.baseDir);
+		return results;
+	}
+
+	/** 尝试清理已变空的父目录，绝不删除 baseDir 本身。 */
+	private async pruneEmptyParents(startDir: string): Promise<void> {
+		let current = startDir;
+		const cmpBase =
+			process.platform === "win32" ? this.baseDir.toLowerCase() : this.baseDir;
+		while (true) {
+			const cmpCurrent =
+				process.platform === "win32" ? current.toLowerCase() : current;
+			if (cmpCurrent === cmpBase || !cmpCurrent.startsWith(cmpBase)) break;
+			try {
+				await rmdir(current);
+			} catch {
+				break;
+			}
+			const parent = dirname(current);
+			if (parent === current) break;
+			current = parent;
 		}
 	}
 

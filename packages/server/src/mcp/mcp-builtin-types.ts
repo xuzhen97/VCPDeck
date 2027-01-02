@@ -22,6 +22,7 @@ import type { PrismaService } from "../prisma/prisma.service.js";
 import type { ReleaseOrchestrator } from "../release/release.orchestrator.js";
 import type { ReleaseService } from "../release/release.service.js";
 import type { StorageShareService } from "../storage/storage-share.service.js";
+import type { StorageResourceService } from "../storage/storage-resource.service.js";
 import type { StorageService } from "../storage/storage.service.js";
 import type { TailnetKeyService } from "../tailnet/tailnet-key.service.js";
 import type { TailnetService } from "../tailnet/tailnet.service.js";
@@ -142,6 +143,7 @@ export interface BuiltinOpsContext {
 	frpInstances?: FrpsInstancesService;
 	storage?: StorageService;
 	storageShares?: StorageShareService;
+	storageResources?: StorageResourceService;
 	releases?: ReleaseService;
 	releaseOrchestrator?: ReleaseOrchestrator;
 	tailnetKeys?: TailnetKeyService;

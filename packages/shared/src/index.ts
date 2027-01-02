@@ -1346,3 +1346,6 @@ export * from "./notification.js";
 export * from "./llm-provider.js";
 export * from "./builtin-agent.js";
 export * from "./solidified-script.js";
+
+// ── 存储资源管理契约 ──
+export * from "./storage-resources.js";

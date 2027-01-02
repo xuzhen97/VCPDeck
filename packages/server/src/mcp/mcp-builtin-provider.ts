@@ -31,6 +31,7 @@ import { PrismaService } from "../prisma/prisma.service.js";
 import { ReleaseOrchestrator } from "../release/release.orchestrator.js";
 import { ReleaseService } from "../release/release.service.js";
 import { StorageShareService } from "../storage/storage-share.service.js";
+import { StorageResourceService } from "../storage/storage-resource.service.js";
 import { StorageService } from "../storage/storage.service.js";
 import { TailnetKeyService } from "../tailnet/tailnet-key.service.js";
 import { TailnetService } from "../tailnet/tailnet.service.js";
@@ -164,6 +165,9 @@ export class McpBuiltinProvider {
 		@Optional()
 		@Inject(SolidifiedScriptService)
 		private readonly solidifiedScripts?: SolidifiedScriptService,
+		@Optional()
+		@Inject(StorageResourceService)
+		private readonly storageResources?: StorageResourceService,
 	) {
 		this.specs = this.buildSpecs();
 		for (const spec of this.specs) {
@@ -888,6 +892,7 @@ export class McpBuiltinProvider {
 				frpInstances: this.frpInstances,
 				storage: this.storage,
 				storageShares: this.storageShares,
+				storageResources: this.storageResources,
 				releases: this.releases,
 				releaseOrchestrator: this.releaseOrchestrator,
 				tailnetKeys: this.tailnetKeys,

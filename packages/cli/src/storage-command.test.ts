@@ -86,4 +86,117 @@ describe("storage command", () => {
 			updatedAt: "2026-08-20T00:00:00Z",
 		});
 	});
+
+	it("stats、list、delete 与 gc 路由到对应 REST 接口", async () => {
+		const seen: Array<{ method?: string; url?: string }> = [];
+		const server: Server = createServer((request, response) => {
+			seen.push({ method: request.method, url: request.url });
+			response.setHeader("content-type", "application/json");
+			if (request.url?.startsWith("/api/storage/stats")) {
+				response.end(
+					JSON.stringify({
+						activeBackend: "local",
+						files: {
+							totalCount: 1,
+							completedCount: 1,
+							pendingCount: 0,
+							failedCount: 0,
+							expiredCount: 0,
+							pinnedCount: 0,
+							totalBytes: 2048,
+						},
+						releases: { versionCount: 1, archiveCount: 1, totalBytes: 4096 },
+						combinedBytes: 6144,
+						activeShareCount: 0,
+						inactiveBackendFileCount: 0,
+						byNamespace: [],
+						byPurpose: [],
+						byCategory: [],
+					}),
+				);
+				return;
+			}
+			if (request.url?.startsWith("/api/storage/files/f1")) {
+				response.end(
+					JSON.stringify({
+						id: "f1",
+						deleted: true,
+						invalidatedShares: 1,
+					}),
+				);
+				return;
+			}
+			if (request.url?.startsWith("/api/storage/files")) {
+				response.end(
+					JSON.stringify({
+						data: [
+							{
+								id: "f1",
+								filename: "demo.txt",
+								size: 2048,
+								namespace: "docs",
+								purpose: "manual",
+								pinned: false,
+								activeShareCount: 0,
+							},
+						],
+						total: 1,
+						page: 1,
+						pageSize: 20,
+						totalPages: 1,
+					}),
+				);
+				return;
+			}
+			response.end(
+				JSON.stringify({
+					activeBackend: "local",
+					diskScanSupported: true,
+					stalePendingHours: 24,
+					expiredFiles: [],
+					stalePendingFiles: [],
+					dbGhostFiles: [],
+					diskOrphanFiles: [],
+					estimatedReclaimableBytes: 0,
+				}),
+			);
+		});
+		servers.push(server);
+		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+		const port = (server.address() as { port: number }).port;
+		const { paths, processEnv } = await fixture(port);
+
+		const lines: string[] = [];
+		await runStorageCommand("stats", [], {
+			paths,
+			processEnv,
+			log: (m) => lines.push(m),
+		});
+		expect(lines.join("\n")).toContain("总计占用: 6.0 KB");
+
+		await runStorageCommand("list", ["--namespace=docs"], {
+			paths,
+			processEnv,
+			log: (m) => lines.push(m),
+		});
+		expect(lines.join("\n")).toContain("demo.txt");
+
+		await runStorageCommand("delete", ["f1", "--force"], {
+			paths,
+			processEnv,
+			log: (m) => lines.push(m),
+		});
+		await runStorageCommand("gc", [], {
+			paths,
+			processEnv,
+			log: (m) => lines.push(m),
+		});
+
+		expect(seen).toEqual([
+			{ method: "GET", url: "/api/storage/stats" },
+			{ method: "GET", url: "/api/storage/files?namespace=docs" },
+			{ method: "DELETE", url: "/api/storage/files/f1?force=true" },
+			{ method: "GET", url: "/api/storage/gc/preview" },
+		]);
+	});
 });

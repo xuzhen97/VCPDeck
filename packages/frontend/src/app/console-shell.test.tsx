@@ -46,11 +46,12 @@ describe("ConsoleShell", () => {
 			"任务",
 			"映射",
 			"发版",
+			"存储",
 			"设置",
 		]) {
 			expect(navigation.getByRole("link", { name: label })).toBeVisible();
 		}
-		for (const gone of ["存储", "FRP", "Agent"]) {
+		for (const gone of ["FRP", "Agent"]) {
 			expect(
 				navigation.queryByRole("link", { name: gone }),
 			).not.toBeInTheDocument();

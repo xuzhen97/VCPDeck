@@ -68,6 +68,7 @@ export const MODULES: NavModule[] = [
 	{ id: "mcp", path: "/mcp", label: "MCP 网关", icon: Plug },
 	{ id: "event-bus", path: "/event-bus", label: "事件总线", icon: Radio },
 	{ id: "releases", path: "/releases", label: "发版", icon: Rocket },
+	{ id: "storage", path: "/storage", label: "存储", icon: Database },
 	{
 		id: "settings",
 		path: "/settings",

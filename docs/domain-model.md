@@ -215,18 +215,18 @@ ACP 的权限决策不是 A2A 标准字段，而是声明的扩展 `https://vcpd
 
 File 记录只保存 Storage 对象元数据；import/export 正文由当前 Storage Provider 保存。轻量文件 Job 是另一条数据路径：`file.writeText` 的完整 content 进入 Job payload，`file.readText` 的完整 content 进入 Job result，并随 SQLite 一起持久化和备份。
 
-典型 File 状态为 `pending` → `completed`，删除时短暂进入 `deleting`，Provider 删除失败恢复原状态；并可通过 `expiresAt` 进入清理范围。`purpose` 区分普通 Job 文件等用途。Storage Share 状态不单独存储：撤销优先，其次是底层对象已确认失效或 File 已删除，否则为 active。
+典型 File 状态为 `pending` → `completed`，删除时短暂进入 `deleting`，Provider 删除失败恢复原状态；并可通过 `expiresAt` 进入清理范围。`purpose` 区分 `job / manual / agent` 等用途，`namespace`、`tags`、`note` 支持资源分类检索，`pinned` 为显式保护锁。Storage Share 状态不单独存储：撤销优先，其次是底层对象已确认失效或 File 已删除，否则为 active。
 
 不变量：
 
 - 未完成的文件不能签发正常下载；
 - 上传/下载能力通过有限时效签名 URL 表达；
-- Local 代理传输计算 SHA-256 和实际大小；Alibaba 直传当前只按声明字节数与 Provider 完成响应收敛，`sha256` 为空；
+- Local 代理传输与资源管理流式上传（`POST /api/storage/files/upload`）均实时计算 SHA-256 和实际大小；Alibaba 任务直传只按声明字节数与 Provider 完成响应收敛，`sha256` 为空；
 - Client import 当前只验证读取字节数，不计算或比较 SHA-256；Shared 的 `SHA256_MISMATCH` 尚未在该路径使用；
 - Shared `FileTransferResult.sha256` 是必填，但 Alibaba export 和当前 import 的实际结果不总是提供该字段，属于类型与运行行为偏移；
 - `rootDir` 当前由调用方提交，未绑定 Client 发现的 root；现有 symlink/不存在目标父链检查也不完整；
-- 切换 Storage Provider 不自动迁移旧对象；Storage Share 创建和公开读取都要求当前 Provider 与 File.storageKind 匹配，不匹配仅暂时不可用，不会自动失效；
-- active Storage Share 是 File 保留锁，显式删除和到期清理必须跳过/拒绝受保护 File；撤销后才允许删除，File 删除后分享审计保留并因 fileId 为空失效；
+- 资源管理仅作用于当前激活后端（`File.storageKind === activeBackend`），切换 Storage Provider 不自动迁移旧对象；Storage Share 创建和公开读取都要求当前 Provider 与 File.storageKind 匹配，不匹配仅暂时不可用，不会自动失效；
+- `pinned = true` 为资源删除与 GC 的硬保护锁；active Storage Share 默认拦截删除（`FILE_HAS_ACTIVE_SHARES`）并跳过自动 GC，仅在显式携带 `force=true` 时先批量将关联活跃分享置为 `invalid`（`file_deleted`）再物理删除 File；
 - Local Provider 的签名 secret 在配置缺失时生成并持久化到 `StorageBackendConfig.config`；正常重启不会自动轮换，密钥丢失或被替换时旧签名 URL 失效。
 
 远程文件操作与路径不变量见 [`design/remote-files.md`](./design/remote-files.md)，Provider 和 File 生命周期见 [`design/storage.md`](./design/storage.md)。

@@ -51,7 +51,7 @@
 | `/api/clients` | 在线 Client、别名、操作者注解、生命周期治理与终端子资源 |
 | `/api/jobs` | Job 创建、分页查询、详情、取消和日志事件链 |
 | `/api/files` | 文件上传/导出会话及进度 |
-| `/api/storage` | 签名能力、文件流、Provider 配置和 Storage Share 管理 |
+| `/api/storage` | 签名能力、文件流、Provider 配置、资源管理（`/stats`、`/files`、`/gc`、`/releases`）与 Storage Share 管理 |
 | `/api/aliyundrive` | 阿里云盘配置、OAuth 和授权验证 |
 | `/api/frp` | FRPS 实例和映射 |
 | `/api/tailnet` | Tailnet 凭据元信息、机器观测与 Typed Job 管理 |
