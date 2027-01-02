@@ -32,7 +32,7 @@ var require_version = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.VERSION = void 0;
-    exports2.VERSION = "0.48.0";
+    exports2.VERSION = "0.48.1";
   }
 });
 
@@ -9931,6 +9931,10 @@ var require_storage_resources = __commonJS({
     exports2.parseStorageFilename = parseStorageFilename;
     exports2.parseStorageResourceListQuery = parseStorageResourceListQuery;
     exports2.parseUpdateStorageResourceRequest = parseUpdateStorageResourceRequest;
+    exports2.parseBatchUpdateStorageResourcesRequest = parseBatchUpdateStorageResourcesRequest;
+    exports2.parsePurgeInactiveStorageSharesRequest = parsePurgeInactiveStorageSharesRequest;
+    exports2.parseCleanupReleaseVersionsRequest = parseCleanupReleaseVersionsRequest;
+    exports2.parseBatchRevokeStorageSharesRequest = parseBatchRevokeStorageSharesRequest;
     exports2.parseBatchDeleteStorageResourcesRequest = parseBatchDeleteStorageResourcesRequest;
     exports2.parseStorageGcPreviewOptions = parseStorageGcPreviewOptions;
     exports2.parseStorageGcRunRequest = parseStorageGcRunRequest;
@@ -10285,21 +10289,13 @@ var require_storage_resources = __commonJS({
       }
       return result;
     }
-    function parseBatchDeleteStorageResourcesRequest(raw) {
-      if (!isPlainRecord(raw)) {
-        throw new StorageResourceProtocolError("Request body must be an object");
-      }
-      for (const key of Object.keys(raw)) {
-        if (key !== "ids" && key !== "force") {
-          throw new StorageResourceProtocolError(`Unknown field: ${key}`);
-        }
-      }
-      if (!Array.isArray(raw.ids) || raw.ids.length === 0) {
+    function parseBatchIds(rawIds) {
+      if (!Array.isArray(rawIds) || rawIds.length === 0) {
         throw new StorageResourceProtocolError("ids must be a non-empty array");
       }
       const ids = [];
       const seen = /* @__PURE__ */ new Set();
-      for (const item of raw.ids) {
+      for (const item of rawIds) {
         if (typeof item !== "string" || !item.trim()) {
           throw new StorageResourceProtocolError("each id must be a non-empty string");
         }
@@ -10312,6 +10308,119 @@ var require_storage_resources = __commonJS({
       if (ids.length > exports2.STORAGE_RESOURCE_LIMITS.maxBatchDeleteIds) {
         throw new StorageResourceProtocolError(`ids exceeds max (${exports2.STORAGE_RESOURCE_LIMITS.maxBatchDeleteIds})`);
       }
+      return ids;
+    }
+    function parseBatchUpdateStorageResourcesRequest(raw) {
+      if (!isPlainRecord(raw)) {
+        throw new StorageResourceProtocolError("Request body must be an object");
+      }
+      const allowed = /* @__PURE__ */ new Set([
+        "ids",
+        "namespace",
+        "tags",
+        "note",
+        "pinned",
+        "expiresAt"
+      ]);
+      for (const key of Object.keys(raw)) {
+        if (!allowed.has(key)) {
+          throw new StorageResourceProtocolError(`Unknown field: ${key}`);
+        }
+      }
+      const ids = parseBatchIds(raw.ids);
+      const patchRaw = {};
+      for (const field of ["namespace", "tags", "note", "pinned", "expiresAt"]) {
+        if (raw[field] !== void 0)
+          patchRaw[field] = raw[field];
+      }
+      const patch = parseUpdateStorageResourceRequest(patchRaw);
+      return { ids, ...patch };
+    }
+    function parsePurgeInactiveStorageSharesRequest(raw) {
+      if (!isPlainRecord(raw)) {
+        throw new StorageResourceProtocolError("Request body must be an object");
+      }
+      for (const key of Object.keys(raw)) {
+        if (key !== "ids" && key !== "statuses") {
+          throw new StorageResourceProtocolError(`Unknown field: ${key}`);
+        }
+      }
+      let ids;
+      if (raw.ids !== void 0) {
+        ids = parseBatchIds(raw.ids);
+      }
+      let statuses;
+      if (raw.statuses !== void 0) {
+        if (!Array.isArray(raw.statuses) || raw.statuses.length === 0) {
+          throw new StorageResourceProtocolError("statuses must be a non-empty array");
+        }
+        const seen = /* @__PURE__ */ new Set();
+        for (const s of raw.statuses) {
+          if (s !== "revoked" && s !== "invalid") {
+            throw new StorageResourceProtocolError("statuses items must be revoked or invalid");
+          }
+          seen.add(s);
+        }
+        statuses = Array.from(seen);
+      }
+      if (!ids && !statuses) {
+        throw new StorageResourceProtocolError("ids or statuses must be provided");
+      }
+      return {
+        ...ids ? { ids } : {},
+        ...statuses ? { statuses } : {}
+      };
+    }
+    function parseCleanupReleaseVersionsRequest(raw) {
+      if (!isPlainRecord(raw)) {
+        throw new StorageResourceProtocolError("Request body must be an object");
+      }
+      for (const key of Object.keys(raw)) {
+        if (key !== "versions") {
+          throw new StorageResourceProtocolError(`Unknown field: ${key}`);
+        }
+      }
+      if (!Array.isArray(raw.versions) || raw.versions.length === 0) {
+        throw new StorageResourceProtocolError("versions must be a non-empty array");
+      }
+      const seen = /* @__PURE__ */ new Set();
+      const versions = [];
+      for (const v of raw.versions) {
+        if (typeof v !== "string" || !/^\d+\.\d+\.\d+$/.test(v.trim())) {
+          throw new StorageResourceProtocolError("each version must be in x.y.z format");
+        }
+        const trimmed = v.trim();
+        if (!seen.has(trimmed)) {
+          seen.add(trimmed);
+          versions.push(trimmed);
+        }
+      }
+      if (versions.length > 50) {
+        throw new StorageResourceProtocolError("versions exceeds max (50)");
+      }
+      return { versions };
+    }
+    function parseBatchRevokeStorageSharesRequest(raw) {
+      if (!isPlainRecord(raw)) {
+        throw new StorageResourceProtocolError("Request body must be an object");
+      }
+      for (const key of Object.keys(raw)) {
+        if (key !== "ids") {
+          throw new StorageResourceProtocolError(`Unknown field: ${key}`);
+        }
+      }
+      return { ids: parseBatchIds(raw.ids) };
+    }
+    function parseBatchDeleteStorageResourcesRequest(raw) {
+      if (!isPlainRecord(raw)) {
+        throw new StorageResourceProtocolError("Request body must be an object");
+      }
+      for (const key of Object.keys(raw)) {
+        if (key !== "ids" && key !== "force") {
+          throw new StorageResourceProtocolError(`Unknown field: ${key}`);
+        }
+      }
+      const ids = parseBatchIds(raw.ids);
       if (raw.force !== void 0 && typeof raw.force !== "boolean") {
         throw new StorageResourceProtocolError("force must be a boolean");
       }
@@ -11458,7 +11567,9 @@ function createReleasesApi(client) {
         signal
       });
       return result.data;
-    }
+    },
+    /** 手动按版本号清理当前激活后端的历史归档正文（硬保护版本自动跳过）。 */
+    cleanupVersions: (versions, signal) => client.request("POST", "/api/releases/cleanup/versions", { versions }, signal)
   };
 }
 
@@ -11549,6 +11660,7 @@ function createStorageApi(client) {
       const qs = options.force ? "?force=true" : "";
       return client.request("DELETE", `/api/storage/files/${encodeURIComponent(id)}${qs}`, void 0, signal);
     },
+    batchUpdateFiles: (input, signal) => client.request("POST", "/api/storage/files/batch-update", input, signal),
     batchDeleteFiles: (input, signal) => client.request("POST", "/api/storage/files/batch-delete", input, signal),
     previewGc: (options = {}, signal) => {
       const params = new URLSearchParams();
@@ -11582,6 +11694,10 @@ function createStorageSharesApi(client) {
         params.set("fileId", options.fileId);
       if (options.status)
         params.set("status", options.status);
+      if (options.q)
+        params.set("q", options.q);
+      if (options.sortOrder)
+        params.set("sortOrder", options.sortOrder);
       if (options.page)
         params.set("page", String(options.page));
       if (options.pageSize)
@@ -11590,7 +11706,9 @@ function createStorageSharesApi(client) {
       return client.request("GET", `/api/storage/shares${query ? `?${query}` : ""}`, void 0, signal);
     },
     get: (id, signal) => client.request("GET", `/api/storage/shares/${encodeURIComponent(id)}`, void 0, signal),
-    revoke: (id, signal) => client.request("DELETE", `/api/storage/shares/${encodeURIComponent(id)}`, void 0, signal)
+    revoke: (id, signal) => client.request("DELETE", `/api/storage/shares/${encodeURIComponent(id)}`, void 0, signal),
+    batchRevoke: (input, signal) => client.request("POST", "/api/storage/shares/batch-revoke", input, signal),
+    purgeInactive: (input, signal) => client.request("POST", "/api/storage/shares/purge-inactive", input, signal)
   };
 }
 
