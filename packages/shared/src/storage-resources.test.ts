@@ -4,6 +4,10 @@ import {
 	classifyStorageMimeCategory,
 	isStoragePreviewable,
 	parseBatchDeleteStorageResourcesRequest,
+	parseBatchRevokeStorageSharesRequest,
+	parseBatchUpdateStorageResourcesRequest,
+	parseCleanupReleaseVersionsRequest,
+	parsePurgeInactiveStorageSharesRequest,
 	parseStorageGcPreviewOptions,
 	parseStorageGcRunRequest,
 	parseStorageNamespace,
@@ -97,6 +101,39 @@ describe("storage-resources contracts", () => {
 				force: true,
 			}),
 		).toEqual({ ids: ["f1", "f2"], force: true });
+
+		expect(
+			parseBatchUpdateStorageResourcesRequest({
+				ids: ["f1", "f2", "f1"],
+				namespace: "Prod",
+				pinned: true,
+			}),
+		).toEqual({ ids: ["f1", "f2"], namespace: "prod", pinned: true });
+		expect(() =>
+			parseBatchUpdateStorageResourcesRequest({ ids: ["f1"], filename: "x" }),
+		).toThrow(StorageResourceProtocolError);
+
+		expect(
+			parseBatchRevokeStorageSharesRequest({ ids: ["s1", "s2", "s1"] }),
+		).toEqual({ ids: ["s1", "s2"] });
+
+		expect(
+			parsePurgeInactiveStorageSharesRequest({
+				statuses: ["revoked", "invalid", "revoked"],
+			}),
+		).toEqual({ statuses: ["revoked", "invalid"] });
+		expect(() => parsePurgeInactiveStorageSharesRequest({})).toThrow(
+			StorageResourceProtocolError,
+		);
+
+		expect(
+			parseCleanupReleaseVersionsRequest({
+				versions: ["0.40.0", "0.41.0", "0.40.0"],
+			}),
+		).toEqual({ versions: ["0.40.0", "0.41.0"] });
+		expect(() =>
+			parseCleanupReleaseVersionsRequest({ versions: ["bad-ver"] }),
+		).toThrow(StorageResourceProtocolError);
 
 		expect(parseStorageGcPreviewOptions({})).toEqual({
 			stalePendingHours: 24,

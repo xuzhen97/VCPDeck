@@ -1,6 +1,8 @@
 import type {
 	BatchDeleteStorageResourcesRequest,
 	BatchDeleteStorageResourcesResult,
+	BatchUpdateStorageResourcesRequest,
+	BatchUpdateStorageResourcesResult,
 	PaginatedResult,
 	StorageGcRunRequest,
 	StorageGcRunResult,
@@ -225,6 +227,17 @@ export function createStorageApi(
 				signal,
 			);
 		},
+
+		batchUpdateFiles: (
+			input: BatchUpdateStorageResourcesRequest,
+			signal?: AbortSignal,
+		) =>
+			client.request<BatchUpdateStorageResourcesResult>(
+				"POST",
+				"/api/storage/files/batch-update",
+				input,
+				signal,
+			),
 
 		batchDeleteFiles: (
 			input: BatchDeleteStorageResourcesRequest,

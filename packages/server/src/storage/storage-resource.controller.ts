@@ -15,6 +15,7 @@ import type { Request } from "express";
 import {
 	StorageResourceProtocolError,
 	parseBatchDeleteStorageResourcesRequest,
+	parseBatchUpdateStorageResourcesRequest,
 	parseStorageGcPreviewOptions,
 	parseStorageGcRunRequest,
 	parseStorageResourceListQuery,
@@ -146,6 +147,17 @@ export class StorageResourceController {
 				clientId: clientId || undefined,
 				mimeType: mimeType || headerMime,
 			});
+		} catch (error) {
+			throw toHttp(error);
+		}
+	}
+
+	/** 批量更新资源元数据。 */
+	@Post("files/batch-update")
+	async batchUpdate(@Body() body: unknown) {
+		try {
+			const parsed = parseBatchUpdateStorageResourcesRequest(body);
+			return await this.resources.batchUpdate(parsed);
 		} catch (error) {
 			throw toHttp(error);
 		}

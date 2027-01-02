@@ -17,6 +17,8 @@ import {
 	parseStorageTags,
 	type ActiveStorageBackendKind,
 	type BatchDeleteStorageResourcesResult,
+	type BatchUpdateStorageResourcesRequest,
+	type BatchUpdateStorageResourcesResult,
 	type PaginatedResult,
 	type ReleaseArchiveInfo,
 	type ReleaseInfo,
@@ -644,6 +646,29 @@ export class StorageResourceService {
 		return { id, deleted: true, invalidatedShares };
 	}
 
+	/** 批量更新资源元数据，逐项容错返回成功与跳过原因。 */
+	async batchUpdate(
+		request: BatchUpdateStorageResourcesRequest,
+	): Promise<BatchUpdateStorageResourcesResult> {
+		const { ids, ...patch } = request;
+		const updatedIds: string[] = [];
+		const skipped: BatchUpdateStorageResourcesResult["skipped"] = [];
+		for (const id of ids) {
+			try {
+				await this.updateFile(id, patch);
+				updatedIds.push(id);
+			} catch (error) {
+				const failure = error as { code?: string; message?: string };
+				skipped.push({
+					id,
+					code: failure.code ?? "UPDATE_FAILED",
+					message: failure.message ?? "Unable to update file",
+				});
+			}
+		}
+		return { updatedIds, skipped };
+	}
+
 	/** 批量删除资源，逐项容错返回成功与跳过原因。 */
 	async batchDelete(
 		ids: string[],
@@ -955,11 +980,23 @@ export class StorageResourceService {
 			}
 
 			if (platforms.length > 0) {
+				let hardProtectedReason: StorageReleaseArchiveGroup["hardProtectedReason"] =
+					null;
+				if (release.version === VERSION) {
+					hardProtectedReason = "current_server";
+				} else if (active && release.version === active.version) {
+					hardProtectedReason = "active_release";
+				} else if (latestTarget && release.version === latestTarget.version) {
+					hardProtectedReason = "latest_client_target";
+				}
+				const hardProtected = hardProtectedReason !== null;
 				groups.push({
 					version: release.version,
 					status: release.status,
 					createdAt: release.createdAt,
-					protected: !cleanableVersions.has(release.version),
+					protected: hardProtected || !cleanableVersions.has(release.version),
+					hardProtected,
+					hardProtectedReason,
 					archiveCount: platforms.reduce((s, p) => s + 1 + p.deltaCount, 0),
 					totalBytes: versionBytes,
 					platforms,

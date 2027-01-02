@@ -7,7 +7,10 @@ import {
 	type OnModuleInit,
 } from "@nestjs/common";
 import {
+	RELEASE_PLATFORMS,
 	VERSION,
+	isReleaseArchiveAvailable,
+	type CleanupReleaseVersionsResult,
 	type ReleaseCleanupPreview,
 	type ReleaseCleanupRunResult,
 	type ReleasePlatform,
@@ -161,6 +164,135 @@ export class ReleaseCleanupService implements OnModuleInit, OnModuleDestroy {
 			},
 			() => {
 				if (this.running === task) this.running = null;
+			},
+		);
+		return task;
+	}
+
+	/**
+	 * 手动按版本号清理当前激活后端的历史归档正文（保留 Release 审计记录）。
+	 * 硬保护版本（当前运行 Server / 更新中版本 / 最新客户端目标版本）严禁清理。
+	 */
+	async cleanupVersions(
+		versions: string[],
+	): Promise<CleanupReleaseVersionsResult> {
+		if (this.running) {
+			throw new ReleaseError(
+				"RELEASE_CLEANUP_BUSY",
+				"Release 清理任务正在运行",
+			);
+		}
+		const execute = async (): Promise<CleanupReleaseVersionsResult> => {
+			const [releases, latestTarget, active, backend] = await Promise.all([
+				this.releases.listForCleanup(),
+				this.releases.getLatestActiveTarget(),
+				this.releases.getActiveRelease(),
+				this.storage.getBackendConfig(),
+			]);
+			const byVersion = new Map(releases.map((r) => [r.version, r]));
+			const hardProtected = new Set(
+				[VERSION, latestTarget?.version, active?.version].filter(
+					(v): v is string => Boolean(v),
+				),
+			);
+
+			const cleanedVersions: string[] = [];
+			let totalCleanedItems = 0;
+			let totalCleanedBytes = 0;
+			const skipped: CleanupReleaseVersionsResult["skipped"] = [];
+
+			for (const version of versions) {
+				if (hardProtected.has(version)) {
+					skipped.push({
+						version,
+						code: "RELEASE_VERSION_PROTECTED",
+						message: "当前运行版本、活跃更新或最新补更目标版本禁止手动清理",
+					});
+					continue;
+				}
+				const release = byVersion.get(version);
+				if (!release) {
+					skipped.push({
+						version,
+						code: "RELEASE_NOT_FOUND",
+						message: "Release 版本不存在",
+					});
+					continue;
+				}
+
+				const runResult: ReleaseCleanupRunResult = {
+					startedAt: this.now().toISOString(),
+					finishedAt: this.now().toISOString(),
+					cleanedItems: 0,
+					cleanedBytes: 0,
+					alreadyMissing: 0,
+					failed: 0,
+					skipped: 0,
+					providerUnavailable: 0,
+					retryable: false,
+					issues: [],
+				};
+				let hadProviderMismatch = false;
+				for (const platform of RELEASE_PLATFORMS) {
+					const archive = release.archives[platform];
+					if (!isReleaseArchiveAvailable(archive)) continue;
+					if (archive.storage && archive.storage.provider !== backend.kind) {
+						hadProviderMismatch = true;
+						continue;
+					}
+					await this.cleanCandidate(
+						{
+							version: release.version,
+							status: release.status,
+							platform,
+							archive,
+							providerState: "ready",
+						},
+						runResult,
+					);
+				}
+
+				if (runResult.cleanedItems > 0) {
+					cleanedVersions.push(version);
+					totalCleanedItems += runResult.cleanedItems;
+					totalCleanedBytes += runResult.cleanedBytes;
+				} else if (runResult.failed > 0) {
+					skipped.push({
+						version,
+						code: "RELEASE_CLEANUP_DELETE_FAILED",
+						message: "底层存储归档删除失败，已回滚状态",
+					});
+				} else if (hadProviderMismatch) {
+					skipped.push({
+						version,
+						code: "RELEASE_CLEANUP_PROVIDER_UNAVAILABLE",
+						message: "构件位于非当前激活存储后端",
+					});
+				} else {
+					skipped.push({
+						version,
+						code: "RELEASE_ALREADY_CLEANED",
+						message: "该版本当前后端暂无可清理的可用归档",
+					});
+				}
+			}
+
+			return {
+				cleanedVersions,
+				cleanedItems: totalCleanedItems,
+				cleanedBytes: totalCleanedBytes,
+				skipped,
+			};
+		};
+
+		const task = execute();
+		this.running = task as unknown as Promise<ReleaseCleanupRunResult>;
+		void task.then(
+			() => {
+				if (this.running === (task as unknown)) this.running = null;
+			},
+			() => {
+				if (this.running === (task as unknown)) this.running = null;
 			},
 		);
 		return task;

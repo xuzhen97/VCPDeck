@@ -1028,6 +1028,9 @@ export interface StorageShareInfo {
 	storageKind: string;
 	status: StorageShareStatus;
 	previewable: boolean;
+	fileSize?: number | null;
+	fileNamespace?: string | null;
+	fileKey?: string | null;
 	createdByIdentityId: string | null;
 	createdByName: string | null;
 	createdVia: string | null;

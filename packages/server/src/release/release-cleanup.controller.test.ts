@@ -51,4 +51,25 @@ describe("ReleaseCleanupController", () => {
 		});
 		await expect(controller.run()).rejects.toBeInstanceOf(ConflictException);
 	});
+
+	it("支持按版本号手动清理历史归档并校验版本格式", async () => {
+		const cleanup = {
+			cleanupVersions: vi.fn(async () => ({
+				cleanedVersions: ["0.40.0"],
+				cleanedItems: 1,
+				cleanedBytes: 4096,
+				skipped: [],
+			})),
+		};
+		const controller = new ReleaseCleanupController(cleanup as never);
+		await expect(
+			controller.cleanupVersions({ versions: ["0.40.0", "0.40.0"] }),
+		).resolves.toMatchObject({
+			cleanedVersions: ["0.40.0"],
+		});
+		expect(cleanup.cleanupVersions).toHaveBeenCalledWith(["0.40.0"]);
+		await expect(
+			controller.cleanupVersions({ versions: ["invalid"] }),
+		).rejects.toMatchObject({ status: 400 });
+	});
 });

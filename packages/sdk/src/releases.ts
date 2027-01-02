@@ -1,4 +1,5 @@
 import type {
+	CleanupReleaseVersionsResult,
 	MuslPtyBuildMeta,
 	PaginatedResult,
 	ReleaseBaselineEntry,
@@ -231,5 +232,13 @@ export function createReleasesApi(
 			);
 			return result.data;
 		},
+		/** 手动按版本号清理当前激活后端的历史归档正文（硬保护版本自动跳过）。 */
+		cleanupVersions: (versions: string[], signal?: AbortSignal) =>
+			client.request<CleanupReleaseVersionsResult>(
+				"POST",
+				"/api/releases/cleanup/versions",
+				{ versions },
+				signal,
+			),
 	};
 }

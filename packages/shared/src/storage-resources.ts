@@ -291,6 +291,26 @@ export interface UpdateStorageResourceRequest {
 	expiresAt?: string | null;
 }
 
+/** 批量更新存储资源元数据请求（不含 filename 以避免重名混乱）。 */
+export interface BatchUpdateStorageResourcesRequest {
+	ids: string[];
+	namespace?: string;
+	tags?: string[];
+	note?: string | null;
+	pinned?: boolean;
+	expiresAt?: string | null;
+}
+
+/** 批量更新结果。 */
+export interface BatchUpdateStorageResourcesResult {
+	updatedIds: string[];
+	skipped: Array<{
+		id: string;
+		code: string;
+		message: string;
+	}>;
+}
+
 /** 批量删除请求。 */
 export interface BatchDeleteStorageResourcesRequest {
 	ids: string[];
@@ -300,6 +320,21 @@ export interface BatchDeleteStorageResourcesRequest {
 /** 批量删除结果。 */
 export interface BatchDeleteStorageResourcesResult {
 	deletedIds: string[];
+	skipped: Array<{
+		id: string;
+		code: string;
+		message: string;
+	}>;
+}
+
+/** 批量撤销公开分享请求。 */
+export interface BatchRevokeStorageSharesRequest {
+	ids: string[];
+}
+
+/** 批量撤销公开分享结果。 */
+export interface BatchRevokeStorageSharesResult {
+	revokedIds: string[];
 	skipped: Array<{
 		id: string;
 		code: string;
@@ -359,12 +394,46 @@ export interface StorageGcRunResult {
 	skipped: Array<{ idOrKey: string; code: string; message: string }>;
 }
 
+/** 批量移除已撤销/已失效分享历史记录请求。 */
+export interface PurgeInactiveStorageSharesRequest {
+	ids?: string[];
+	statuses?: Array<"revoked" | "invalid">;
+}
+
+/** 批量移除已撤销/已失效分享历史记录结果。 */
+export interface PurgeInactiveStorageSharesResult {
+	purgedCount: number;
+}
+
+/** 按版本号清理 Release 归档正文请求（硬保护版本自动跳过）。 */
+export interface CleanupReleaseVersionsRequest {
+	versions: string[];
+}
+
+/** 按版本号清理 Release 归档正文结果。 */
+export interface CleanupReleaseVersionsResult {
+	cleanedVersions: string[];
+	cleanedItems: number;
+	cleanedBytes: number;
+	skipped: Array<{
+		version: string;
+		code: string;
+		message: string;
+	}>;
+}
+
 /** 单个 Release 版本在当前后端上的归档占用摘要。 */
 export interface StorageReleaseArchiveGroup {
 	version: string;
 	status: string;
 	createdAt: string;
 	protected: boolean;
+	hardProtected: boolean;
+	hardProtectedReason:
+		| "current_server"
+		| "active_release"
+		| "latest_client_target"
+		| null;
 	archiveCount: number;
 	totalBytes: number;
 	platforms: Array<{
@@ -662,24 +731,13 @@ export function parseUpdateStorageResourceRequest(
 	return result;
 }
 
-/** 校验批量删除请求体。 */
-export function parseBatchDeleteStorageResourcesRequest(
-	raw: unknown,
-): BatchDeleteStorageResourcesRequest {
-	if (!isPlainRecord(raw)) {
-		throw new StorageResourceProtocolError("Request body must be an object");
-	}
-	for (const key of Object.keys(raw)) {
-		if (key !== "ids" && key !== "force") {
-			throw new StorageResourceProtocolError(`Unknown field: ${key}`);
-		}
-	}
-	if (!Array.isArray(raw.ids) || raw.ids.length === 0) {
+function parseBatchIds(rawIds: unknown): string[] {
+	if (!Array.isArray(rawIds) || rawIds.length === 0) {
 		throw new StorageResourceProtocolError("ids must be a non-empty array");
 	}
 	const ids: string[] = [];
 	const seen = new Set<string>();
-	for (const item of raw.ids) {
+	for (const item of rawIds) {
 		if (typeof item !== "string" || !item.trim()) {
 			throw new StorageResourceProtocolError("each id must be a non-empty string");
 		}
@@ -694,6 +752,148 @@ export function parseBatchDeleteStorageResourcesRequest(
 			`ids exceeds max (${STORAGE_RESOURCE_LIMITS.maxBatchDeleteIds})`,
 		);
 	}
+	return ids;
+}
+
+/** 校验批量更新元数据请求体。 */
+export function parseBatchUpdateStorageResourcesRequest(
+	raw: unknown,
+): BatchUpdateStorageResourcesRequest {
+	if (!isPlainRecord(raw)) {
+		throw new StorageResourceProtocolError("Request body must be an object");
+	}
+	const allowed = new Set([
+		"ids",
+		"namespace",
+		"tags",
+		"note",
+		"pinned",
+		"expiresAt",
+	]);
+	for (const key of Object.keys(raw)) {
+		if (!allowed.has(key)) {
+			throw new StorageResourceProtocolError(`Unknown field: ${key}`);
+		}
+	}
+	const ids = parseBatchIds(raw.ids);
+	const patchRaw: Record<string, unknown> = {};
+	for (const field of ["namespace", "tags", "note", "pinned", "expiresAt"]) {
+		if (raw[field] !== undefined) patchRaw[field] = raw[field];
+	}
+	const patch = parseUpdateStorageResourceRequest(patchRaw);
+	return { ids, ...patch };
+}
+
+/** 校验清理非活跃分享记录请求体。 */
+export function parsePurgeInactiveStorageSharesRequest(
+	raw: unknown,
+): PurgeInactiveStorageSharesRequest {
+	if (!isPlainRecord(raw)) {
+		throw new StorageResourceProtocolError("Request body must be an object");
+	}
+	for (const key of Object.keys(raw)) {
+		if (key !== "ids" && key !== "statuses") {
+			throw new StorageResourceProtocolError(`Unknown field: ${key}`);
+		}
+	}
+	let ids: string[] | undefined;
+	if (raw.ids !== undefined) {
+		ids = parseBatchIds(raw.ids);
+	}
+	let statuses: Array<"revoked" | "invalid"> | undefined;
+	if (raw.statuses !== undefined) {
+		if (!Array.isArray(raw.statuses) || raw.statuses.length === 0) {
+			throw new StorageResourceProtocolError(
+				"statuses must be a non-empty array",
+			);
+		}
+		const seen = new Set<"revoked" | "invalid">();
+		for (const s of raw.statuses) {
+			if (s !== "revoked" && s !== "invalid") {
+				throw new StorageResourceProtocolError(
+					"statuses items must be revoked or invalid",
+				);
+			}
+			seen.add(s);
+		}
+		statuses = Array.from(seen);
+	}
+	if (!ids && !statuses) {
+		throw new StorageResourceProtocolError(
+			"ids or statuses must be provided",
+		);
+	}
+	return {
+		...(ids ? { ids } : {}),
+		...(statuses ? { statuses } : {}),
+	};
+}
+
+/** 校验按版本号清理 Release 归档请求体。 */
+export function parseCleanupReleaseVersionsRequest(
+	raw: unknown,
+): CleanupReleaseVersionsRequest {
+	if (!isPlainRecord(raw)) {
+		throw new StorageResourceProtocolError("Request body must be an object");
+	}
+	for (const key of Object.keys(raw)) {
+		if (key !== "versions") {
+			throw new StorageResourceProtocolError(`Unknown field: ${key}`);
+		}
+	}
+	if (!Array.isArray(raw.versions) || raw.versions.length === 0) {
+		throw new StorageResourceProtocolError(
+			"versions must be a non-empty array",
+		);
+	}
+	const seen = new Set<string>();
+	const versions: string[] = [];
+	for (const v of raw.versions) {
+		if (typeof v !== "string" || !/^\d+\.\d+\.\d+$/.test(v.trim())) {
+			throw new StorageResourceProtocolError(
+				"each version must be in x.y.z format",
+			);
+		}
+		const trimmed = v.trim();
+		if (!seen.has(trimmed)) {
+			seen.add(trimmed);
+			versions.push(trimmed);
+		}
+	}
+	if (versions.length > 50) {
+		throw new StorageResourceProtocolError("versions exceeds max (50)");
+	}
+	return { versions };
+}
+
+/** 校验批量撤销分享请求体。 */
+export function parseBatchRevokeStorageSharesRequest(
+	raw: unknown,
+): BatchRevokeStorageSharesRequest {
+	if (!isPlainRecord(raw)) {
+		throw new StorageResourceProtocolError("Request body must be an object");
+	}
+	for (const key of Object.keys(raw)) {
+		if (key !== "ids") {
+			throw new StorageResourceProtocolError(`Unknown field: ${key}`);
+		}
+	}
+	return { ids: parseBatchIds(raw.ids) };
+}
+
+/** 校验批量删除请求体。 */
+export function parseBatchDeleteStorageResourcesRequest(
+	raw: unknown,
+): BatchDeleteStorageResourcesRequest {
+	if (!isPlainRecord(raw)) {
+		throw new StorageResourceProtocolError("Request body must be an object");
+	}
+	for (const key of Object.keys(raw)) {
+		if (key !== "ids" && key !== "force") {
+			throw new StorageResourceProtocolError(`Unknown field: ${key}`);
+		}
+	}
+	const ids = parseBatchIds(raw.ids);
 	if (raw.force !== undefined && typeof raw.force !== "boolean") {
 		throw new StorageResourceProtocolError("force must be a boolean");
 	}

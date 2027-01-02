@@ -2,9 +2,12 @@ import { Inject, Injectable } from "@nestjs/common";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type {
 	ActorContext,
+	BatchRevokeStorageSharesResult,
 	CreateStorageShareRequest,
 	CreateStorageShareResult,
 	PaginatedResult,
+	PurgeInactiveStorageSharesRequest,
+	PurgeInactiveStorageSharesResult,
 	StorageShareInfo,
 	StorageShareStatus,
 } from "@vcpdeck/shared";
@@ -47,6 +50,7 @@ type StorageShareRow = {
 		size: number;
 		status: string;
 		storageKind: string;
+		namespace?: string;
 	} | null;
 };
 
@@ -116,28 +120,106 @@ export class StorageShareService {
 		throw new Error("Unable to create storage share");
 	}
 
-	/** 分页查询分享管理信息。 */
+	/** 分页查询分享管理信息（支持按关键词、fileId、状态筛选及排序）。 */
 	async list(options: {
 		fileId?: string;
 		status?: StorageShareStatus;
+		q?: string;
+		sortOrder?: "asc" | "desc";
 		page?: number;
 		pageSize?: number;
 	} = {}): Promise<PaginatedResult<StorageShareInfo>> {
 		const page = options.page ?? 1;
 		const pageSize = options.pageSize ?? 20;
-		let where: Record<string, unknown> = {};
-		if (options.fileId) where.fileId = options.fileId;
+		const andClauses: Array<Record<string, unknown>> = [];
+		if (options.fileId) andClauses.push({ fileId: options.fileId });
 		if (options.status === "active") {
-			where.revokedAt = null;
-			where.invalidatedAt = null;
+			andClauses.push({ revokedAt: null, invalidatedAt: null });
+		} else if (options.status === "revoked") {
+			andClauses.push({ revokedAt: { not: null } });
+		} else if (options.status === "invalid") {
+			andClauses.push({
+				revokedAt: null,
+				OR: [{ invalidatedAt: { not: null } }, { fileId: null }],
+			});
 		}
-		if (options.status === "revoked") where.revokedAt = { not: null };
-		if (options.status === "invalid") where = { ...where, revokedAt: null, OR: [{ invalidatedAt: { not: null } }, { fileId: null }] };
+		const trimmedQ = options.q?.trim();
+		if (trimmedQ) {
+			andClauses.push({
+				OR: [
+					{ filename: { contains: trimmedQ } },
+					{ createdByName: { contains: trimmedQ } },
+					{ invalidReason: { contains: trimmedQ } },
+				],
+			});
+		}
+		const where =
+			andClauses.length === 0
+				? {}
+				: andClauses.length === 1
+					? andClauses[0]!
+					: { AND: andClauses };
+		const orderBy = {
+			createdAt: options.sortOrder === "asc" ? ("asc" as const) : ("desc" as const),
+		};
 		const [rows, total] = await Promise.all([
-			this.prisma.storageShare.findMany({ where, orderBy: { createdAt: "desc" }, skip: (page - 1) * pageSize, take: pageSize }),
+			this.prisma.storageShare.findMany({
+				where,
+				orderBy,
+				skip: (page - 1) * pageSize,
+				take: pageSize,
+				include: {
+					file: {
+						select: {
+							id: true,
+							key: true,
+							filename: true,
+							mimeType: true,
+							size: true,
+							status: true,
+							storageKind: true,
+							namespace: true,
+						},
+					},
+				},
+			}),
 			this.prisma.storageShare.count({ where }),
 		]);
-		return { data: rows.map((row: StorageShareRow) => this.toInfo(row)), total, page, pageSize, totalPages: Math.ceil(total / pageSize) };
+		return {
+			data: rows.map((row: StorageShareRow) => this.toInfo(row)),
+			total,
+			page,
+			pageSize,
+			totalPages: Math.ceil(total / pageSize),
+		};
+	}
+
+	/** 批量移除已撤销或已失效的历史分享审计记录（绝不删除 active 分享）。 */
+	async purgeInactive(
+		request: PurgeInactiveStorageSharesRequest,
+	): Promise<PurgeInactiveStorageSharesResult> {
+		const inactiveConditions: Array<Record<string, unknown>> = [];
+		const wantRevoked =
+			!request.statuses || request.statuses.includes("revoked");
+		const wantInvalid =
+			!request.statuses || request.statuses.includes("invalid");
+		if (wantRevoked) {
+			inactiveConditions.push({ revokedAt: { not: null } });
+		}
+		if (wantInvalid) {
+			inactiveConditions.push({
+				revokedAt: null,
+				OR: [{ invalidatedAt: { not: null } }, { fileId: null }],
+			});
+		}
+		if (inactiveConditions.length === 0) return { purgedCount: 0 };
+
+		const where: Record<string, unknown> = {
+			OR: inactiveConditions,
+			...(request.ids ? { id: { in: request.ids } } : {}),
+		};
+		const deleted = await this.prisma.storageShare.deleteMany({ where });
+		return { purgedCount: deleted.count };
 	}
 
 	/** 查询单条分享，不恢复公开路径。 */
@@ -157,6 +239,29 @@ export class StorageShareService {
 			data: { revokedAt: new Date(), revokedByIdentityId: actor.identityId },
 		});
 		return this.toInfo(updated);
+	}
+
+	/** 批量幂等撤销分享。 */
+	async batchRevoke(
+		ids: string[],
+		actor: ActorContext,
+	): Promise<BatchRevokeStorageSharesResult> {
+		const revokedIds: string[] = [];
+		const skipped: BatchRevokeStorageSharesResult["skipped"] = [];
+		for (const id of ids) {
+			try {
+				await this.revoke(id, actor);
+				revokedIds.push(id);
+			} catch (error) {
+				const failure = error as { code?: string; message?: string };
+				skipped.push({
+					id,
+					code: failure.code ?? "REVOKE_FAILED",
+					message: failure.message ?? "Unable to revoke storage share",
+				});
+			}
+		}
+		return { revokedIds, skipped };
 	}
 
 	/** 查询 File 是否仍被有效分享保护。 */
@@ -188,6 +293,8 @@ export class StorageShareService {
 
 	/** 将数据库行映射为不含 Token 的管理 DTO。 */
 	toInfo(row: StorageShareRow): StorageShareInfo {
+		const activeKey =
+			row.file && row.file.status === "completed" ? row.file.key : null;
 		return {
 			id: row.id,
 			fileId: row.fileId,
@@ -196,6 +303,13 @@ export class StorageShareService {
 			storageKind: row.storageKind,
 			status: statusOf(row),
 			previewable: previewMime(row.filename) !== null,
+			...(row.file
+				? {
+						fileSize: row.file.size,
+						fileNamespace: row.file.namespace ?? "default",
+						fileKey: activeKey,
+					}
+				: {}),
 			createdByIdentityId: row.createdByIdentityId,
 			createdByName: row.createdByName,
 			createdVia: row.createdVia,

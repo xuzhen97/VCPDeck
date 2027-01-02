@@ -4,6 +4,19 @@
 
 ## [Unreleased]
 
+## [0.48.1] - 2027-01-02
+
+### Added
+
+- `@vcpdeck/shared`、`@vcpdeck/server`、`@vcpdeck/sdk`、`@vcpdeck/frontend`（[`storage-resources-page.tsx`](packages/frontend/src/pages/storage-resources-page.tsx)、[`storage-resource.controller.ts`](packages/server/src/storage/storage-resource.controller.ts)、[`storage-share.controller.ts`](packages/server/src/storage/storage-share.controller.ts)、[`release-cleanup.controller.ts`](packages/server/src/release/release-cleanup.controller.ts)）：
+  - **存储资源管理全页签分页、检索与批量操作升级**：
+    - 后端与 SDK 新增 `POST /api/storage/files/batch-update`、`POST /api/storage/shares/batch-revoke`、`POST /api/storage/shares/purge-inactive` 与 `POST /api/releases/cleanup/versions`（按版本手动瘦身，硬保护运行中/最新补更目标版本）；
+    - 驾驶台 `/storage` 全 4 个页签（资源库 / 公开分享 / 发版归档 / 回收与对账）标配完整分页栏（`20/50/100` 条/页、首页/末页、页码按钮与跳页直达）；
+    - **资源库**：新增三态全选本页（跨页保留）、锁定筛选及**批量锁定 / 批量解锁 / 批量编辑元数据 / 批量删除**工具条；
+    - **公开分享**：支持关键词搜索、排序、文件大小/命名空间透出、原文件安全预览/下载/重签新链、全选批量撤销以及一键清理历史已撤销/失效记录；
+    - **发版归档**：展示硬保护锁标签、支持版本搜索/保护状态筛选/按体积排序、全选可清理版本与**批量按版本清理包体**（保留审计记录）；
+    - **回收与对账（GC）**：支持按类别分页查看候选明细，并支持精准勾选指定磁盘孤儿文件清理。
+
 ## [0.48.0] - 2027-01-02
 
 ### Added

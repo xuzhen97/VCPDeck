@@ -20,6 +20,7 @@ describe("StorageResourceController", () => {
 				duplicateOf: [],
 			}),
 			updateFile: vi.fn().mockResolvedValue({ id: "f1", pinned: true }),
+			batchUpdate: vi.fn().mockResolvedValue({ updatedIds: ["f1"], skipped: [] }),
 			deleteFile: vi.fn().mockResolvedValue({
 				id: "f1",
 				deleted: true,
@@ -104,6 +105,12 @@ describe("StorageResourceController", () => {
 
 		await controller.batchDelete({ ids: ["f1"], force: false });
 		expect(service.batchDelete).toHaveBeenCalledWith(["f1"], { force: false });
+
+		await controller.batchUpdate({ ids: ["f1"], pinned: true });
+		expect(service.batchUpdate).toHaveBeenCalledWith({
+			ids: ["f1"],
+			pinned: true,
+		});
 
 		await controller.runGc({ cleanExpired: true });
 		expect(service.runGc).toHaveBeenCalledWith({ cleanExpired: true });
